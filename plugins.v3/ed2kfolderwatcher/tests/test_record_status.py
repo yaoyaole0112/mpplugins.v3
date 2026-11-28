@@ -28,6 +28,16 @@ class WorkflowSummaryTests(unittest.TestCase):
                              ["计算", "网盘校验", "转发链接", "孤本转存"])
         self.assertIn("孤本转存", self.summary(upload_kind="unknown")["label"])
 
+    def test_forward_delay_is_shown_only_when_recorded(self):
+        delayed = self.summary(telegram_forward_delay_seconds=1800)
+        delay_step = next(step for step in delayed["steps"] if step["key"] == "forward_delay")
+        self.assertEqual(delay_step["label"], "延迟转发")
+        self.assertEqual(delay_step["text"], "1800秒")
+
+        for value in (None, 0, -1, "invalid"):
+            result = self.summary(telegram_forward_delay_seconds=value)
+            self.assertNotIn("forward_delay", [step["key"] for step in result["steps"]])
+
     def test_success_replaces_all_three_stale_notes(self):
         for note in ("等待115内容核验", "Telegram尚未全部投递成功；120秒后重试", "115云端大小与SHA1校验通过"):
             for state in ("queued", "verifying", "failed", "verified"):

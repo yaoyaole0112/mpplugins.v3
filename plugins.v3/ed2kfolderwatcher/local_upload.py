@@ -491,6 +491,11 @@ class LocalUploadMixin:
             logger.debug(f"自动生成ED2K链接：上传类型回执暂不可补全：{path.name}（{type(failure).__name__}）")
 
     def _queue_uploaded_forward(self, path, record, output, cache_path):
+        delay = self._remember_forward_delay(record)
+        if delay > 0:
+            records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+            records[str(path.resolve())] = record
+            self._write_results(output, cache_path, records)
         key = str(path.resolve())
         with self._condition:
             if any(
@@ -904,6 +909,7 @@ class LocalUploadMixin:
             with self._cloud_request_lock:
                 self._verify_uploaded(storage, record["upload_cloud_item"], record)
         if self._needs_deferred_forward(record):
+            delay = self._remember_forward_delay(record)
             record.update(upload_state="verified", upload_note="上传及内容核验已完成，等待Telegram延时转发")
             self._write_results(output, cache_path, records)
             self._queue_uploaded_forward(path, record, output, cache_path)
