@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import time
 
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import Depends, HTTPException, Request
@@ -151,6 +152,14 @@ def validate_settings(plugin, values):
             raise UserAccountError(f"孤本专用Telegram目标无效：{error}") from None
     if orphan_delivery_enabled and not result["ordinary_upload_telegram_targets"]:
         raise UserAccountError("请填写孤本专用Telegram接收目标，或关闭孤本转发开关")
+    previous_instant_enabled = getattr(plugin, "_instant_upload_telegram_enabled", False)
+    previous_instant_since = getattr(plugin, "_instant_upload_forward_since", 0)
+    if result["instant_upload_telegram_enabled"]:
+        result["instant_upload_forward_since"] = (
+            time.time() if not previous_instant_enabled else previous_instant_since
+        )
+    else:
+        result["instant_upload_forward_since"] = 0
     result["onlyonce"] = False
     result["cloud_delete_scope"] = ""
     result["local_upload_cloud_delete_scope"] = ""

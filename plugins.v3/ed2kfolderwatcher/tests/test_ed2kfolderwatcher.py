@@ -83,6 +83,19 @@ class Ed2kTests(unittest.TestCase):
         self.plugin._telegram_aggregate_window = 120
         self.assertEqual(self.plugin._batch_delivery_delay(("show", 1)), 120)
 
+    def test_instant_orphan_forward_uses_enable_time_watermark(self):
+        self.plugin._instant_upload_telegram_enabled = True
+        self.plugin._instant_upload_forward_since = 200
+        self.assertFalse(self.plugin._orphan_delivery_enabled({
+            "upload_kind": "instant", "generated_at": 199,
+        }))
+        self.assertTrue(self.plugin._orphan_delivery_enabled({
+            "upload_kind": "instant", "generated_at": 200,
+        }))
+        self.assertFalse(self.plugin._orphan_delivery_enabled({
+            "upload_kind": "instant",
+        }))
+
     def test_media_kind_is_conservative_and_episode_markers_win(self):
         classify = self.module.media_kind
         for name in ("剧.S01E02.mkv", "综艺.EP05.mkv", "综艺.20261109.mkv", "动画 - 12.mkv", "剧.第十二集.mkv"):

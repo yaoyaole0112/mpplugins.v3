@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.19"
+    plugin_version = "1.22.20"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -258,6 +258,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     _telegram_thread_id = ""
     _ordinary_upload_telegram_enabled = False
     _instant_upload_telegram_enabled = False
+    _instant_upload_forward_since = 0.0
     _ordinary_upload_telegram_targets = ""
     _ordinary_upload_telegram_thread_id = ""
     _telegram_retry_after = 0
@@ -406,6 +407,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         self._telegram_thread_id = str(config.get("telegram_thread_id") or "").strip()
         self._ordinary_upload_telegram_enabled = config.get("ordinary_upload_telegram_enabled") is True
         self._instant_upload_telegram_enabled = config.get("instant_upload_telegram_enabled") is True
+        try:
+            self._instant_upload_forward_since = max(0.0, float(config.get("instant_upload_forward_since", 0)))
+        except (TypeError, ValueError):
+            self._instant_upload_forward_since = 0.0
         self._ordinary_upload_telegram_targets = str(config.get("ordinary_upload_telegram_targets") or "").strip()
         self._ordinary_upload_telegram_thread_id = str(config.get("ordinary_upload_telegram_thread_id") or "").strip()
         self._telegram_retry_after = 0
@@ -474,6 +479,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self._enabled = self._onlyonce = False
             logger.error(f"自动生成ED2K链接：Telegram投递凭据读取或保存失败，已停止插件以避免重复发送；保留源文件（{type(failure).__name__}）")
         self._init_local_upload(config)
+        if self._instant_upload_telegram_enabled and not self._instant_upload_forward_since:
+            self._instant_upload_forward_since = time.time()
+            self._save_config()
         local_sources = self._folder or (self._local_upload_enabled and self._local_upload_folder)
         if (local_sources or self._cloud_enabled) and (self._enabled or self._onlyonce):
             try:
@@ -1122,8 +1130,16 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         kind = record.get("upload_kind")
         return bool(
             (kind == "ordinary" and self._ordinary_upload_telegram_enabled)
-            or (kind == "instant" and self._instant_upload_telegram_enabled)
+            or (kind == "instant" and self._instant_upload_forward_eligible(record))
         )
+
+    def _instant_upload_forward_eligible(self, record: dict) -> bool:
+        if not self._instant_upload_telegram_enabled or not self._instant_upload_forward_since:
+            return False
+        try:
+            return float(record.get("generated_at", 0)) >= self._instant_upload_forward_since
+        except (TypeError, ValueError):
+            return False
 
     def _forward_delay_seconds(self, record: dict) -> int:
         ordinary_delivery = self._orphan_delivery_enabled(record)
@@ -2966,7 +2982,8 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         failure = None
                 display_status = workflow_summary(
                     record, problem, delivery["telegram"], delivery["ordinary_upload_telegram"],
-                    self._ordinary_upload_telegram_enabled, self._instant_upload_telegram_enabled, failure,
+                    self._ordinary_upload_telegram_enabled,
+                    self._instant_upload_forward_eligible(record), failure,
                 )
                 items.append({"name": record.get("name") or Path(path).name, "size": record.get("size"), "link": record.get("link", ""),
                               "id": self._record_id(path, record), "can_delete": can_delete,
@@ -2981,7 +2998,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                               "upload_kind": record.get("upload_kind", ""),
                               "ordinary_upload_telegram_sent": record.get("ordinary_upload_telegram_sent", False),
                               "ordinary_upload_telegram_enabled": self._ordinary_upload_telegram_enabled,
-                              "instant_upload_telegram_enabled": self._instant_upload_telegram_enabled,
+                              "instant_upload_telegram_enabled": self._instant_upload_forward_eligible(record),
                               "telegram_sent": record.get("telegram_sent", False),
                               "workflow_status": workflow_status,
                               "upload_first_error": record.get("upload_first_error", ""),
@@ -3029,6 +3046,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         fields = ("enabled", "movie_series_parallel", "folder", "recursive", "cron", "output", "output_enabled", "monitor_enabled", "scan_enabled", "extensions", "min_age", "min_file_size", "local_delete_source", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "telegram_enabled", "telegram_aggregate", "telegram_aggregate_window", "telegram_forward_delay", "telegram_mode", "telegram_chat_id", "telegram_thread_id", "ordinary_upload_telegram_enabled", "instant_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id", "cloud_enabled", "cloud_scan_enabled", "cloud_storage", "cloud_folder", "cloud_recursive", "cloud_cron", "cloud_read_timeout", "cloud_monitor_enabled", "cloud_life_source")
         config = {name: getattr(self, f"_{name}") for name in fields + UPLOAD_FIELDS + ("retry_limit",)}
         config.update(telegram_token=self._telegram_token, onlyonce=self._onlyonce,
+                      instant_upload_forward_since=self._instant_upload_forward_since,
                       cloud_delete_scope=self._cloud_delete_scope,
                       local_upload_cloud_delete_scope=self._local_upload_cloud_delete_scope)
         self.update_config(config)
