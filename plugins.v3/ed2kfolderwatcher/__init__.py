@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.18"
+    plugin_version = "1.22.19"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -257,6 +257,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     _telegram_chat_id = ""
     _telegram_thread_id = ""
     _ordinary_upload_telegram_enabled = False
+    _instant_upload_telegram_enabled = False
     _ordinary_upload_telegram_targets = ""
     _ordinary_upload_telegram_thread_id = ""
     _telegram_retry_after = 0
@@ -404,6 +405,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         self._telegram_chat_id = str(config.get("telegram_chat_id") or "").strip()
         self._telegram_thread_id = str(config.get("telegram_thread_id") or "").strip()
         self._ordinary_upload_telegram_enabled = config.get("ordinary_upload_telegram_enabled") is True
+        self._instant_upload_telegram_enabled = config.get("instant_upload_telegram_enabled") is True
         self._ordinary_upload_telegram_targets = str(config.get("ordinary_upload_telegram_targets") or "").strip()
         self._ordinary_upload_telegram_thread_id = str(config.get("ordinary_upload_telegram_thread_id") or "").strip()
         self._telegram_retry_after = 0
@@ -848,9 +850,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             for unsent in grouped.values():
                 self._notify_records(unsent, checkpoint=lambda: self._write_results(output, cache_path, records))
             self._write_results(output, cache_path, records)
-        if self._ordinary_upload_telegram_enabled:
+        if self._ordinary_upload_telegram_enabled or self._instant_upload_telegram_enabled:
             for key, context, record in eligible:
-                if (record.get("upload_kind") == "ordinary"
+                if (self._orphan_delivery_enabled(record)
                         and not record.get("ordinary_upload_telegram_sent")):
                     self._notify_ordinary_upload_record(
                         record, checkpoint=lambda: self._write_results(output, cache_path, records),
@@ -862,8 +864,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if not record:
                 continue
             if ((self._telegram_enabled and not record.get("telegram_sent"))
-                    or (self._ordinary_upload_telegram_enabled
-                        and record.get("upload_kind") == "ordinary"
+                    or (self._orphan_delivery_enabled(record)
                         and not record.get("ordinary_upload_telegram_sent"))):
                 failed.append(context)
                 continue
@@ -872,7 +873,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if context["kind"] == "cloud":
                 self._maybe_delete_cloud_source(context["storage"], context["item"], record, output, cache_path, records, self._stopping)
             elif record.get("upload_mode"):
-                if (self._ordinary_upload_telegram_enabled and record.get("upload_kind") == "ordinary"
+                if (self._orphan_delivery_enabled(record)
                         and not record.get("ordinary_upload_telegram_sent")):
                     failed.append(context)
                     continue
@@ -880,7 +881,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     self._delete_uploaded_cloud_copy(record, output, cache_path, records)
                 if self._local_upload_delete_source and (
                         output is not None or self._telegram_enabled
-                        or (self._ordinary_upload_telegram_enabled and record.get("ordinary_upload_telegram_sent"))):
+                        or (self._orphan_delivery_enabled(record) and record.get("ordinary_upload_telegram_sent"))):
                     self._finish_uploaded_local_delete(context["path"], record, output, cache_path, records)
                 else:
                     self._clear_retry_failure(key)
@@ -1111,20 +1112,21 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
 
     def _needs_deferred_forward(self, record: dict) -> bool:
         normal_delivery = self._telegram_enabled
-        ordinary_delivery = (
-            self._ordinary_upload_telegram_enabled
-            and record.get("upload_kind") == "ordinary"
-        )
+        ordinary_delivery = self._orphan_delivery_enabled(record)
         return bool(
             (normal_delivery and (self._telegram_aggregate or self._telegram_forward_delay > 0))
             or (ordinary_delivery and self._telegram_forward_delay > 0)
         )
 
-    def _forward_delay_seconds(self, record: dict) -> int:
-        ordinary_delivery = (
-            self._ordinary_upload_telegram_enabled
-            and record.get("upload_kind") == "ordinary"
+    def _orphan_delivery_enabled(self, record: dict) -> bool:
+        kind = record.get("upload_kind")
+        return bool(
+            (kind == "ordinary" and self._ordinary_upload_telegram_enabled)
+            or (kind == "instant" and self._instant_upload_telegram_enabled)
         )
+
+    def _forward_delay_seconds(self, record: dict) -> int:
+        ordinary_delivery = self._orphan_delivery_enabled(record)
         if not self._telegram_enabled and not ordinary_delivery:
             return 0
         group_key = (
@@ -1957,8 +1959,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     key,
                     {"kind": "cloud", "item": item, "storage": storage,
                      "output": output, "cache_path": cache_path,
-                     "ordinary_delivery": record.get("upload_kind") == "ordinary"
-                     and self._ordinary_upload_telegram_enabled},
+                     "ordinary_delivery": self._orphan_delivery_enabled(record)},
                     item["name"],
                 )
                 self._cloud_observed.pop(record_key(item), None)
@@ -2504,8 +2505,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     key,
                     {"kind": "local", "path": path, "signature": signature,
                      "output": output, "cache_path": cache_path,
-                     "ordinary_delivery": record.get("upload_kind") == "ordinary"
-                     and self._ordinary_upload_telegram_enabled},
+                     "ordinary_delivery": self._orphan_delivery_enabled(record)},
                     path.name,
                 )
                 return
@@ -2894,8 +2894,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 logger.warning(f"自动生成ED2K链接：手动删除未完成：{type(failure).__name__}")
                 return {"ok": False, "message": "删除未完成，请刷新核对实际状态并检查日志、文件权限或文件是否变化"}
 
-    def _record_delivery_context(self, channel):
-        enabled = self._telegram_enabled if channel == "telegram" else self._ordinary_upload_telegram_enabled
+    def _record_delivery_context(self, channel, record=None):
+        enabled = self._telegram_enabled if channel == "telegram" else (
+            self._orphan_delivery_enabled(record or {})
+        )
         if not enabled:
             return {"enabled": False}
         try:
@@ -2917,10 +2919,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 raise ValueError()
             ordered = sorted(enumerate(records.items()),
                              key=lambda item: (float(item[1][1].get("generated_at") or 0), item[0]), reverse=True)
-            delivery_contexts = {
-                channel: self._record_delivery_context(channel)
-                for channel in ("telegram", "ordinary_upload_telegram")
-            }
             items = []
             for index, (path, record) in ordered[:100]:
                 if record.get("source_deleted") is True:
@@ -2954,9 +2952,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 except (OSError, ValueError):
                     can_delete = False
                 delivery = {
-                    channel: delivery_status(record, channel, context, self._telegram_delivery_store,
+                    channel: delivery_status(
+                        record, channel, self._record_delivery_context(channel, record), self._telegram_delivery_store,
                                              self._legacy_telegram_delivered)
-                    for channel, context in delivery_contexts.items()
+                    for channel in ("telegram", "ordinary_upload_telegram")
                 }
                 failure = self._retry_failures.get(path)
                 if failure:
@@ -2967,7 +2966,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         failure = None
                 display_status = workflow_summary(
                     record, problem, delivery["telegram"], delivery["ordinary_upload_telegram"],
-                    self._ordinary_upload_telegram_enabled, failure,
+                    self._ordinary_upload_telegram_enabled, self._instant_upload_telegram_enabled, failure,
                 )
                 items.append({"name": record.get("name") or Path(path).name, "size": record.get("size"), "link": record.get("link", ""),
                               "id": self._record_id(path, record), "can_delete": can_delete,
@@ -2982,6 +2981,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                               "upload_kind": record.get("upload_kind", ""),
                               "ordinary_upload_telegram_sent": record.get("ordinary_upload_telegram_sent", False),
                               "ordinary_upload_telegram_enabled": self._ordinary_upload_telegram_enabled,
+                              "instant_upload_telegram_enabled": self._instant_upload_telegram_enabled,
                               "telegram_sent": record.get("telegram_sent", False),
                               "workflow_status": workflow_status,
                               "upload_first_error": record.get("upload_first_error", ""),
@@ -3026,7 +3026,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self._web_login = None
 
     def _save_config(self) -> None:
-        fields = ("enabled", "movie_series_parallel", "folder", "recursive", "cron", "output", "output_enabled", "monitor_enabled", "scan_enabled", "extensions", "min_age", "min_file_size", "local_delete_source", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "telegram_enabled", "telegram_aggregate", "telegram_aggregate_window", "telegram_forward_delay", "telegram_mode", "telegram_chat_id", "telegram_thread_id", "ordinary_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id", "cloud_enabled", "cloud_scan_enabled", "cloud_storage", "cloud_folder", "cloud_recursive", "cloud_cron", "cloud_read_timeout", "cloud_monitor_enabled", "cloud_life_source")
+        fields = ("enabled", "movie_series_parallel", "folder", "recursive", "cron", "output", "output_enabled", "monitor_enabled", "scan_enabled", "extensions", "min_age", "min_file_size", "local_delete_source", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "telegram_enabled", "telegram_aggregate", "telegram_aggregate_window", "telegram_forward_delay", "telegram_mode", "telegram_chat_id", "telegram_thread_id", "ordinary_upload_telegram_enabled", "instant_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id", "cloud_enabled", "cloud_scan_enabled", "cloud_storage", "cloud_folder", "cloud_recursive", "cloud_cron", "cloud_read_timeout", "cloud_monitor_enabled", "cloud_life_source")
         config = {name: getattr(self, f"_{name}") for name in fields + UPLOAD_FIELDS + ("retry_limit",)}
         config.update(telegram_token=self._telegram_token, onlyonce=self._onlyonce,
                       cloud_delete_scope=self._cloud_delete_scope,
@@ -3089,7 +3089,8 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VTextField", "telegram_thread_id", "Telegram 话题线程 ID", placeholder="普通私聊、群组、频道留空", hint="仅用于带话题的超级群组。", persistent_hint=True),
             {"component": "VCardTitle", "text": "FUCK孤本"},
             field("VSwitch", "ordinary_upload_telegram_enabled", "普通上传完成后独立转发"),
-            field("VTextarea", "ordinary_upload_telegram_targets", "普通上传专用接收目标（多个）", rows=1, placeholder="@孤本接收机器人, @频道用户名", hint="仅对已确认普通上传且核验成功的文件发送；MP模式依据115插件上传回执判断，回执缺失时不发送。", persistent_hint=True),
+            field("VSwitch", "instant_upload_telegram_enabled", "秒传完成后独立转发"),
+            field("VTextarea", "ordinary_upload_telegram_targets", "孤本专用接收目标（多个）", rows=1, placeholder="@孤本接收机器人, @频道用户名", hint="普通上传或已确认秒传并完成大小与SHA1核验后，按对应开关发送；MP模式依据115插件上传回执判断，回执缺失时不发送。", persistent_hint=True),
             field("VTextField", "ordinary_upload_telegram_thread_id", "默认话题线程 ID（可选）", placeholder="不使用默认话题时留空", hint="指定单个目标话题可在目标后加 |话题ID。", persistent_hint=True),
             field("VSwitch", "onlyonce", "保存后立即扫描一次"),
-        ]}], {"enabled": False, "movie_series_parallel": self._movie_series_parallel, "folder": "", "recursive": True, "include_subdirectories": self._recursive if self._recursive == self._cloud_recursive else None, "monitor_enabled": True, "scan_enabled": False, "output_enabled": True, "output": "", "extensions": "", "min_age": 60, "min_file_size": "", "min_file_size_gb": minimum_gb_value(self._min_file_size), "retry_limit": self._retry_limit, "local_delete_source": False, "local_upload_delete_source": False, "local_upload_delete_cloud_copy": False, "cloud_delete_source": False, "delete_small_files": False, "cloud_delete_enabled": False, "telegram_enabled": False, "telegram_aggregate": False, "telegram_aggregate_window": 600, "telegram_forward_delay": self._telegram_forward_delay, "telegram_mode": "user", "telegram_chat_id": "", "telegram_thread_id": "", "ordinary_upload_telegram_enabled": False, "ordinary_upload_telegram_targets": "", "ordinary_upload_telegram_thread_id": "", "cron": DEFAULT_CRON, "onlyonce": False, "cloud_enabled": False, "cloud_scan_enabled": False, "cloud_storage": "115网盘Plus", "cloud_folder": "", "cloud_recursive": True, "cloud_cron": DEFAULT_CRON, "cloud_read_timeout": 300, "cloud_monitor_enabled": False, "cloud_life_source": "shared", "local_upload_enabled": False, "local_upload_mode": "mp", "local_upload_folder": "", "local_upload_target": "", "local_upload_rate": self._local_upload_rate}
+        ]}], {"enabled": False, "movie_series_parallel": self._movie_series_parallel, "folder": "", "recursive": True, "include_subdirectories": self._recursive if self._recursive == self._cloud_recursive else None, "monitor_enabled": True, "scan_enabled": False, "output_enabled": True, "output": "", "extensions": "", "min_age": 60, "min_file_size": "", "min_file_size_gb": minimum_gb_value(self._min_file_size), "retry_limit": self._retry_limit, "local_delete_source": False, "local_upload_delete_source": False, "local_upload_delete_cloud_copy": False, "cloud_delete_source": False, "delete_small_files": False, "cloud_delete_enabled": False, "telegram_enabled": False, "telegram_aggregate": False, "telegram_aggregate_window": 600, "telegram_forward_delay": self._telegram_forward_delay, "telegram_mode": "user", "telegram_chat_id": "", "telegram_thread_id": "", "ordinary_upload_telegram_enabled": False, "instant_upload_telegram_enabled": False, "ordinary_upload_telegram_targets": "", "ordinary_upload_telegram_thread_id": "", "cron": DEFAULT_CRON, "onlyonce": False, "cloud_enabled": False, "cloud_scan_enabled": False, "cloud_storage": "115网盘Plus", "cloud_folder": "", "cloud_recursive": True, "cloud_cron": DEFAULT_CRON, "cloud_read_timeout": 300, "cloud_monitor_enabled": False, "cloud_life_source": "shared", "local_upload_enabled": False, "local_upload_mode": "mp", "local_upload_folder": "", "local_upload_target": "", "local_upload_rate": self._local_upload_rate}

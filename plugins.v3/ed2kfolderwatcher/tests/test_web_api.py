@@ -44,7 +44,7 @@ class WebApiTests(unittest.TestCase):
         self.plugin._cloud_life_source = "shared"
         self.plugin._cron = "*/10 * * * *"
         self.plugin._telegram_token = "secret-bot-token"
-        self.plugin.plugin_version = "1.22.18"
+        self.plugin.plugin_version = "1.22.19"
         self.plugin.get_native_page = Mock(return_value=[{"component": "VCard", "text": "原生页面"}])
         self.plugin.get_native_form = Mock(return_value={"form": [], "defaults": {}})
         self.plugin.telegram_account_action = AsyncMock(return_value={"ok": True, "logged_in": True})
@@ -138,6 +138,18 @@ class WebApiTests(unittest.TestCase):
         ):
             with self.subTest(values=values), self.assertRaises(web_api.UserAccountError):
                 web_api.validate_settings(self.plugin, values)
+
+    def test_instant_upload_forwarding_uses_shared_orphan_target_with_own_switch(self):
+        result = web_api.validate_settings(self.plugin, {
+            "instant_upload_telegram_enabled": True,
+            "ordinary_upload_telegram_targets": "@instant_receiver",
+        })
+        self.assertTrue(result["instant_upload_telegram_enabled"])
+        self.assertEqual(result["ordinary_upload_telegram_targets"], "@instant_receiver")
+        self.plugin._instant_upload_telegram_enabled = True
+        self.assertTrue(web_api.settings_snapshot(self.plugin)["instant_upload_telegram_enabled"])
+        with self.assertRaisesRegex(web_api.UserAccountError, "填写孤本专用Telegram接收目标"):
+            web_api.validate_settings(self.plugin, {"instant_upload_telegram_enabled": True})
 
     def test_aggregate_window_validation_and_snapshot(self):
         result = web_api.validate_settings(self.plugin, {"telegram_aggregate_window": "900"})
@@ -308,7 +320,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(capabilities.status_code, 200)
         self.assertEqual(capabilities.json()["render_mode"], "vuetify")
         self.assertEqual(capabilities.json()["schema_version"], 1)
-        self.assertEqual(capabilities.json()["version"], "1.22.18")
+        self.assertEqual(capabilities.json()["version"], "1.22.19")
         self.assertEqual(capabilities.headers["cache-control"], "no-store")
 
         page = self.client.get("/native/page")

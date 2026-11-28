@@ -3,12 +3,13 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { uploadKindBadge } from '../src/uploadKind.js'
 
-test('instant uploads show a badge without depending on forwarding being enabled', () => {
-  const item = { upload_mode: 'mp', upload_kind: 'instant', ordinary_upload_telegram_enabled: false }
+test('instant uploads show a badge and describe forwarding as independently configurable', () => {
+  const item = { upload_mode: 'mp', upload_kind: 'instant', instant_upload_telegram_enabled: false }
   const badge = uploadKindBadge(item)
   assert.equal(badge.kind, 'instant')
   assert.equal(badge.label, '秒传')
-  assert.match(badge.title, /不触发FUCK孤本转发/)
+  assert.match(badge.title, /由“秒传完成后独立转发”开关决定/)
+  assert.match(uploadKindBadge({ ...item, instant_upload_telegram_enabled: true }).title, /已启用FUCK孤本独立转发/)
   assert.equal(item.upload_kind, 'instant')
   assert.equal(Object.hasOwn(item, 'upload_badge'), false)
 })

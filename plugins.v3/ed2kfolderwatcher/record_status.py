@@ -23,7 +23,7 @@ def delivery_status(record, channel, context, store, legacy_delivered):
     return {"state": "pending", "text": f"部分投递 {sent}/{total}" if sent else "待投递"}
 
 
-def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, failure=None):
+def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, instant_enabled=False, failure=None):
     uploaded = bool(record.get("upload_mode") or record.get("upload_state") or record.get("upload_kind"))
     verified = record.get("upload_verified") is True
     steps = [{"key": "compute", "label": "计算", "text": "链接无效" if problem else "已完成",
@@ -35,12 +35,15 @@ def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, fail
                       "state": "failed" if problem or verify_failed else "success" if verified else "pending"})
     steps.append({"key": "telegram", "label": "转发链接", **telegram})
     if uploaded:
-        if not ordinary_enabled:
-            orphan = {"state": "inactive", "text": "未启用"}
-        elif record.get("upload_kind") == "instant":
-            orphan = {"state": "inactive", "text": "秒传跳过"}
-        elif record.get("upload_kind") != "ordinary":
+        upload_kind = record.get("upload_kind")
+        orphan_enabled = (
+            (upload_kind == "ordinary" and ordinary_enabled)
+            or (upload_kind == "instant" and instant_enabled)
+        )
+        if upload_kind not in {"instant", "ordinary"} and (ordinary_enabled or instant_enabled):
             orphan = {"state": "pending", "text": "缺少类型回执，未执行"}
+        elif not orphan_enabled:
+            orphan = {"state": "inactive", "text": "秒传跳过" if upload_kind == "instant" else "未启用"}
         else:
             orphan = ordinary
         steps.append({"key": "ordinary", "label": "孤本转存", **orphan})
@@ -51,7 +54,8 @@ def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, fail
     if forward_delay:
         steps.append({"key": "forward_delay", "label": "延迟转发", "text": f"{forward_delay}秒",
                       "state": "pending" if telegram["state"] == "pending" or (
-                          ordinary_enabled and record.get("upload_kind") == "ordinary"
+                          ((record.get("upload_kind") == "ordinary" and ordinary_enabled)
+                           or (record.get("upload_kind") == "instant" and instant_enabled))
                           and ordinary["state"] == "pending"
                       ) else "success"})
     state, label, detail = "pending", "处理中", ""
@@ -72,12 +76,14 @@ def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, fail
         state, label = "failed", "转发设置需要修正"
     elif any(step["state"] == "pending" for step in steps):
         label = "等待转发完成"
-        if uploaded and ordinary_enabled and record.get("upload_kind") not in {"instant", "ordinary"}:
+        if uploaded and (ordinary_enabled or instant_enabled) and record.get("upload_kind") not in {"instant", "ordinary"}:
             label = "缺少上传类型回执，孤本转存未执行"
-            detail = "网盘内容校验通过不代表上传类型已确认；缺少可靠回执时不推断为普通上传，也不自动补发孤本转存。"
+            detail = "网盘内容校验通过不代表上传类型已确认；缺少可靠回执时不猜测秒传或普通上传类型，也不自动补发孤本转发。"
         if record.get("upload_state") == "failed" and (
             telegram["state"] == "pending"
-            or (ordinary_enabled and record.get("upload_kind") == "ordinary" and ordinary["state"] == "pending")
+            or (((record.get("upload_kind") == "ordinary" and ordinary_enabled)
+                 or (record.get("upload_kind") == "instant" and instant_enabled))
+                and ordinary["state"] == "pending")
         ):
             state, label, detail = "failed", "转发尚未完成，请检查失败原因", record.get("upload_note", "")
     else:

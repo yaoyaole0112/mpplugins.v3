@@ -162,7 +162,7 @@ class LocalUploadMixin:
             not record.get("telegram_sent") or record.get("telegram_target") != self._telegram_target_key()
         ):
             return False
-        ordinary_required = self._ordinary_upload_telegram_enabled and record.get("upload_kind") == "ordinary"
+        ordinary_required = self._orphan_delivery_enabled(record)
         if ordinary_required and (
             not record.get("ordinary_upload_telegram_sent")
             or record.get("ordinary_upload_telegram_target") != self._ordinary_upload_telegram_target_key()
@@ -515,10 +515,7 @@ class LocalUploadMixin:
             }
             self._mark_batch_item_result(batch, key)
             group_key = batch["groups"][key]
-            ordinary_delivery = (
-                self._ordinary_upload_telegram_enabled
-                and record.get("upload_kind") == "ordinary"
-            )
+            ordinary_delivery = self._orphan_delivery_enabled(record)
             batch["group_flush_at"][group_key] = max(
                 batch["group_flush_at"].get(group_key, 0),
                 time.monotonic() + self._batch_delivery_delay(
@@ -915,7 +912,7 @@ class LocalUploadMixin:
             self._queue_uploaded_forward(path, record, output, cache_path)
             return
         ordinary_forward_required = (
-            self._ordinary_upload_telegram_enabled and record.get("upload_kind") == "ordinary"
+            self._orphan_delivery_enabled(record)
         )
         if ordinary_forward_required:
             self._notify_ordinary_upload_record(
@@ -923,7 +920,7 @@ class LocalUploadMixin:
             )
             self._write_results(output, cache_path, records)
             if not record.get("ordinary_upload_telegram_sent"):
-                raise CloudError("115普通上传及内容校验已确认，独立普通上传Telegram目标尚未全部投递成功；重试仅补发，不重新上传")
+                raise CloudError("115上传类型及内容校验已确认，FUCK孤本专用Telegram目标尚未全部投递成功；重试仅补发，不重新上传")
         if self._telegram_enabled and self._telegram_aggregate:
             record.update(upload_state="verified", upload_note="上传及网盘校验已完成，等待本剧本季聚合转发")
             self._write_results(output, cache_path, records)
@@ -942,7 +939,7 @@ class LocalUploadMixin:
         )
         if not delivered:
             if ordinary_forward_required and not record.get("ordinary_upload_telegram_sent"):
-                raise CloudError("115普通上传及内容校验已确认，独立普通上传Telegram目标尚未全部投递成功；重试仅补发，不重新上传")
+                raise CloudError("115上传类型及内容校验已确认，FUCK孤本专用Telegram目标尚未全部投递成功；重试仅补发，不重新上传")
             if self._local_upload_mode == "mp":
                 raise CloudError("MP整理上传及网盘内容校验已确认，Telegram尚未全部投递成功；重试仅补发，不重新上传")
             raise CloudError(f"{self._upload_label()}上传已确认，Telegram尚未全部投递成功；重试仅补发，不重复上传")

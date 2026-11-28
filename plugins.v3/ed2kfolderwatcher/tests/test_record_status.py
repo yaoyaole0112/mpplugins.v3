@@ -15,10 +15,12 @@ spec.loader.exec_module(status_module)
 
 
 class WorkflowSummaryTests(unittest.TestCase):
-    def summary(self, *, normal="success", ordinary="success", enabled=True, problem="", failure=None, **record):
+    def summary(self, *, normal="success", ordinary="success", enabled=True, instant_enabled=False,
+                problem="", failure=None, **record):
         row = {"upload_mode": "mp", "upload_verified": True, "upload_kind": "ordinary", **record}
         return status_module.workflow_summary(
-            row, problem, {"state": normal, "text": normal}, {"state": ordinary, "text": ordinary}, enabled, failure,
+            row, problem, {"state": normal, "text": normal}, {"state": ordinary, "text": ordinary},
+            enabled, instant_enabled, failure,
         )
 
     def test_forwarding_steps_use_updated_labels(self):
@@ -58,6 +60,13 @@ class WorkflowSummaryTests(unittest.TestCase):
         self.assertEqual(result["state"], "success")
         self.assertEqual(result["steps"][-1]["text"], "秒传跳过")
         self.assertEqual(self.summary(upload_kind="instant", normal="pending")["state"], "pending")
+
+    def test_instant_orphan_forward_is_tracked_when_enabled(self):
+        result = self.summary(upload_kind="instant", instant_enabled=True, ordinary="pending")
+        self.assertEqual(result["state"], "pending")
+        self.assertEqual(result["steps"][-1]["text"], "pending")
+        complete = self.summary(upload_kind="instant", instant_enabled=True)
+        self.assertEqual(complete["steps"][-1]["text"], "success")
 
     def test_unknown_kind_is_not_silently_reported_as_completed(self):
         for kind in (None, "", "unknown"):

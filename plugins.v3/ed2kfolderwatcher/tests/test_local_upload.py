@@ -591,6 +591,21 @@ class LocalUploadTests(unittest.TestCase):
         self.assertTrue(record["upload_verified"])
         send.assert_not_called()
 
+    def test_instant_upload_can_use_independent_orphan_forward_target(self):
+        self.configure(
+            instant_upload_telegram_enabled=True,
+            ordinary_upload_telegram_targets="@instant_receiver",
+        )
+        path = self.sample()
+        self.actual_upload_kind = "instant"
+        with patch.object(self.plugin, "_send_telegram_user", return_value=True) as send:
+            self.plugin._process_file(path)
+        record = self.records()[str(path)]
+        self.assertEqual(record["upload_kind"], "instant")
+        self.assertTrue(record["upload_verified"])
+        self.assertTrue(record["ordinary_upload_telegram_sent"])
+        self.assertEqual(send.call_args.kwargs["target"], ("@instant_receiver", None))
+
     def test_unknown_upload_result_does_not_guess_ordinary(self):
         self.configure(ordinary_upload_telegram_enabled=True, ordinary_upload_telegram_targets="@private_receiver")
         path = self.sample()

@@ -2,7 +2,7 @@ const badges = {
   instant: {
     kind: 'instant',
     label: '秒传',
-    title: '上传结果为秒传，不触发FUCK孤本转发；其他输出和转发规则不变。',
+    title: '上传结果为秒传；是否触发FUCK孤本转发由“秒传完成后独立转发”开关决定。',
   },
   ordinary: {
     kind: 'ordinary',
@@ -18,7 +18,11 @@ const badges = {
 
 export function uploadKindBadge(item) {
   if (!item.upload_mode && !item.upload_state && !item.upload_kind) return null
-  if (item.upload_kind === 'instant') return badges.instant
+  if (item.upload_kind === 'instant') {
+    return item.instant_upload_telegram_enabled
+      ? { ...badges.instant, title: '上传结果为秒传；已启用FUCK孤本独立转发，内容核验通过后投递。' }
+      : badges.instant
+  }
   if (item.upload_kind === 'ordinary') return badges.ordinary
   return badges.unknown
 }

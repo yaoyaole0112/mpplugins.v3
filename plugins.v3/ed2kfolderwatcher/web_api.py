@@ -20,8 +20,8 @@ CONFIG_FIELDS = ("enabled", "folder", "recursive", "monitor_enabled", "output_en
                  "min_age", "min_file_size", "local_delete_source", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "scan_enabled", "cron", "telegram_enabled", "telegram_mode",
                  "telegram_chat_id", "telegram_thread_id", "telegram_aggregate", "telegram_aggregate_window", "telegram_forward_delay", "cloud_enabled", "cloud_scan_enabled", "cloud_storage", "cloud_folder", "cloud_recursive", "cloud_cron",
                  "cloud_read_timeout", "cloud_monitor_enabled", "cloud_life_source", "retry_limit", "movie_series_parallel",
-                 "ordinary_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id") + UPLOAD_FIELDS
-BOOLEAN_FIELDS = {"enabled", "recursive", "monitor_enabled", "output_enabled", "local_delete_source", "local_upload_delete_source", "local_upload_delete_cloud_copy", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "scan_enabled", "telegram_enabled", "telegram_aggregate", "cloud_enabled", "cloud_scan_enabled", "cloud_recursive", "cloud_monitor_enabled", "movie_series_parallel", "local_upload_enabled", "ordinary_upload_telegram_enabled"}
+                 "ordinary_upload_telegram_enabled", "instant_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id") + UPLOAD_FIELDS
+BOOLEAN_FIELDS = {"enabled", "recursive", "monitor_enabled", "output_enabled", "local_delete_source", "local_upload_delete_source", "local_upload_delete_cloud_copy", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "scan_enabled", "telegram_enabled", "telegram_aggregate", "cloud_enabled", "cloud_scan_enabled", "cloud_recursive", "cloud_monitor_enabled", "movie_series_parallel", "local_upload_enabled", "ordinary_upload_telegram_enabled", "instant_upload_telegram_enabled"}
 
 
 def settings_snapshot(plugin, config=None):
@@ -140,16 +140,17 @@ def validate_settings(plugin, values):
             telegram_targets(result["telegram_chat_id"], result["telegram_thread_id"])
         except ValueError as error:
             raise UserAccountError(str(error)) from None
-    if result["ordinary_upload_telegram_enabled"] or result["ordinary_upload_telegram_targets"]:
+    orphan_delivery_enabled = result["ordinary_upload_telegram_enabled"] or result["instant_upload_telegram_enabled"]
+    if orphan_delivery_enabled or result["ordinary_upload_telegram_targets"]:
         try:
             telegram_targets(
                 result["ordinary_upload_telegram_targets"],
                 result["ordinary_upload_telegram_thread_id"],
             )
         except ValueError as error:
-            raise UserAccountError(f"普通上传专用Telegram目标无效：{error}") from None
-    if result["ordinary_upload_telegram_enabled"] and not result["ordinary_upload_telegram_targets"]:
-        raise UserAccountError("请填写普通上传专用Telegram接收目标，或关闭该转发开关")
+            raise UserAccountError(f"孤本专用Telegram目标无效：{error}") from None
+    if orphan_delivery_enabled and not result["ordinary_upload_telegram_targets"]:
+        raise UserAccountError("请填写孤本专用Telegram接收目标，或关闭孤本转发开关")
     result["onlyonce"] = False
     result["cloud_delete_scope"] = ""
     result["local_upload_cloud_delete_scope"] = ""
