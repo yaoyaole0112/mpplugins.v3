@@ -147,6 +147,9 @@ function normalizeSettings(settings = {}) {
   result.recent_missing_date_tolerance_days = Math.min(
     Math.max(Number(result.recent_missing_date_tolerance_days || 7), 1), 30,
   );
+  result.recent_air_timezone_grace_days = Math.min(
+    Math.max(Number(result.recent_air_timezone_grace_days ?? 2), 0), 14,
+  );
   result.recent_missing_date_ai_enabled = Boolean(result.recent_missing_date_ai_enabled);
   result.recent_ai_api_base_url = String(result.recent_ai_api_base_url || '').trim();
   result.recent_ai_model = String(result.recent_ai_model || '').trim();

@@ -172,6 +172,7 @@ GLOBAL_DYNAMIC_DELETE_FIELDS = (
 
 RECENT_DATE_FALLBACK_FIELDS = (
     "recent_missing_date_tolerance_days",
+    "recent_air_timezone_grace_days",
     "recent_missing_date_ai_enabled",
     "douban_only_action",
 )
@@ -426,6 +427,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 30,
             ),
         )
+        try:
+            grace_value = ResourceFlowSettingsPayload.model_validate({
+                "recent_air_timezone_grace_days": raw_config.get("recent_air_timezone_grace_days", 2)
+            }).recent_air_timezone_grace_days
+        except ValueError:
+            grace_value = 2
+        self._recent_air_timezone_grace_days = grace_value
         self._recent_missing_date_ai_enabled = bool(
             raw_config.get("recent_missing_date_ai_enabled", False)
         )
@@ -5027,6 +5035,17 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return False
 
     @staticmethod
+    def _recent_air_grace_days(category: Optional[str], configured_days: int) -> int:
+        """Only apply timezone/subtitle grace to confirmed non-domestic TV categories."""
+        kind, _, path = (category or "").partition(":")
+        if kind != "tv" or not path or "国产剧" in path.split("/"):
+            return 0
+        try:
+            return max(0, min(int(configured_days), 14))
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
     def _is_movie(media: Any) -> bool:
         media_type = getattr(media, "type", None)
         media_type = getattr(media_type, "value", media_type)
@@ -5924,7 +5943,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
         accepted = []
         rejected_paths = {}
-        cutoff = today - timedelta(days=days)
         season_candidates: Dict[tuple, list] = {}
         douban_date_cache: Dict[Tuple[str, int], Dict[int, Optional[str]]] = {}
         recognized_files = {}
@@ -6004,6 +6022,12 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         for (identity, season, episode_group), files in season_candidates.items():
             _, _, media, name, year, _ = files[0]
             tmdb_id = identity[1] if identity[0] == "tmdb" else None
+            category = self._mp_media_category(media, name)
+            grace_days = self._recent_air_grace_days(
+                category, getattr(self, "_recent_air_timezone_grace_days", 2)
+            )
+            effective_days = days + grace_days
+            cutoff = today - timedelta(days=effective_days)
             episodes = sorted({number for _, numbers, *_ in files for number in numbers})
             eligible_missing = {
                 number for path, numbers, *_ in files if not self._recent_date_blocked_title(title, path)
@@ -6171,13 +6195,15 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         source = sources.get(number, "")
                         if number in inferred and "缺失日期容差兜底" in source:
                             return True
-                        return self._air_date_is_recent(dates[number], today, days)
+                        return self._air_date_is_recent(dates[number], today, effective_days)
 
                     if all(date_is_recent(number) for number in numbers):
                         accepted.append(path)
                         logger.info(
                             f"最近播出剧集规则通过文件 {path}：{detail}，"
-                            f"最近播出天数 {days} 天（明确日期/周播推算日期按日期范围判断，"
+                            f"最近播出天数 {days} 天"
+                            f"{f' + 时差/字幕延迟宽限 {grace_days} 天' if grace_days else ''}"
+                            f"（有效窗口 {effective_days} 天；明确日期/周播推算日期按日期范围判断，"
                             "容差兜底集按扩展后的锚点容差判断）"
                         )
                     else:
@@ -6186,7 +6212,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                             for number in numbers
                             if not date_is_recent(number)
                         ]
-                        message = f"播出日期不在范围内：{'、'.join(expired)}；规则下限 {cutoff}"
+                        message = (
+                            f"播出日期不在范围内：{'、'.join(expired)}；规则下限 {cutoff}"
+                            f"{f'（基础 {days} 天 + 时差/字幕延迟宽限 {grace_days} 天）' if grace_days else ''}"
+                        )
                         rejected_paths[path] = message
                         logger.info(f"最近播出剧集规则排除文件 {path}：{detail}，{message}")
                 except Exception as err:

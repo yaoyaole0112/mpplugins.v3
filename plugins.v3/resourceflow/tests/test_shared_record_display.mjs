@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { claimLinkSummary, episodeLabel, releaseDetails, requestMediaSummaries, rejectionSummaries, uniqueRequestRows } from '../src/sharedRecordDisplay.js'
+import { normalizeSettings } from '../src/utils.js'
 
 function file(episode = 1, extra = {}) {
   return {
@@ -65,6 +66,12 @@ test('global settings hide fixed dedup policy controls and pause status polling 
   ]) assert(!source.includes(label), `unexpected visible setting: ${label}`)
   assert.match(source, /!editorOpen\.value && !settingsDialog\.value/)
   assert.match(source, /global-settings__progress--idle/)
+})
+
+test('timezone and subtitle grace defaults to two days and supports disabling', () => {
+  assert.equal(normalizeSettings({}).recent_air_timezone_grace_days, 2)
+  assert.equal(normalizeSettings({ recent_air_timezone_grace_days: 0 }).recent_air_timezone_grace_days, 0)
+  assert.equal(normalizeSettings({ recent_air_timezone_grace_days: 99 }).recent_air_timezone_grace_days, 14)
 })
 
 test('episode ranges are sorted, unique, and do not invent missing episodes', () => {

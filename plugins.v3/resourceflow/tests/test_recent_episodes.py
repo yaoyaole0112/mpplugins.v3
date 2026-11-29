@@ -122,6 +122,28 @@ class RecentEpisodeRuleTest(unittest.TestCase):
             3,
         )
 
+    def test_timezone_grace_applies_only_to_confirmed_non_domestic_tv(self):
+        self.assertEqual(ResourceFlow._recent_air_grace_days("tv:欧美剧", 2), 2)
+        self.assertEqual(ResourceFlow._recent_air_grace_days("tv:日韩剧/连续剧", 3), 3)
+        self.assertEqual(ResourceFlow._recent_air_grace_days("tv:国产剧", 2), 0)
+        self.assertEqual(ResourceFlow._recent_air_grace_days("tv:国产剧/古装", 2), 0)
+        self.assertEqual(ResourceFlow._recent_air_grace_days("movie:外语电影", 2), 0)
+        self.assertEqual(ResourceFlow._recent_air_grace_days(None, 2), 0)
+
+    def test_timezone_grace_extends_the_inclusive_recent_date_window(self):
+        today = date(2026, 11, 29)
+        base_days = 3
+        grace_days = ResourceFlow._recent_air_grace_days("tv:欧美剧", 2)
+        self.assertTrue(ResourceFlow._air_date_is_recent(
+            "2026-11-24", today, days=base_days + grace_days,
+        ))
+        self.assertFalse(ResourceFlow._air_date_is_recent(
+            "2026-11-23", today, days=base_days + grace_days,
+        ))
+        self.assertFalse(ResourceFlow._air_date_is_recent(
+            "2026-11-24", today, days=base_days + ResourceFlow._recent_air_grace_days("tv:国产剧", 2),
+        ))
+
     def test_video_filter_ignores_non_video_files(self):
         self.assertTrue(ResourceFlow._video_file("Season 2/E02.mkv"))
         self.assertFalse(ResourceFlow._video_file("Season 2/E02.srt"))

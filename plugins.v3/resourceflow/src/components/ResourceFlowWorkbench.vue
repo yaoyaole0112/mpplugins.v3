@@ -97,6 +97,7 @@ const settingsDraft = ref({
   shared_slow_download_minutes: 15,
   shared_min_download_kib_s: 100,
   recent_missing_date_tolerance_days: 7,
+  recent_air_timezone_grace_days: 2,
   recent_missing_date_ai_enabled: false,
   recent_ai_api_base_url: '',
   recent_ai_model: '',
@@ -184,6 +185,7 @@ async function loadStatus({ preserveSelection = true, loadDetail = true, resetDr
       shared_slow_download_minutes: Number(status.value.shared_slow_download_minutes ?? 15),
       shared_min_download_kib_s: Number(status.value.shared_min_download_kib_s ?? 100),
       recent_missing_date_tolerance_days: Number(status.value.recent_missing_date_tolerance_days || 7),
+      recent_air_timezone_grace_days: Number(status.value.recent_air_timezone_grace_days ?? 2),
       recent_missing_date_ai_enabled: Boolean(status.value.recent_missing_date_ai_enabled),
       recent_ai_api_base_url: status.value.recent_ai_api_base_url || '',
       recent_ai_model: status.value.recent_ai_model || '',
@@ -985,11 +987,15 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
             </div>
           </section>
           <section class="global-settings__section">
-            <h3><VIcon icon="mdi-calendar-clock-outline" />缺失播出日期兜底</h3>
+            <h3><VIcon icon="mdi-calendar-clock-outline" />播出日期规则</h3>
             <div class="global-settings__grid global-settings__recent-date">
               <VTextField v-model.number="settingsDraft.recent_missing_date_tolerance_days"
                 type="number" min="1" max="30" step="1"
                 label="缺失日期容差天数" hint="仅在 TMDB、豆瓣都没有逐集日期时使用"
+                persistent-hint density="comfortable" hide-details="auto" />
+              <VTextField v-model.number="settingsDraft.recent_air_timezone_grace_days"
+                type="number" min="0" max="14" step="1" suffix="天"
+                label="时差 / 字幕延迟宽限" hint="仅非国产剧生效；在任务的最近播出窗口上额外增加天数，设为 0 可关闭"
                 persistent-hint density="comfortable" hide-details="auto" />
               <div class="global-settings__recent-ai">
                 <VSwitch v-model="settingsDraft.recent_missing_date_ai_enabled"

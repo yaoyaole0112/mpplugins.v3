@@ -30,6 +30,15 @@ class SelectedSpecsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ResourceFlowSettingsPayload(douban_only_action="guess")
 
+    def test_timezone_grace_defaults_to_two_days_and_is_bounded(self):
+        self.assertEqual(ResourceFlowSettingsPayload().recent_air_timezone_grace_days, 2)
+        self.assertEqual(
+            ResourceFlowSettingsPayload(recent_air_timezone_grace_days=0).recent_air_timezone_grace_days,
+            0,
+        )
+        with self.assertRaises(ValueError):
+            ResourceFlowSettingsPayload(recent_air_timezone_grace_days=15)
+
     def test_recent_ai_direct_api_settings_validate_secure_endpoints(self):
         payload = ResourceFlowSettingsPayload(
             recent_ai_api_base_url="https://api.example/v1/",

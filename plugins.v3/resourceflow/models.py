@@ -248,6 +248,7 @@ class ResourceFlowSettingsPayload(BaseModel):
     shared_slow_download_minutes: int = Field(SHARED_SLOW_DOWNLOAD_DEFAULTS["shared_slow_download_minutes"], ge=1, le=1440)
     shared_min_download_kib_s: int = Field(SHARED_SLOW_DOWNLOAD_DEFAULTS["shared_min_download_kib_s"], ge=0, le=1048576)
     recent_missing_date_tolerance_days: int = Field(7, ge=1, le=30)
+    recent_air_timezone_grace_days: int = Field(2, ge=0, le=14)
     recent_missing_date_ai_enabled: bool = False
     recent_ai_api_base_url: Optional[str] = Field(None, max_length=500)
     recent_ai_model: Optional[str] = Field(None, max_length=200)
