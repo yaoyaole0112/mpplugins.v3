@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from app.schemas import FileItem
 
@@ -52,6 +52,43 @@ def _build_api(module):
 
 class TestGetPidByPath(TestCase):
     """测试 get_pid_by_path 的缓存与接口回退行为"""
+
+    def test_refresh_folder_for_upload_clears_stale_directory_caches(self):
+        """目录失效后清理本地和 p115client 节点缓存，再按路径获取目录"""
+        module = _load_api_module()
+        api = _build_api(module)
+        path = Path("/影视资源/分享池/已整理/追捕 (2026)")
+        api._id_cache.add_cache(123, path.as_posix())
+        api._id_item_cache.add_cache(
+            123,
+            {
+                "path": path.as_posix(),
+                "id": 123,
+                "size": None,
+                "modify_time": 1,
+                "pickcode": "",
+                "is_dir": True,
+            },
+        )
+        node_cache = Mock()
+        refreshed = FileItem(
+            storage="115网盘Plus",
+            fileid="456",
+            path=path.as_posix() + "/",
+            name=path.name,
+            basename=path.name,
+            type="dir",
+        )
+        api.get_folder = Mock(return_value=refreshed)
+
+        with patch.object(module, "ID_TO_DIRNODE_CACHE", {"account": node_cache}):
+            result = api._refresh_folder_for_upload(path)
+
+        self.assertEqual(result.fileid, "456")
+        self.assertIsNone(api._id_cache.get_id_by_dir(path.as_posix()))
+        self.assertIsNone(api._id_item_cache.get_item(123))
+        node_cache.clear.assert_called_once()
+        api.get_folder.assert_called_once_with(path)
 
     def test_caches_pid_after_success(self):
         """首次查询成功后写入路径缓存，第二次直接命中缓存"""

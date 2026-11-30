@@ -12,7 +12,7 @@ from oss2.models import PartInfo
 from oss2.utils import b64encode_as_string
 from oss2.exceptions import ServerError
 from p115client import P115Client, check_response
-from p115client.const import _CACHE_DIR
+from p115client.const import ID_TO_DIRNODE_CACHE, _CACHE_DIR
 from p115client.exception import P115NotADirectoryError
 from p115client.tool.attr import normalize_attr, get_id_to_path, get_attr
 from p115client.tool.fs_files import fs_files_iter
@@ -1146,6 +1146,16 @@ class P115Api:
             logger.warning(f"【P115Disk】保存上传回执失败: {type(error).__name__}")
         return item
 
+    def _refresh_folder_for_upload(self, path: Path) -> Optional[FileItem]:
+        """
+        清理可能失效的目录节点缓存，并按路径重新查询或创建目录
+        """
+        self._id_cache.clear()
+        self._id_item_cache.clear()
+        for cache in tuple(ID_TO_DIRNODE_CACHE.values()):
+            cache.clear()
+        return self.get_folder(path)
+
     def upload(
         self,
         target_dir: FileItem,
@@ -1218,6 +1228,7 @@ class P115Api:
             init_max_retries = 3
             init_retry_delay = 2
             sig_invalid_handled = False
+            missing_folder_handled = False
             for init_attempt in range(init_max_retries):
                 init_resp = None
                 try:
@@ -1231,6 +1242,27 @@ class P115Api:
                     check_response(init_resp)
                     break
                 except Exception as e:
+                    if (
+                        not missing_folder_handled
+                        and isinstance(init_resp, dict)
+                        and init_resp.get("statuscode") == 10014
+                    ):
+                        missing_folder_handled = True
+                        refreshed_folder = self._refresh_folder_for_upload(
+                            Path(target_dir.path)
+                        )
+                        if not refreshed_folder:
+                            logger.error(
+                                f"【P115Disk】115 返回目标目录不存在，"
+                                f"重新查询/创建失败: {target_dir.path}"
+                            )
+                            return None
+                        target_pid = refreshed_folder.fileid
+                        logger.warning(
+                            f"【P115Disk】115 返回目标目录不存在，已刷新目录缓存并"
+                            f"重新获取目录ID: {target_dir.path} -> {target_pid}"
+                        )
+                        continue
                     if (
                         not sig_invalid_handled
                         and init_resp
