@@ -121,6 +121,14 @@ class LocalUploadMixin:
             return None
         return receipt
 
+    def _mp_upload_failure(self, path, stat):
+        with self._upload_receipt_lock:
+            failure = self._upload_receipts().get(str(path.resolve()))
+        identity = failure.get("failure_identity") if isinstance(failure, dict) else None
+        if identity != local_identity(stat):
+            return None
+        return failure
+
     def _local_upload_identity_matches(self, path, stat, identity):
         current_identity = local_identity(stat)
         if identity == current_identity:
@@ -277,11 +285,12 @@ class LocalUploadMixin:
         with self._local_upload_queue_lock:
             current = self._local_upload_queue.get(key)
             if current and current.get("identity") == list(identity):
-                return
-            self._local_upload_queue[key] = {
-                "path": key, "identity": list(identity), "queued_at": time.time(),
-                "retry_at": 0, "attempts": 0,
-            }
+                current.update(retry_at=0, attempts=0)
+            else:
+                self._local_upload_queue[key] = {
+                    "path": key, "identity": list(identity), "queued_at": time.time(),
+                    "retry_at": 0, "attempts": 0,
+                }
             try:
                 self._save_local_upload_queue()
             except Exception:
@@ -413,11 +422,18 @@ class LocalUploadMixin:
             return
         source = plain_item(data.get("fileitem"))
         transfer = plain_item(data.get("transferinfo"))
-        target = saved_item(transfer.get("target_item"))
-        if transfer.get("success") is not True or source.get("storage") != "local" or target.get("storage") != "115网盘Plus":
+        if source.get("storage") != "local":
             return
         path = Path(source.get("path") or "")
-        if not path.is_absolute() or self._upload_root_for(path) is None or target.get("type") != "file":
+        if not path.is_absolute() or self._upload_root_for(path) is None:
+            return
+        if transfer.get("success") is False:
+            self._record_mp_upload_failure(path, transfer)
+            return
+        target = saved_item(transfer.get("target_item"))
+        if transfer.get("success") is not True or target.get("storage") != "115网盘Plus":
+            return
+        if target.get("type") != "file":
             return
         try:
             if not self._eligible(path):
@@ -458,9 +474,63 @@ class LocalUploadMixin:
                     receipt["upload_kind"] = previous["upload_kind"]
                 receipts[receipt_key] = receipt
                 self._atomic_write(Path(self.get_data_path()) / "local_upload_receipts.json", json.dumps(receipts, ensure_ascii=False))
-            self._queue_event(path)
+            cache_path = self._paths()[2]
+            try:
+                records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+            except (OSError, ValueError):
+                records = {}
+            record = records.get(str(path.resolve()))
+            if (
+                record
+                and record.get("upload_mode") == "mp"
+                and record.get("link")
+                and self._local_upload_identity_matches(path, path.stat(), record.get("local_identity"))
+            ):
+                self._queue_local_upload(path, identity)
+            else:
+                self._queue_event(path, delay=0)
         except (OSError, ValueError):
             logger.exception("自动生成ED2K链接：保存MP上传完成回执失败，保留本地文件")
+
+    def _record_mp_upload_failure(self, path, transfer):
+        try:
+            stat = path.stat()
+            identity = local_identity(stat)
+            key = str(path.resolve())
+            with self._upload_receipt_lock:
+                receipts = self._upload_receipts()
+                receipt = receipts.get(key)
+                if receipt and receipt.get("identity") == identity:
+                    receipts.pop(key, None)
+            cache_path = self._paths()[2]
+            reason = str(transfer.get("error") or transfer.get("message") or "MP未返回整理成功结果")[:300]
+            with self._upload_receipt_lock:
+                receipts = self._upload_receipts()
+                receipts[key] = {
+                    "failure_identity": identity,
+                    "failure_note": reason,
+                    "failed_at": time.time(),
+                }
+                self._atomic_write(
+                    Path(self.get_data_path()) / "local_upload_receipts.json",
+                    json.dumps(receipts, ensure_ascii=False),
+                )
+            with self._lock:
+                records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+                record = records.get(key)
+                if not record or not self._local_upload_identity_matches(path, stat, record.get("local_identity")):
+                    logger.warning(f"自动生成ED2K链接：MP整理失败，源文件保留；等待重新整理：{path.name}")
+                    return
+                record.update(
+                    upload_state="failed",
+                    upload_verified=False,
+                    upload_note=f"MP整理失败：{reason}；已保留本地计算结果和源文件，等待重新整理；不会转发或删源",
+                )
+                output = self._paths()[1] if self._output_enabled else None
+                self._write_results(output, cache_path, records)
+            logger.warning(f"自动生成ED2K链接：MP整理失败，保留本地计算结果和源文件，等待重新整理：{path.name}（{reason}）")
+        except (OSError, ValueError):
+            logger.exception(f"自动生成ED2K链接：记录MP整理失败状态异常，保留本地源文件：{path}")
 
     def _recover_mp_upload_kind(self, path, record, receipt):
         if receipt.get("upload_kind") in {"instant", "ordinary"}:

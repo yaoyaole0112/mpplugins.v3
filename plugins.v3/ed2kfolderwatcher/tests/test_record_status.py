@@ -87,7 +87,18 @@ class WorkflowSummaryTests(unittest.TestCase):
     def test_actual_upload_failure_remains_visible_in_red(self):
         result = self.summary(upload_verified=False, upload_state="failed", upload_note="远端内容不一致")
         self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["label"], "上传或网盘校验失败")
         self.assertEqual(result["detail"], "远端内容不一致")
+
+    def test_mp_organization_failure_waits_for_reorganization(self):
+        result = self.summary(
+            upload_verified=False,
+            upload_state="failed",
+            upload_note="MP整理失败：目标冲突；已保留本地计算结果和源文件，等待重新整理；不会转发或删源",
+        )
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["label"], "MP整理失败，等待重新整理")
+        self.assertIn("不会转发或删源", result["detail"])
 
     def test_failed_postprocessing_is_red_only_while_delivery_is_unresolved(self):
         result = self.summary(normal="pending", upload_state="failed", upload_note="Telegram发送失败")

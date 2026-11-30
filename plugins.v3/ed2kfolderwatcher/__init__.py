@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.20"
+    plugin_version = "1.22.21"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -322,6 +322,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         self._cloud_status = {"scanning": False, "file": "", "bytes_read": 0, "size": 0, "error": "", "completed": 0, "last_scan": None}
         self._local_active = None
         self._upload_active = None
+        self._mp_precompute_paths = set()
         self._local_upload_queue_lock = threading.RLock()
         self._local_upload_queue_wake = threading.Event()
         self._local_upload_queue = {}
@@ -496,7 +497,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self.scan()
             if self._cloud_enabled:
                 self.queue_cloud_scan()
-        if self._enabled and ((self._folder and self._monitor_enabled) or (self._local_upload_enabled and self._local_upload_mode != "mp")):
+        if self._enabled and ((self._folder and self._monitor_enabled) or self._local_upload_enabled):
             self._start_monitor()
         if self._enabled and self._local_upload_enabled:
             self.scan(upload_only=True)
@@ -618,7 +619,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         folders = []
         if not upload_only and (not watching or self._monitor_enabled):
             folders.extend(monitor_roots(self._folder))
-        if self._local_upload_enabled and (not watching or self._local_upload_mode != "mp"):
+        if self._local_upload_enabled:
             folders.extend(monitor_roots(self._local_upload_folder))
         roots = [Path(root) for root in folders]
         unique = {}
@@ -652,8 +653,12 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         class Handler(FileSystemEventHandler):
             def _queue(self, path: str) -> None:
                 source = Path(path)
-                if plugin._monitor_enabled or plugin._upload_root_for(source):
-                    plugin._queue_event(source)
+                upload_root = plugin._upload_root_for(source)
+                if plugin._monitor_enabled or upload_root:
+                    plugin._queue_event(
+                        source,
+                        mp_precompute=bool(upload_root and plugin._local_upload_mode == "mp"),
+                    )
 
             def on_created(self, event):
                 if event.is_directory:
@@ -1212,22 +1217,29 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     return target_batch_id
         return batch_id
 
-    def _queue_event(self, path: Path, delay=None, batch_id=None, recovery=None) -> None:
+    def _queue_event(self, path: Path, delay=None, batch_id=None, recovery=None, mp_precompute=False) -> None:
         if self._stopping.is_set():
             return
         try:
             if not self._eligible(path):
                 return
             stat = path.stat()
-            if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
-                return
+            key = str(path.resolve())
+            if (
+                self._local_upload_mode == "mp" and self._upload_root_for(path)
+                and self._mp_upload_receipt(path, stat) is None
+            ):
+                if not mp_precompute:
+                    return
+                self._mp_precompute_paths.add(key)
             if recovery is None:
                 cache_path = self._paths()[2]
                 records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
                 recovery = {"records": records}
-            record = recovery["records"].get(str(path.resolve()))
+            record = recovery["records"].get(key)
             if self._upload_root_for(path):
                 if self._local_upload_recovery_complete(path, stat, record, recovery):
+                    self._mp_precompute_paths.discard(key)
                     return
             elif self._local_recovery_complete(path, stat, record):
                 return
@@ -1245,6 +1257,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 if failure.get("identity") != list(signature):
                     self._clear_retry_failure(str(path))
                 elif failure.get("attempts", 0) > self._retry_limit:
+                    self._mp_precompute_paths.discard(key)
                     return
             batch_id = batch_id or self._active_batch_id or self._live_batch()
             completed_old = None
@@ -1257,9 +1270,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     if old_state:
                         self._mark_batch_item_result(old_state, str(path))
                         completed_old = old_batch
-                self._pending[str(path)] = (time.monotonic() + (max(1, self._min_age) if delay is None else delay), signature)
-                batch_id = self._register_batch_item(batch_id, str(path), path.name)
-                self._pending_batches[str(path)] = batch_id
+                self._pending[key] = (time.monotonic() + (max(1, self._min_age) if delay is None else delay), signature)
+                batch_id = self._register_batch_item(batch_id, key, path.name)
+                self._pending_batches[key] = batch_id
                 self._condition.notify()
             if completed_old:
                 self._maybe_flush_batch(completed_old)
@@ -1473,7 +1486,11 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 elif source == "cloud":
                     self._queue_cloud_file(signature, delay=300)
                 else:
-                    self._queue_event(Path(key), delay=60)
+                    self._queue_event(
+                        Path(key),
+                        delay=60,
+                        mp_precompute=key in self._mp_precompute_paths,
+                    )
             finally:
                 self._active_batch_id = None
                 self._active_work_key = None
@@ -2429,8 +2446,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             folder, output, cache_path = self._paths()
             output = output if self._output_enabled else None
             stat = path.stat()
-            if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
-                return
             if self._task_cancelled(str(path), (stat.st_size, stat.st_mtime_ns, stat.st_ino)):
                 return
             if stat.st_size <= 0:
@@ -2454,9 +2469,43 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if self._local_upload_mode != "mp" and self._upload_root_for(path):
                 stable_since = max(stable_since, stat.st_ctime)
             if stable_since + self._min_age > time.time():
-                self._queue_event(path)
+                self._queue_event(path, mp_precompute=str(path.resolve()) in self._mp_precompute_paths)
                 return
-            if self._upload_root_for(path):
+            upload_root = self._upload_root_for(path)
+            if (upload_root and self._local_upload_mode == "mp"
+                    and self._mp_upload_receipt(path, stat) is None
+                    and str(path.resolve()) in self._mp_precompute_paths):
+                records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+                key = str(path.resolve())
+                record, records = self._prepare_local_upload(path, stat, records, key, output, cache_path)
+                mp_failure = self._mp_upload_failure(path, stat)
+                if mp_failure:
+                    record.update(
+                        upload_mode="mp",
+                        upload_state="failed",
+                        upload_verified=False,
+                        upload_note=(
+                            f"MP整理失败：{mp_failure.get('failure_note') or 'MP未返回整理成功结果'}；"
+                            "已保留本地计算结果和源文件，等待重新整理；不会转发或删源"
+                        ),
+                    )
+                elif record.get("upload_state") != "failed":
+                    record.update(
+                        upload_mode="mp",
+                        upload_state="waiting_mp",
+                        upload_verified=False,
+                        upload_note="ED2K与SHA1已预计算；等待MP整理上传成功并核验网盘文件，期间不会转发或删源",
+                    )
+                self._write_results(output, cache_path, records)
+                self._mp_precompute_paths.discard(key)
+                receipt = self._mp_upload_receipt(path, stat)
+                if receipt:
+                    self._process_local_upload(path, stat, output, cache_path)
+                return
+            if upload_root and self._local_upload_mode == "mp" and self._mp_upload_receipt(path, stat) is None:
+                self._mp_precompute_paths.discard(str(path.resolve()))
+                return
+            if upload_root:
                 self._process_local_upload(path, stat, output, cache_path)
                 return
             records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
@@ -3065,7 +3114,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VSwitch", "include_subdirectories", "包含子目录", hint="本地与网盘共用；旧配置不一致时请先选择再保存。", persistent_hint=True),
             field("VSwitch", "movie_series_parallel", "电影/剧集两路并发", hint="本地与网盘共用；开启最多同时计算一部电影和一项剧集，关闭则所有文件单路。", persistent_hint=True),
             field("VTextField", "output", "TXT 输出路径", placeholder="留空自动选择 ed2k.txt 路径"),
-            field("VTextField", "extensions", "公共扩展名过滤", placeholder="留空处理全部文件，例如 mkv,mp4,flac"),
+            field("VTextField", "extensions", "处理文件扩展名", placeholder="仅处理填写的扩展名；留空不按扩展名筛选，例如 mkv,mp4,flac"),
             field("VTextField", "min_age", "公共稳定等待秒数", type="number", hint="本地和网盘共用，请选择上传完成目录。", persistent_hint=True),
             field("VTextField", "min_file_size_gb", "生成链接最小文件大小（GB）", type="number", step="any", min=0, placeholder="例如0.5、1、1.5，仅填数值", hint="小于此值不生成、不转发；留空或0不限，单位GB。", persistent_hint=True),
             field("VTextField", "retry_limit", "失败后自动重试次数", type="number", min=0, max=10, hint="0表示不自动重试；最多10次，不含首次处理。达到上限后保留失败记录，可手动增量补扫重试。", persistent_hint=True),
@@ -3077,7 +3126,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VTextField", "local_upload_rate", "直传速度上限（MiB/s）", type="number", min=0, max=128, hint="默认8，0不限速；仅限制本插件向115或CloudDrive2传输，CloudDrive2到网盘的速度由其设置控制。", persistent_hint=True),
             field("VSwitch", "local_upload_delete_source", "输出成功后删除本地源文件", hint="仅本模块生效；115上传核验及所选输出全部成功后再次校验本地身份再删除。", persistent_hint=True),
             field("VSwitch", "local_upload_delete_cloud_copy", "网盘副本删除", hint="仅115插件直传支持；CloudDrive2模式不删除网盘副本。", persistent_hint=True),
-            {"component": "VAlert", "props": {"type": "info"}, "text": "先计算本地ED2K与SHA1，再上传并核验后转发。MP模式只接收成功回执；CloudDrive2复用已登录插件，等待云端完成与SHA1一致，缺少SHA1则保留本地文件。CloudDrive2上传类型未知，不触发孤本转发。"},
+            {"component": "VAlert", "props": {"type": "info"}, "text": "MP复制整理模式会监控本地计算上传目录，在文件稳定后并行预计算ED2K与SHA1；仅收到MP成功回执并核验网盘大小及SHA1后，才输出TXT、转发或删源。整理失败保留哈希和本地源文件，后续重新整理成功会自动接续。115／CloudDrive2直传则先计算，再上传核验。CloudDrive2缺少SHA1时保留本地文件，上传类型未知不触发孤本转发。"},
             {"component": "VCardTitle", "text": "本地监控"},
             field("VTextField", "folder", "本地监控目录", placeholder="/downloads/complete,/media/movies", hint="容器内绝对路径，多个用英文逗号分隔，最多32个。", persistent_hint=True),
             field("VSwitch", "monitor_enabled", "本地实时监控文件"),

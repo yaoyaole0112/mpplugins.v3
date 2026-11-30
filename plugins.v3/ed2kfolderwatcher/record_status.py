@@ -63,7 +63,9 @@ def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, inst
         state, label = "failed", "链接无效，需重新计算"
     elif uploaded and not verified:
         if record.get("upload_state") == "failed":
-            state, label, detail = "failed", "上传或网盘校验失败", record.get("upload_note", "")
+            note = record.get("upload_note", "")
+            label = "MP整理失败，等待重新整理" if note.startswith("MP整理失败：") else "上传或网盘校验失败"
+            state, detail = "failed", note
         else:
             label = {
                 "waiting_mp": "等待MP上传成功回执",

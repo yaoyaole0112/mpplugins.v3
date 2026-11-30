@@ -412,7 +412,7 @@ try {
     await vue.nextTick()
     if (!scheduleInput.disabled) throw Error(`${name}: cloud schedule input did not disable`)
     if (![...cloudPanel.querySelectorAll('label')].some(label => label.textContent.startsWith('网盘监控目录'))) throw Error(`${name}: cloud folder label not renamed`)
-    if (!commonPanel || !localPanel || !commonPanel.textContent.includes('扩展名过滤') || !commonPanel.textContent.includes('TXT 输出路径') || !commonPanel.textContent.includes('完成后删除源文件') || localPanel.textContent.includes('成功后删除本地源文件') || localPanel.textContent.includes('TXT 输出路径')) throw Error(`${name}: common and local settings are mixed`)
+    if (!commonPanel || !localPanel || !commonPanel.textContent.includes('处理文件扩展名') || !commonPanel.textContent.includes('TXT 输出路径') || !commonPanel.textContent.includes('完成后删除源文件') || localPanel.textContent.includes('成功后删除本地源文件') || localPanel.textContent.includes('TXT 输出路径')) throw Error(`${name}: common and local settings are mixed`)
     const lifeSwitch = [...cloudPanel.querySelectorAll('label')].find(label => label.textContent.includes('115生活事件监控')).querySelector('input')
     if (lifeSwitch.checked || cloudPanel.querySelector('input[max="1800"]').value !== '300') throw Error(`${name}: unsafe life or timeout defaults`)
     lifeSwitch.click()

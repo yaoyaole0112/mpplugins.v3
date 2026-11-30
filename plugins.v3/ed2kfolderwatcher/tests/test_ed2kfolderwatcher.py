@@ -68,7 +68,7 @@ class Ed2kTests(unittest.TestCase):
         self.plugin._telegram_aggregate = False
         self.plugin._telegram_forward_delay = 45
         self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "instant"}))
-        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
+        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.plugin._ordinary_upload_telegram_enabled = True
         self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 45)
@@ -1141,6 +1141,7 @@ class Ed2kTests(unittest.TestCase):
             self.assertIn(batch_id, self.plugin._batches)
             self.plugin._process_file(paths[0])
             self.plugin._mark_batch_item_result(batch, str(paths[0]))
+            batch["group_flush_at"][group_key] = time.monotonic() - 1
             self.plugin._maybe_flush_batch(batch_id)
             send.assert_called_once()
 
@@ -2312,7 +2313,7 @@ class Ed2kTests(unittest.TestCase):
     def test_form_uses_updated_headings_and_cloud_schedule_switch(self):
         form, defaults = self.plugin.get_form()
         fields = form[0]["content"]
-        self.assertEqual([field["text"] for field in fields if field["component"] == "VCardTitle"], ["通用设置", "本地计算，上传115", "本地监控", "网盘监控", "ED2K链接自动转发"])
+        self.assertEqual([field["text"] for field in fields if field["component"] == "VCardTitle"], ["通用设置", "本地计算，上传115", "本地监控", "网盘监控", "ED2K链接自动转发", "FUCK孤本"])
         models = {field.get("props", {}).get("model"): field for field in fields}
         self.assertEqual(models["cloud_scan_enabled"]["props"]["label"], "网盘定时增量补扫")
         self.assertEqual(models["cloud_folder"]["props"]["label"], "网盘监控目录")
