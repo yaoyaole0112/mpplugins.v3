@@ -290,7 +290,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.75"
+    plugin_version = "1.0.76"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -4332,6 +4332,14 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     if not item["complete"]:
                         continue
                     if shared:
+                        if self._completed_resource_matches_subscribe(
+                            task, item["path"], row.get("title") or "", row.get("description") or "",
+                        ):
+                            covered += 1
+                            logger.info(
+                                f"共享完成证据排除订阅内容 {item['path']}：任务 [{task.name}] 开启了排除订阅"
+                            )
+                            continue
                         if any(paths_agree(item["path"], path) for path in approved):
                             covered += 1
                             continue
@@ -6991,9 +6999,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if not excluded_tags.intersection(self.__get_label(torrent))
         ]
 
-    def __get_subscribe_titles(self) -> Set[str]:
+    def __get_subscribe_titles(self, task: Optional[BrushTaskConfig] = None) -> Set[str]:
         """识别并缓存当前订阅可用于排除匹配的标题集合"""
-        task = self._get_task_config()
+        task = task or self._get_task_config()
         if not task or not task.except_subscribe:
             return set()
         subscribes = SubscribeOper().list() or []
@@ -7023,6 +7031,24 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         for cache_key in set(self._subscribe_infos) - current_keys:
             self._subscribe_infos.pop(cache_key, None)
         return {title for titles in self._subscribe_infos.values() for title in titles}
+
+    def _completed_resource_matches_subscribe(
+        self, task: BrushTaskConfig, path: str, title: str = "", description: str = "",
+    ) -> bool:
+        """Keep subscribed media out of shared completion history, not just RSS admission."""
+        if not task.except_subscribe:
+            return False
+        subscribe_titles = self.__get_subscribe_titles(task)
+        if not subscribe_titles:
+            return False
+        candidates = (path, title, description)
+        normalized_candidates = [normalize_title(value) for value in candidates if value]
+        return any(
+            normalized in candidate
+            for subscribe_title in subscribe_titles
+            if (normalized := normalize_title(subscribe_title))
+            for candidate in normalized_candidates
+        )
 
     @staticmethod
     def __filter_torrents_contains_subscribe(

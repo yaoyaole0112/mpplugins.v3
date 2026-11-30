@@ -685,6 +685,34 @@ class ResourceDedupTests(unittest.TestCase):
         self.plugin._record_completed_resources(self.task, [{'hash': 'a'}], {}, force=True)
         self.assertFalse(self.plugin._resource_ledger)
 
+    def test_subscribed_completed_file_is_not_imported_as_shared_evidence(self):
+        self.task.except_subscribe = True
+        self.plugin._shared_observe_torrents = Mock()
+        self.plugin._shared_participates = Mock(return_value=True)
+        self.plugin._shared_approved_paths = Mock(return_value=set())
+        self.plugin._capture_shared_completed = Mock()
+        self.plugin._mp_resource_candidate = Mock()
+        path = '[仙逆].Renegade.Immortal.S01E169.2160p.mkv'
+        downloader = Mock()
+        downloader.get_files.return_value = [
+            dict(index=0, name=path, size=1000, priority=1, progress=1),
+        ]
+        torrent_hash = 'a' * 40
+        rows = {torrent_hash: {'progress': 1, 'title': 'Renegade Immortal S01E169'}}
+        with patch.object(ResourceFlow, 'downloader', new_callable=PropertyMock, return_value=downloader), \
+             patch.object(ResourceFlow, '_ResourceFlow__get_subscribe_titles', return_value={'仙逆'}), \
+             patch.object(self.plugin, '_ResourceFlow__get_hash', return_value=torrent_hash):
+            self.plugin._record_completed_resources(self.task, [{'progress': 1}], rows, force=True)
+        self.plugin._mp_resource_candidate.assert_not_called()
+        self.plugin._capture_shared_completed.assert_not_called()
+        self.assertTrue(rows[torrent_hash]['resource_ledger_recorded'])
+
+    def test_subscription_exclusion_disabled_keeps_completed_evidence(self):
+        self.task.except_subscribe = False
+        self.assertFalse(self.plugin._completed_resource_matches_subscribe(
+            self.task, '[仙逆].Renegade.Immortal.S01E169.2160p.mkv',
+        ))
+
     def test_completed_package_retries_until_every_wanted_video_is_verified(self):
         unknown = 'Short.2026.S01E02.1080p.mkv'
         downloader = Mock()
