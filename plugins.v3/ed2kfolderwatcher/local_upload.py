@@ -585,13 +585,7 @@ class LocalUploadMixin:
             }
             self._mark_batch_item_result(batch, key)
             group_key = batch["groups"][key]
-            ordinary_delivery = self._orphan_delivery_enabled(record)
-            batch["group_flush_at"][group_key] = max(
-                batch["group_flush_at"].get(group_key, 0),
-                time.monotonic() + self._batch_delivery_delay(
-                    group_key, ordinary_delivery=ordinary_delivery,
-                ),
-            )
+            self._schedule_context_forward(batch, key, batch["contexts"][key], record)
             if batch_id == created:
                 batch["sealed"] = True
             self._condition.notify_all()

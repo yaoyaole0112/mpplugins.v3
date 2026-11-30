@@ -63,25 +63,48 @@ class Ed2kTests(unittest.TestCase):
         self.assertNotEqual(key("美国谍梦.S06E07.mkv"), key("继承之战.S06E07.mkv"))
         self.assertIsNone(key("电影.mkv"))
 
-    def test_telegram_delay_applies_to_regular_and_ordinary_upload_delivery(self):
+    def test_regular_and_orphan_delays_are_independent(self):
         self.plugin._telegram_enabled = True
         self.plugin._telegram_aggregate = False
         self.plugin._telegram_forward_delay = 45
-        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "instant"}))
-        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.plugin._ordinary_upload_telegram_enabled = True
+        self.plugin._orphan_telegram_forward_delay = 0
         self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 45)
         self.plugin._telegram_enabled = False
+        self.plugin._telegram_forward_delay = 45
+        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 0)
+        self.plugin._orphan_telegram_forward_delay = 90
+        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(
             self.plugin._batch_delivery_delay(("__single__", "item"), ordinary_delivery=True),
-            45,
+            90,
         )
+        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "instant"}))
         self.plugin._telegram_enabled = True
         self.plugin._telegram_aggregate = True
         self.plugin._telegram_aggregate_window = 120
         self.assertEqual(self.plugin._batch_delivery_delay(("show", 1)), 120)
+        self.assertEqual(
+            self.plugin._batch_delivery_delay(("show", 1), ordinary_delivery=True),
+            90,
+        )
+
+    def test_regular_and_orphan_deadlines_are_scheduled_separately(self):
+        self.plugin._telegram_enabled = True
+        self.plugin._ordinary_upload_telegram_enabled = True
+        self.plugin._telegram_forward_delay = 30
+        self.plugin._orphan_telegram_forward_delay = 5
+        group_key = ("__single__", "item")
+        batch = {"groups": {"item": group_key}, "group_flush_at": {}, "contexts": {}}
+        context = {}
+        record = {"upload_kind": "ordinary", "telegram_sent": False}
+        with patch.object(self.plugin, "_telegram_target_key", return_value="target"):
+            self.plugin._schedule_context_forward(batch, "item", context, record, now=100)
+        self.assertEqual(context["telegram_due_at"], 130)
+        self.assertEqual(context["orphan_due_at"], 105)
+        self.assertEqual(batch["group_flush_at"][group_key], 105)
 
     def test_instant_orphan_forward_uses_enable_time_watermark(self):
         self.plugin._instant_upload_telegram_enabled = True
@@ -2894,8 +2917,10 @@ class Ed2kTests(unittest.TestCase):
             sender.assert_not_called()
         form, defaults = self.plugin.get_form()
         self.assertEqual(defaults["telegram_mode"], "user")
+        self.assertEqual(defaults["orphan_telegram_forward_delay"], 0)
         self.assertNotIn('"model": "telegram_token"', json.dumps(form))
         self.assertNotIn('"model": "telegram_mode"', json.dumps(form))
+        self.assertIn("orphan_telegram_forward_delay", json.dumps(form))
 
     def test_user_mode_no_bot_token_or_bot_fallback(self):
         self.plugin._telegram_enabled = True

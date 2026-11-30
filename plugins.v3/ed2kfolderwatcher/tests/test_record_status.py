@@ -40,6 +40,16 @@ class WorkflowSummaryTests(unittest.TestCase):
             result = self.summary(telegram_forward_delay_seconds=value)
             self.assertNotIn("forward_delay", [step["key"] for step in result["steps"]])
 
+    def test_orphan_forward_delay_has_a_separate_status_step(self):
+        result = self.summary(orphan_telegram_forward_delay_seconds=75)
+        delay_step = next(step for step in result["steps"] if step["key"] == "orphan_forward_delay")
+        self.assertEqual(delay_step["label"], "孤本延迟转发")
+        self.assertEqual(delay_step["text"], "75秒")
+        self.assertEqual(delay_step["state"], "success")
+        self.assertNotIn("orphan_forward_delay", [
+            step["key"] for step in self.summary(orphan_telegram_forward_delay_seconds=0)["steps"]
+        ])
+
     def test_success_replaces_all_three_stale_notes(self):
         for note in ("等待115内容核验", "Telegram尚未全部投递成功；120秒后重试", "115云端大小与SHA1校验通过"):
             for state in ("queued", "verifying", "failed", "verified"):

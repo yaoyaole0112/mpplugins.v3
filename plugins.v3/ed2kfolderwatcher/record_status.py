@@ -53,11 +53,15 @@ def workflow_summary(record, problem, telegram, ordinary, ordinary_enabled, inst
         forward_delay = 0
     if forward_delay:
         steps.append({"key": "forward_delay", "label": "延迟转发", "text": f"{forward_delay}秒",
-                      "state": "pending" if telegram["state"] == "pending" or (
-                          ((record.get("upload_kind") == "ordinary" and ordinary_enabled)
-                           or (record.get("upload_kind") == "instant" and instant_enabled))
-                          and ordinary["state"] == "pending"
-                      ) else "success"})
+                      "state": "pending" if telegram["state"] == "pending" else "success"})
+    try:
+        orphan_forward_delay = max(0, int(record.get("orphan_telegram_forward_delay_seconds", 0)))
+    except (TypeError, ValueError):
+        orphan_forward_delay = 0
+    if orphan_forward_delay:
+        steps.append({"key": "orphan_forward_delay", "label": "孤本延迟转发",
+                      "text": f"{orphan_forward_delay}秒",
+                      "state": "pending" if ordinary["state"] == "pending" else "success"})
     state, label, detail = "pending", "处理中", ""
     if problem:
         state, label = "failed", "链接无效，需重新计算"

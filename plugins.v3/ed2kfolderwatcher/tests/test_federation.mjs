@@ -99,12 +99,17 @@ test('Telegram forwarding delay is loaded, saved and present in the built settin
   assert.match(source, /telegram_forward_delay: 0/)
   assert.match(source, /'telegram_forward_delay'/)
   assert.match(source, /v-model\.number="settings\.telegram_forward_delay"/)
+  assert.match(source, /orphan_telegram_forward_delay: 0/)
+  assert.match(source, /'orphan_telegram_forward_delay'/)
+  assert.match(source, /v-model\.number="settings\.orphan_telegram_forward_delay"/)
   const assets = new URL('../dist/assets/', import.meta.url)
   const panelBundle = (await readdir(assets)).find(name => /^Panel-.*\.js$/.test(name))
   assert.ok(panelBundle)
   const bundle = await readFile(new URL(panelBundle, assets), 'utf8')
   assert.match(bundle, /ED2K链接 Telegram 延迟转发秒数/)
+  assert.match(bundle, /孤本 Telegram 延迟转发秒数/)
   assert.match(bundle, /telegram_forward_delay/)
+  assert.match(bundle, /orphan_telegram_forward_delay/)
 })
 
 test('Telegram delay settings share a responsive grid', async () => {
