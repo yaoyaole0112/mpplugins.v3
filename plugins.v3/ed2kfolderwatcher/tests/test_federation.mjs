@@ -144,9 +144,9 @@ test('upload progress and independent delete settings are exposed', async () => 
 test('MP upload mode explains receipt-driven calculation and recovery', async () => {
   const source = await readFile(new URL('../src/Panel.vue', import.meta.url), 'utf8')
   const upload = source.split('data-testid="local-upload"')[1].split('</article>')[0]
-  assert.match(upload, /MP上传成功后才本地计算/)
-  assert.match(upload, /不监控新增文件/)
-  assert.match(upload, /本插件不发起MP整理或115上传/)
+  assert.match(upload, /本地文件稳定后即并行预计算ED2K与SHA1/)
+  assert.match(upload, /监控新增或变更文件并预计算，MP回执后核验/)
+  assert.match(upload, /不发起MP整理或115上传/)
   assert.match(upload, /v-if="settings\.local_upload_mode !== 'mp'" class="actions"/)
   assert.equal(upload.includes('立即回执补扫'), false)
   for (const selector of ['data-testid="local-upload"', 'data-testid="local-source"', 'data-testid="cloud-source"']) {
