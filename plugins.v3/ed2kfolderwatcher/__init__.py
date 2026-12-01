@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.23"
+    plugin_version = "1.22.24"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -1342,6 +1342,32 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 recovery = {"records": records}
             record = recovery["records"].get(key)
             if self._upload_root_for(path):
+                if (
+                    recovery.get("mp_receipt_watermark") is not None
+                    and self._local_upload_mode == "mp"
+                    and not recovery.get("manual_upload_recovery")
+                ):
+                    receipt = self._mp_upload_receipt(path, stat)
+                    receipt_time = receipt.get("received_at") if receipt else None
+                    receipt_fingerprint = self._mp_receipt_fingerprint(receipt) if receipt else ""
+                    is_new_receipt = (
+                        isinstance(receipt_time, (int, float))
+                        and receipt_time > recovery["mp_receipt_watermark"]
+                        and receipt_fingerprint != (record or {}).get("mp_receipt_fingerprint")
+                    )
+                    is_interrupted_current_task = (
+                        record
+                        and record.get("upload_mode") == "mp"
+                        and not record.get("upload_verified")
+                        and receipt_fingerprint
+                        and receipt_fingerprint == record.get("mp_receipt_fingerprint")
+                        and record.get("upload_state") in {"computed", "verifying", "upload_queued"}
+                    )
+                    if (
+                        not is_new_receipt and not is_interrupted_current_task
+                        and not (record and record.get("upload_verified"))
+                    ):
+                        return
                 if self._local_upload_recovery_complete(path, stat, record, recovery):
                     self._mp_precompute_paths.discard(key)
                     return
@@ -2835,13 +2861,59 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if self._output_enabled:
                 self._write_results(output, cache_path, records)
         batch_id = self._new_batch("local-scan")
-        recovery = {"records": records}
+        recovery = {
+            "records": records,
+            "manual_upload_recovery": bool(retry_failed and upload_only),
+        }
         mp_upload = self._local_upload_enabled and self._local_upload_mode == "mp"
         if mp_upload:
             from .cloud_storage import monitor_roots
             folders = [] if upload_only else [Path(root) for root in monitor_roots(self._folder)]
             with self._upload_receipt_lock:
-                receipt_sources = list(self._upload_receipts())
+                receipts = self._upload_receipts()
+            if not retry_failed:
+                watermark = self._mp_receipt_scan_watermark()
+                recovery["mp_receipt_watermark"] = watermark
+                with self._local_upload_queue_lock:
+                    queued_uploads = set(self._local_upload_queue)
+                receipt_sources = []
+                for source, receipt in receipts.items():
+                    if not isinstance(source, str) or not isinstance(receipt, dict) or "item" not in receipt:
+                        continue
+                    path = Path(source)
+                    if not path.is_absolute() or not self._upload_root_for(path):
+                        continue
+                    record = records.get(str(path.resolve()))
+                    fingerprint = self._mp_receipt_fingerprint(receipt)
+                    received_at = receipt.get("received_at")
+                    if (
+                        isinstance(received_at, (int, float)) and received_at > watermark
+                        and (not record or fingerprint != record.get("mp_receipt_fingerprint"))
+                    ):
+                        receipt_sources.append(source)
+                    elif (
+                        record and record.get("upload_verified")
+                        and source not in queued_uploads
+                    ):
+                        try:
+                            complete = self._local_upload_recovery_complete(
+                                path, path.stat(), record, recovery,
+                            )
+                        except OSError:
+                            complete = True
+                        if not complete:
+                            receipt_sources.append(source)
+                    elif (
+                        record and fingerprint == record.get("mp_receipt_fingerprint")
+                        and record.get("upload_state") in {"computed", "verifying", "upload_queued"}
+                        and source not in queued_uploads
+                    ):
+                        receipt_sources.append(source)
+            else:
+                receipt_sources = [
+                    source for source, receipt in receipts.items()
+                    if isinstance(source, str) and isinstance(receipt, dict) and "item" in receipt
+                ]
         else:
             folders = self._local_roots(upload_only=upload_only)
             receipt_sources = []
@@ -3246,7 +3318,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VSwitch", "telegram_enabled", "发送 ED2K 链接到 Telegram"),
             field("VSwitch", "telegram_aggregate", "聚合转发", hint="同剧名同季数链接合并为一条换行消息。", persistent_hint=True),
             field("VTextField", "telegram_aggregate_window", "聚合转发延迟等待秒数", type="number", min=0, max=3600, hint="同剧同季新增文件重置等待；到期先发已完成链接，剩余后续补发，默认600秒。", persistent_hint=True),
-            field("VTextField", "telegram_forward_delay", "ED2K链接 Telegram 延迟转发秒数", type="number", min=0, max=86400, hint="仅延迟本卡片的常规ED2K链接发送；聚合等待可能延长实际时间。孤本延迟请在下方单独设置。", persistent_hint=True),
+            field("VTextField", "telegram_forward_delay", "链接延迟转发秒数", type="number", min=0, max=86400, hint="仅延迟本卡片的常规ED2K链接发送；聚合等待可能延长实际时间。孤本延迟请在下方单独设置。", persistent_hint=True),
             # field("VSelect", "telegram_mode", "Telegram 发送方式", items=[{"title": "Bot Token（机器人）", "value": "bot"}, {"title": "个人账号（Telethon）", "value": "user"}]),
             # field("VTextField", "telegram_token", "Telegram Bot Token", type="password"),
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "class": "mb-5"}, "text": "仅使用个人账号发送，可在插件页面完成授权；请使用可信网络或 HTTPS。"},
@@ -3257,6 +3329,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VSwitch", "instant_upload_telegram_enabled", "秒传完成后独立转发"),
             field("VTextarea", "ordinary_upload_telegram_targets", "孤本专用接收目标（多个）", rows=1, placeholder="@孤本接收机器人, @频道用户名", hint="普通上传或已确认秒传并完成大小与SHA1核验后，按对应开关发送；MP模式依据115插件上传回执判断，回执缺失时不发送。", persistent_hint=True),
             field("VTextField", "ordinary_upload_telegram_thread_id", "默认话题线程 ID（可选）", placeholder="不使用默认话题时留空", hint="指定单个目标话题可在目标后加 |话题ID。", persistent_hint=True),
-            field("VTextField", "orphan_telegram_forward_delay", "孤本 Telegram 延迟转发秒数", type="number", min=0, max=86400, hint="仅延迟本卡片的孤本独立转存；不影响常规ED2K链接转发。0表示立即投递。", persistent_hint=True),
+            field("VTextField", "orphan_telegram_forward_delay", "孤本延迟转发秒数", type="number", min=0, max=86400, hint="仅延迟本卡片的孤本独立转存；不影响常规ED2K链接转发。0表示立即投递。", persistent_hint=True),
             field("VSwitch", "onlyonce", "保存后立即扫描一次"),
         ]}], {"enabled": False, "movie_series_parallel": self._movie_series_parallel, "folder": "", "recursive": True, "include_subdirectories": self._recursive if self._recursive == self._cloud_recursive else None, "monitor_enabled": True, "scan_enabled": False, "output_enabled": True, "output": "", "extensions": "", "min_age": 60, "min_file_size": "", "min_file_size_gb": minimum_gb_value(self._min_file_size), "retry_limit": self._retry_limit, "local_delete_source": False, "local_upload_delete_source": False, "local_upload_delete_cloud_copy": False, "cloud_delete_source": False, "delete_small_files": False, "cloud_delete_enabled": False, "telegram_enabled": False, "telegram_aggregate": False, "telegram_aggregate_window": 600, "telegram_forward_delay": self._telegram_forward_delay, "orphan_telegram_forward_delay": self._orphan_telegram_forward_delay, "telegram_mode": "user", "telegram_chat_id": "", "telegram_thread_id": "", "ordinary_upload_telegram_enabled": False, "instant_upload_telegram_enabled": False, "ordinary_upload_telegram_targets": "", "ordinary_upload_telegram_thread_id": "", "cron": DEFAULT_CRON, "onlyonce": False, "cloud_enabled": False, "cloud_scan_enabled": False, "cloud_storage": "115网盘Plus", "cloud_folder": "", "cloud_recursive": True, "cloud_cron": DEFAULT_CRON, "cloud_read_timeout": 300, "cloud_monitor_enabled": False, "cloud_life_source": "shared", "local_upload_enabled": False, "local_upload_mode": "mp", "local_upload_folder": "", "local_upload_target": "", "local_upload_rate": self._local_upload_rate}

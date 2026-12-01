@@ -71,6 +71,8 @@ class LocalUploadMixin:
                 raise ValueError("CloudDrive上传暂不支持删除网盘副本，请关闭该开关")
             if self._local_upload_enabled:
                 self._upload_receipts()
+                if self._local_upload_mode == "mp":
+                    self._mp_receipt_scan_watermark()
                 self._load_local_upload_queue()
                 self._start_local_upload_worker()
         except ValueError as failure:
@@ -97,6 +99,38 @@ class LocalUploadMixin:
         if not isinstance(receipts, dict) or any(not isinstance(value, dict) for value in receipts.values()):
             raise ValueError("本地上传回执文件损坏，请检查local_upload_receipts.json")
         return receipts
+
+    def _mp_receipt_scan_watermark(self):
+        path = Path(self.get_data_path()) / "mp_receipt_scan.json"
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                raise ValueError("MP receipt watermark state must be an object")
+            watermark = state.get("watermark")
+            if isinstance(watermark, bool) or not isinstance(watermark, (int, float)):
+                raise ValueError("MP receipt watermark is invalid")
+            return float(watermark)
+        except FileNotFoundError:
+            watermark = time.time()
+            self._atomic_write(path, json.dumps({"watermark": watermark}))
+            return watermark
+        except (OSError, ValueError, TypeError) as failure:
+            raise ValueError("MP上传回执补扫状态损坏，请检查mp_receipt_scan.json") from failure
+
+    @staticmethod
+    def _mp_receipt_fingerprint(receipt):
+        item = receipt.get("item") if isinstance(receipt, dict) else None
+        if not isinstance(item, dict):
+            return ""
+        identity = {
+            "identity": receipt.get("identity"),
+            "upload_kind": receipt.get("upload_kind"),
+            "item": {field: item.get(field) for field in
+                     ("storage", "fileid", "type", "path", "name", "size", "modify_time")},
+        }
+        return hashlib.sha256(
+            json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest()
 
     def _mp_upload_receipt(self, path, stat):
         with self._upload_receipt_lock:
@@ -152,7 +186,8 @@ class LocalUploadMixin:
             or not self._local_upload_identity_matches(path, stat, record.get("local_identity"))
             or not re.fullmatch(r"[0-9a-f]{40}", record.get("local_sha1", ""))
             or record.get("upload_mode") != self._local_upload_mode
-            or not scope or record.get("upload_scope") != scope
+            or not scope
+            or (self._local_upload_mode != "mp" and record.get("upload_scope") != scope)
             or (stat.st_size % ED2K_PART_SIZE == 0 and record.get("hash_version") != 2)
         ):
             return False
@@ -606,7 +641,9 @@ class LocalUploadMixin:
         account = getattr(storage.oper.client, "user_id", None)
         if not re.fullmatch(r"[1-9][0-9]*", str(account or "")):
             raise CloudError("无法确认115账号，保留本地文件")
-        values = [str(account), self._local_upload_mode, self._local_upload_target, self._local_upload_folder]
+        values = [str(account), self._local_upload_mode]
+        if self._local_upload_mode != "mp":
+            values.extend((self._local_upload_target, self._local_upload_folder))
         return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
     def _upload_destination(self, path):
@@ -787,6 +824,7 @@ class LocalUploadMixin:
             record.pop("upload_readback_verified", None)
             record.pop("upload_verified_at", None)
         if self._local_upload_mode == "mp" and receipt:
+            record["mp_receipt_fingerprint"] = self._mp_receipt_fingerprint(receipt)
             self._sync_mp_upload_receipt(record, receipt, output, cache_path, records)
             self._recover_mp_upload_kind(path, record, receipt)
             record["upload_kind"] = (

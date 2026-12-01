@@ -266,7 +266,7 @@ onUnmounted(() => {
       <small>同剧名同季数合并为一条消息。</small>
       <div class="fields telegram-wait-fields">
         <label v-if="settings.telegram_aggregate">聚合转发延迟等待秒数<input v-model.number="settings.telegram_aggregate_window" type="number" min="0" max="3600" :disabled="disabled"><small>同剧同季新增文件重置等待；到期先发已完成链接，剩余后续补发，默认600秒。</small></label>
-        <label>ED2K链接 Telegram 延迟转发秒数<input v-model.number="settings.telegram_forward_delay" type="number" min="0" max="86400" :disabled="disabled"><small>仅延迟本卡片的常规链接发送；聚合等待可能延长实际时间。孤本延迟请在下方单独设置。</small></label>
+        <label>链接延迟转发秒数<input v-model.number="settings.telegram_forward_delay" type="number" min="0" max="86400" :disabled="disabled"><small>仅延迟本卡片的常规链接发送；聚合等待可能延长实际时间。孤本延迟请在下方单独设置。</small></label>
       </div>
       <!-- <select v-model="settings.telegram_mode"><option value="bot">Bot Token（机器人）</option></select> -->
       <!-- <label>发送机器人 Token<input v-model="settings.telegram_token" type="password" autocomplete="new-password"></label> -->
@@ -280,7 +280,7 @@ onUnmounted(() => {
       <div class="switches"><label class="switch"><input v-model="settings.ordinary_upload_telegram_enabled" type="checkbox" :disabled="disabled">普通上传完成后独立转发</label><label class="switch"><input v-model="settings.instant_upload_telegram_enabled" type="checkbox" :disabled="disabled">秒传完成后独立转发</label></div>
       <p>仅对已确认秒传或普通上传且通过大小与SHA1核验的文件，按各自开关发送；与上方常规转发目标及开关独立。复用已授权的 Telegram 个人账号。</p>
       <div class="fields telegram-targets"><label>孤本专用接收目标（多个）<textarea v-model="settings.ordinary_upload_telegram_targets" :disabled="disabled" rows="1" placeholder="@孤本接收机器人, @频道用户名, -1001234567890" /><small>支持用户名、Chat ID或 t.me 链接，最多50个；逗号、分号或换行分隔。</small><small>指定话题：@群组用户名|123。</small></label><label>默认话题线程 ID（可选）<input v-model="settings.ordinary_upload_telegram_thread_id" :disabled="disabled" placeholder="普通私聊、频道留空"><small>用于未单独指定话题的目标。</small></label></div>
-      <label>孤本 Telegram 延迟转发秒数<input v-model.number="settings.orphan_telegram_forward_delay" type="number" min="0" max="86400" :disabled="disabled"><small>仅延迟本卡片的孤本独立转存，不影响常规 ED2K 转发；0 表示立即投递。</small></label>
+      <div class="fields telegram-wait-fields"><label>孤本延迟转发秒数<input v-model.number="settings.orphan_telegram_forward_delay" type="number" min="0" max="86400" :disabled="disabled"><small>仅延迟本卡片的孤本独立转存，不影响常规 ED2K 转发；0 表示立即投递。</small></label></div>
     </article>
 
     <article class="card" data-testid="telegram-account">

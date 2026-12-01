@@ -1129,6 +1129,86 @@ class LocalUploadTests(unittest.TestCase):
         self.assertIn(str(path), self.plugin._pending)
         self.assertNotIn(str(ignored), self.plugin._pending)
 
+    def test_mp_automatic_backfill_skips_legacy_incomplete_receipts_but_manual_scan_recovers(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        receipt = {
+            "identity": self.upload_module.local_identity(path.stat()),
+            "item": self.remote,
+            "upload_kind": "ordinary",
+            "received_at": time.time() - 86400,
+        }
+        key = str(path.resolve())
+        self.plugin._atomic_write(
+            self.root / "data" / "local_upload_receipts.json",
+            json.dumps({key: receipt}),
+        )
+        self.plugin._atomic_write(
+            self.root / "data" / "mp_receipt_scan.json",
+            json.dumps({"watermark": time.time() - 3600}),
+        )
+        self.plugin._atomic_write(
+            self.root / "data" / "records.json",
+            json.dumps({key: {
+                "name": path.name,
+                "size": path.stat().st_size,
+                "local_identity": self.upload_module.local_identity(path.stat()),
+                "local_sha1": self.sha1,
+                "link": f"ed2k://|file|{path.name}|{path.stat().st_size}|"
+                        f"{'0' * 32}|/",
+                "upload_mode": "mp",
+                "upload_state": "failed",
+                "upload_verified": False,
+                "upload_note": "历史记录待核验",
+            }}),
+        )
+
+        self.plugin.scan(upload_only=True)
+        self.assertNotIn(key, self.plugin._pending)
+
+        self.plugin.scan(retry_failed=True, upload_only=True)
+        self.assertIn(key, self.plugin._pending)
+
+    def test_mp_automatic_backfill_discovers_receipts_received_after_watermark(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._atomic_write(
+            self.root / "data" / "local_upload_receipts.json",
+            json.dumps({str(path.resolve()): {
+                "identity": self.upload_module.local_identity(path.stat()),
+                "item": self.remote,
+                "upload_kind": "ordinary",
+                "received_at": time.time(),
+            }}),
+        )
+        self.plugin.scan(upload_only=True)
+        self.assertIn(str(path.resolve()), self.plugin._pending)
+
+    def test_mp_upload_scope_is_independent_of_monitored_source_roots(self):
+        self.configure(mode="mp")
+        initial_scope = self.plugin._upload_scope(self.storage)
+        self.plugin._local_upload_folder = f"{self.folder},/another/source"
+        self.plugin._local_upload_target = "/a/changed/setting"
+        self.assertEqual(self.plugin._upload_scope(self.storage), initial_scope)
+
+    def test_verified_mp_record_with_legacy_scope_is_not_requeued(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        with patch.object(self.plugin, "_send_telegram", return_value=True):
+            self.plugin._process_file(path)
+        key = str(path.resolve())
+        records = self.records()
+        self.assertTrue(records[key]["upload_verified"])
+        records[key]["upload_scope"] = "legacy-folder-dependent-scope"
+        self.plugin._write_results(None, self.plugin._paths()[2], records)
+        self.plugin._pending.clear()
+
+        self.plugin.scan(upload_only=True)
+
+        self.assertNotIn(key, self.plugin._pending)
+
     def test_mp_upload_scope_overrides_overlapping_local_monitor_without_receipt(self):
         self.configure(mode="mp")
         path = self.sample()
