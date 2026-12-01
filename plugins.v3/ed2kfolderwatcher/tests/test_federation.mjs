@@ -103,15 +103,18 @@ test('Telegram forwarding delay is loaded, saved and present in the built settin
   const panelBundle = (await readdir(assets)).find(name => /^Panel-.*\.js$/.test(name))
   assert.ok(panelBundle)
   const bundle = await readFile(new URL(panelBundle, assets), 'utf8')
-  assert.match(bundle, /ED2K链接 Telegram 延迟转发秒数/)
+  assert.match(bundle, /链接延迟转发秒数/)
   assert.match(bundle, /telegram_forward_delay/)
+  assert.match(bundle, /orphan_telegram_forward_delay/)
 })
 
 test('Telegram delay settings share a responsive grid', async () => {
   const source = await readFile(new URL('../src/Panel.vue', import.meta.url), 'utf8')
   const fields = source.match(/<div class="fields telegram-wait-fields">([\s\S]*?)<\/div>\s*<!-- <select/)[1]
   assert.match(fields, /聚合转发延迟等待秒数/)
-  assert.match(fields, /ED2K链接 Telegram 延迟转发秒数/)
+  assert.match(fields, /链接延迟转发秒数/)
+  const orphan = source.split('data-testid="telegram-account"')[0].split('<h3>FUCK孤本</h3>')[1]
+  assert.match(orphan, /孤本延迟转发秒数/)
   assert.match(source, /\.fields\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/)
   assert.match(source, /@media\(max-width:650px\)[\s\S]*?\.fields\{grid-template-columns:1fr/)
 })

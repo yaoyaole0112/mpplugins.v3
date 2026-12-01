@@ -33,12 +33,22 @@ class WorkflowSummaryTests(unittest.TestCase):
     def test_forward_delay_is_shown_only_when_recorded(self):
         delayed = self.summary(telegram_forward_delay_seconds=1800)
         delay_step = next(step for step in delayed["steps"] if step["key"] == "forward_delay")
-        self.assertEqual(delay_step["label"], "延迟转发")
+        self.assertEqual(delay_step["label"], "链接延迟转发")
         self.assertEqual(delay_step["text"], "1800秒")
 
         for value in (None, 0, -1, "invalid"):
             result = self.summary(telegram_forward_delay_seconds=value)
             self.assertNotIn("forward_delay", [step["key"] for step in result["steps"]])
+
+    def test_orphan_delay_has_a_separate_status_step(self):
+        result = self.summary(ordinary_upload_telegram_forward_delay_seconds=300)
+        step = next(item for item in result["steps"] if item["key"] == "orphan_forward_delay")
+        self.assertEqual(step["label"], "孤本延迟转发")
+        self.assertEqual(step["text"], "300秒")
+        self.assertNotIn("forward_delay", [item["key"] for item in self.summary(
+            ordinary_upload_telegram_forward_delay_seconds=300,
+            telegram_forward_delay_seconds=0,
+        )["steps"]])
 
     def test_success_replaces_all_three_stale_notes(self):
         for note in ("等待115内容核验", "Telegram尚未全部投递成功；120秒后重试", "115云端大小与SHA1校验通过"):

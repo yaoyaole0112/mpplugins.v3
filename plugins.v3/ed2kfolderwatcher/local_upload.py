@@ -508,14 +508,20 @@ class LocalUploadMixin:
             if batch_id != created:
                 self._batches.pop(created, None)
             batch = self._batches[batch_id]
+            ordinary_delivery = self._orphan_delivery_enabled(record)
             batch["contexts"][key] = {
                 "kind": "local", "path": path, "signature": tuple(record["local_identity"][:4]),
                 "output": output, "cache_path": cache_path, "batch_group": batch["groups"][key],
                 "link": record["link"],
+                "link_due_at": time.monotonic() + (
+                    self._telegram_forward_delay if self._telegram_enabled else 0
+                ),
+                "orphan_due_at": time.monotonic() + (
+                    self._orphan_telegram_forward_delay if ordinary_delivery else 0
+                ),
             }
             self._mark_batch_item_result(batch, key)
             group_key = batch["groups"][key]
-            ordinary_delivery = self._orphan_delivery_enabled(record)
             batch["group_flush_at"][group_key] = max(
                 batch["group_flush_at"].get(group_key, 0),
                 time.monotonic() + self._batch_delivery_delay(

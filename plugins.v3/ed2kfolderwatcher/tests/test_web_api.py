@@ -171,8 +171,17 @@ class WebApiTests(unittest.TestCase):
                 web_api.validate_settings(self.plugin, {"telegram_forward_delay": value})
 
     def test_telegram_forward_delay_validation_error_names_setting(self):
-        with self.assertRaisesRegex(web_api.UserAccountError, "Telegram延迟转发时间"):
+        with self.assertRaisesRegex(web_api.UserAccountError, "链接延迟转发秒数"):
             web_api.validate_settings(self.plugin, {"telegram_forward_delay": 86401})
+
+    def test_orphan_forward_delay_is_independent_and_validated(self):
+        result = web_api.validate_settings(self.plugin, {"orphan_telegram_forward_delay": "240"})
+        self.assertEqual(result["orphan_telegram_forward_delay"], 240)
+        self.plugin._orphan_telegram_forward_delay = 240
+        self.assertEqual(web_api.settings_snapshot(self.plugin)["orphan_telegram_forward_delay"], 240)
+        for value in (-1, 86401, "bad", True):
+            with self.subTest(value=value), self.assertRaises(web_api.UserAccountError):
+                web_api.validate_settings(self.plugin, {"orphan_telegram_forward_delay": value})
 
     def test_retry_limit_validation_and_snapshot(self):
         result = web_api.validate_settings(self.plugin, {"retry_limit": 4})

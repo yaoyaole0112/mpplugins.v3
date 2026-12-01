@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import json
 import sys
@@ -68,20 +69,34 @@ class Ed2kTests(unittest.TestCase):
         self.plugin._telegram_aggregate = False
         self.plugin._telegram_forward_delay = 45
         self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "instant"}))
-        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
+        self.plugin._orphan_telegram_forward_delay = 0
+        self.plugin._ordinary_upload_telegram_enabled = False
+        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.plugin._ordinary_upload_telegram_enabled = True
+        self.plugin._orphan_telegram_forward_delay = 20
         self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 45)
         self.plugin._telegram_enabled = False
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 0)
         self.assertEqual(
             self.plugin._batch_delivery_delay(("__single__", "item"), ordinary_delivery=True),
-            45,
+            20,
         )
         self.plugin._telegram_enabled = True
         self.plugin._telegram_aggregate = True
         self.plugin._telegram_aggregate_window = 120
         self.assertEqual(self.plugin._batch_delivery_delay(("show", 1)), 120)
+
+    def test_link_and_orphan_forward_delays_are_recorded_independently(self):
+        self.plugin._telegram_enabled = True
+        self.plugin._telegram_aggregate = False
+        self.plugin._telegram_forward_delay = 30
+        self.plugin._ordinary_upload_telegram_enabled = True
+        self.plugin._orphan_telegram_forward_delay = 90
+        record = {"upload_kind": "ordinary"}
+        self.assertEqual(self.plugin._remember_forward_delay(record), 30)
+        self.assertEqual(record["telegram_forward_delay_seconds"], 30)
+        self.assertEqual(record["ordinary_upload_telegram_forward_delay_seconds"], 90)
 
     def test_instant_orphan_forward_uses_enable_time_watermark(self):
         self.plugin._instant_upload_telegram_enabled = True
@@ -113,6 +128,45 @@ class Ed2kTests(unittest.TestCase):
         for _ in range(2):
             self.plugin.scan()
         self.assertEqual(self.plugin._pending, {})
+
+    def test_atomic_write_retries_stale_file_handle(self):
+        target = self.root / "data" / "records.json"
+        original_replace = self.module.os.replace
+        attempts = 0
+
+        def replace_with_transient_stale_handle(source, destination):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError(errno.ESTALE, "stale file handle")
+            return original_replace(source, destination)
+
+        with patch.object(self.module.os, "replace", side_effect=replace_with_transient_stale_handle), \
+                patch.object(self.module.time, "sleep"):
+            self.module.Ed2kFolderWatcher._atomic_write(target, '{"ok": true}')
+        self.assertEqual(target.read_text(), '{"ok": true}')
+        self.assertEqual(attempts, 2)
+
+    def test_delivery_dedup_normalizes_ed2k_hash_case_without_merging_renames(self):
+        module_path = Path(__file__).resolve().parents[1] / "telegram_delivery.py"
+        spec = importlib.util.spec_from_file_location("telegram_delivery_digest_test", module_path)
+        delivery_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(delivery_module)
+        original = {"link": "ed2k://|file|old-name.mkv|123|abcdef0123456789abcdef0123456789|/"}
+        case_variant = {"link": "ed2k://|file|old-name.mkv|123|ABCDEF0123456789ABCDEF0123456789|/"}
+        renamed = {"link": "ed2k://|file|new-name.mkv|123|abcdef0123456789abcdef0123456789|/"}
+        self.assertEqual(
+            delivery_module.TelegramDeliveryStore.digest(original),
+            delivery_module.TelegramDeliveryStore.digest(case_variant),
+        )
+        self.assertNotEqual(
+            delivery_module.TelegramDeliveryStore.legacy_digest(original),
+            delivery_module.TelegramDeliveryStore.legacy_digest(case_variant),
+        )
+        self.assertNotEqual(
+            delivery_module.TelegramDeliveryStore.digest(original),
+            delivery_module.TelegramDeliveryStore.digest(renamed),
+        )
 
     def test_completed_local_file_remains_eligible_for_new_delivery_or_delete(self):
         path = self.create(data=b"a completed file")
@@ -2312,7 +2366,7 @@ class Ed2kTests(unittest.TestCase):
     def test_form_uses_updated_headings_and_cloud_schedule_switch(self):
         form, defaults = self.plugin.get_form()
         fields = form[0]["content"]
-        self.assertEqual([field["text"] for field in fields if field["component"] == "VCardTitle"], ["通用设置", "本地计算，上传115", "本地监控", "网盘监控", "ED2K链接自动转发"])
+        self.assertEqual([field["text"] for field in fields if field["component"] == "VCardTitle"], ["通用设置", "本地计算，上传115", "本地监控", "网盘监控", "ED2K链接自动转发", "FUCK孤本"])
         models = {field.get("props", {}).get("model"): field for field in fields}
         self.assertEqual(models["cloud_scan_enabled"]["props"]["label"], "网盘定时增量补扫")
         self.assertEqual(models["cloud_folder"]["props"]["label"], "网盘监控目录")

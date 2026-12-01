@@ -35,10 +35,24 @@ class TelegramDeliveryStore:
     @staticmethod
     def digest(record):
         link = record.get("link")
+        if not isinstance(link, str) or not link:
+            return None
+        parts = link.split("|")
+        if len(parts) == 6 and parts[:2] == ["ed2k://", "file"]:
+            normalized = "|".join((*parts[:4], parts[4].lower(), *parts[5:]))
+            return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        return hashlib.sha256(link.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def legacy_digest(record):
+        link = record.get("link")
         return hashlib.sha256(link.encode("utf-8")).hexdigest() if isinstance(link, str) and link else None
 
     def restore(self, record, channel):
-        entry = self.links.get(self.digest(record), {}).get(channel, {})
+        entry = (
+            self.links.get(self.digest(record), {}).get(channel)
+            or self.links.get(self.legacy_digest(record), {}).get(channel, {})
+        )
         deliveries = record.setdefault(f"{channel}_deliveries", {})
         deliveries.update(entry.get("deliveries", {}))
         targets = dict(entry.get("targets", {}))
