@@ -67,7 +67,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.77",
+    "version": "1.0.78",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -75,6 +75,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.78": "本机下载申请的已释放记录显示释放原因；无法追溯的旧记录明确说明原因未保存。共享下载记录标题行显示文件大小，大小作为展示信息保存，不影响未勾选的去重规格。",
       "v1.0.77": "优化共享占位完整性核验：每轮最多检查100条并轮转，跳过无异常的终结记录；强制复核同样限量，协调端繁忙或发现关联异常后冷却60秒，减少重复inspect请求。",
       "v1.0.76": "修复“排除订阅”只作用于站点候选、未作用于共享完成证据补录的问题：共享任务扫描已完成文件时，同样按当前 MoviePilot 订阅名称及识别别名排除，避免订阅完成内容进入共享下载记录。",
       "v1.0.75": "修复插件运行时版本号未同步导致更新后仍显示 1.0.73；重新构建并校验前端联邦组件静态资源，修复更新后组件加载失败。",

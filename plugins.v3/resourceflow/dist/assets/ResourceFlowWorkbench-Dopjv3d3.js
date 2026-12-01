@@ -1373,33 +1373,37 @@ const _hoisted_18$1 = { key: 0 };
 const _hoisted_19$1 = { key: 1 };
 const _hoisted_20$1 = { key: 2 };
 const _hoisted_21$1 = {
-  key: 2,
+  key: 1,
+  class: "shared-settings__release-reason text-body-2"
+};
+const _hoisted_22$1 = {
+  key: 3,
   class: "shared-settings__error text-body-2"
 };
-const _hoisted_22$1 = { class: "shared-settings__ids" };
-const _hoisted_23$1 = { class: "shared-settings__id text-caption" };
-const _hoisted_24$1 = {
+const _hoisted_23$1 = { class: "shared-settings__ids" };
+const _hoisted_24$1 = { class: "shared-settings__id text-caption" };
+const _hoisted_25$1 = {
   key: 0,
   class: "shared-settings__id text-caption"
 };
-const _hoisted_25$1 = {
+const _hoisted_26$1 = {
   key: 2,
   class: "shared-settings__records"
 };
-const _hoisted_26$1 = {
+const _hoisted_27$1 = {
   key: 0,
   class: "text-body-2 text-medium-emphasis"
 };
-const _hoisted_27$1 = { class: "shared-settings__record-head" };
-const _hoisted_28$1 = { class: "shared-settings__heading" };
-const _hoisted_29$1 = { class: "shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2" };
-const _hoisted_30$1 = ["data-tone"];
-const _hoisted_31$1 = { class: "shared-settings__torrent-title" };
-const _hoisted_32$1 = { class: "shared-settings__meta shared-settings__claim-meta text-caption" };
-const _hoisted_33$1 = { class: "shared-settings__claim-owner" };
-const _hoisted_34$1 = { class: "shared-settings__ids" };
-const _hoisted_35$1 = { class: "shared-settings__id text-caption" };
-const _hoisted_36$1 = {
+const _hoisted_28$1 = { class: "shared-settings__record-head" };
+const _hoisted_29$1 = { class: "shared-settings__heading" };
+const _hoisted_30$1 = { class: "shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2" };
+const _hoisted_31$1 = ["data-tone"];
+const _hoisted_32$1 = { class: "shared-settings__torrent-title" };
+const _hoisted_33$1 = { class: "shared-settings__meta shared-settings__claim-meta text-caption" };
+const _hoisted_34$1 = { class: "shared-settings__claim-owner" };
+const _hoisted_35$1 = { class: "shared-settings__ids" };
+const _hoisted_36$1 = { class: "shared-settings__id text-caption" };
+const _hoisted_37$1 = {
   key: 0,
   class: "shared-settings__id text-caption"
 };
@@ -1923,14 +1927,17 @@ return (_ctx, _cache) => {
                         : _createCommentVNode$1("", true),
                       _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1)
                     ]),
-                    (row.error && row.phase !== 'rejected')
+                    (row.phase === 'released')
+                      ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_21$1, " 释放原因：" + _toDisplayString$1(row.release_reason || '旧版本记录未保存具体释放原因，无法追溯') + "。未完成文件占位已释放，已完成文件记录保留。 ", 1))
+                      : _createCommentVNode$1("", true),
+                    (row.error && !['rejected', 'released'].includes(row.phase))
                       ? (_openBlock$1(), _createElementBlock$1("p", {
-                          key: 1,
+                          key: 2,
                           class: _normalizeClass$1(row.timeout_reason || row.slow_cancel_reason ? 'shared-settings__cleanup-note text-body-2' : 'shared-settings__error text-body-2')
                         }, _toDisplayString$1(row.error), 3))
                       : _createCommentVNode$1("", true),
                     (row.integrity_error)
-                      ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_21$1, _toDisplayString$1(row.integrity_error), 1))
+                      ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_22$1, _toDisplayString$1(row.integrity_error), 1))
                       : _createCommentVNode$1("", true),
                     (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(row.rejectionSummaries, (reason, index) => {
                       return (_openBlock$1(), _createElementBlock$1("p", {
@@ -1938,28 +1945,28 @@ return (_ctx, _cache) => {
                         class: "shared-settings__reason text-body-2"
                       }, _toDisplayString$1(reason), 1))
                     }), 128)),
-                    _createElementVNode$1("div", _hoisted_22$1, [
-                      _createElementVNode$1("span", _hoisted_23$1, "申请编号：" + _toDisplayString$1(row.request_id), 1),
+                    _createElementVNode$1("div", _hoisted_23$1, [
+                      _createElementVNode$1("span", _hoisted_24$1, "申请编号：" + _toDisplayString$1(row.request_id), 1),
                       (row.claimSummary)
-                        ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_24$1, " 关联占位：" + _toDisplayString$1(row.claimSummary), 1))
+                        ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_25$1, " 关联占位：" + _toDisplayString$1(row.claimSummary), 1))
                         : _createCommentVNode$1("", true)
                     ])
                   ]))
                 }), 128))
               ]))
             : (__props.recordTab === 'records' && (state.value.host_coordinator || state.value.enabled))
-              ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_25$1, [
+              ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_26$1, [
                   (!recordsLoading.value && !recordRows.value.items.length)
-                    ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_26$1, _toDisplayString$1(activeFilter.value.query || activeFilter.value.owner || activeFilter.value.media_type || activeFilter.value.status ? '无匹配记录' : '暂无共享占位'), 1))
+                    ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_27$1, _toDisplayString$1(activeFilter.value.query || activeFilter.value.owner || activeFilter.value.media_type || activeFilter.value.status ? '无匹配记录' : '暂无共享占位'), 1))
                     : _createCommentVNode$1("", true),
                   (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(recordRows.value.items, (row) => {
                     return (_openBlock$1(), _createElementBlock$1("article", {
                       key: row.id,
                       class: "shared-settings__record"
                     }, [
-                      _createElementVNode$1("div", _hoisted_27$1, [
-                        _createElementVNode$1("div", _hoisted_28$1, [
-                          _createElementVNode$1("div", _hoisted_29$1, [
+                      _createElementVNode$1("div", _hoisted_28$1, [
+                        _createElementVNode$1("div", _hoisted_29$1, [
+                          _createElementVNode$1("div", _hoisted_30$1, [
                             _createElementVNode$1("span", null, _toDisplayString$1(_unref$1(releaseDetails)(row)), 1)
                           ])
                         ]),
@@ -1972,19 +1979,19 @@ return (_ctx, _cache) => {
                             size: "16"
                           }, null, 8, ["icon"]),
                           _createTextVNode$1(" " + _toDisplayString$1(phaseNames[row.state] || row.state), 1)
-                        ], 8, _hoisted_30$1)
+                        ], 8, _hoisted_31$1)
                       ]),
-                      _createElementVNode$1("strong", _hoisted_31$1, _toDisplayString$1(row.title), 1),
-                      _createElementVNode$1("div", _hoisted_32$1, [
+                      _createElementVNode$1("strong", _hoisted_32$1, _toDisplayString$1(row.title), 1),
+                      _createElementVNode$1("div", _hoisted_33$1, [
                         _createElementVNode$1("span", null, "下载时间：" + _toDisplayString$1(timestamp(row.created)), 1),
                         _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                         _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
-                        _createElementVNode$1("span", _hoisted_33$1, "下载方：" + _toDisplayString$1(row.label || '-'), 1)
+                        _createElementVNode$1("span", _hoisted_34$1, "下载方：" + _toDisplayString$1(row.label || '-'), 1)
                       ]),
-                      _createElementVNode$1("div", _hoisted_34$1, [
-                        _createElementVNode$1("span", _hoisted_35$1, "占位编号：" + _toDisplayString$1(row.id), 1),
+                      _createElementVNode$1("div", _hoisted_35$1, [
+                        _createElementVNode$1("span", _hoisted_36$1, "占位编号：" + _toDisplayString$1(row.id), 1),
                         (row.request_id)
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_36$1, "关联申请：" + _toDisplayString$1(row.request_id), 1))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_37$1, "关联申请：" + _toDisplayString$1(row.request_id), 1))
                           : _createCommentVNode$1("", true)
                       ])
                     ]))
@@ -2008,7 +2015,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-20e24e6a"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-bbf2ff85"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

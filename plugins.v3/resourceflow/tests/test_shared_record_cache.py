@@ -38,6 +38,18 @@ class SharedRecordCacheTests(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         return reply
 
+    def test_file_size_is_retained_for_display_without_affecting_unselected_dedup(self):
+        size = 1.8 * 1024 ** 3
+        first = self.reserve(file_row(size=size))["approved"][0]["claim"]
+        self.assertEqual(next(row for row in self.store.recent() if row["id"] == first)["specs"]["size"], size)
+        self.sync()
+        mirrored = self.cache.search(self.scope, "", "", 1, 20, "")["items"][0]
+        self.assertEqual(mirrored["specs"]["size"], size)
+
+        duplicate = self.reserve(file_row(2, size=3.2 * 1024 ** 3), instance="b" * 32, sender=22)
+        self.assertEqual(duplicate["approved"], [])
+        self.assertEqual(duplicate["rejected"][0]["claim"], first)
+
     def sync(self, **kwargs):
         cursor = self.cache.progress(self.scope)["cursor"]
         response = self.send("sync_records", cursor=cursor, authority_id=self.store.authority()["authority_id"], **kwargs)

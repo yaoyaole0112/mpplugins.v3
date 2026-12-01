@@ -313,6 +313,20 @@ class SharedAuthorityTests(unittest.TestCase):
         p._shared_exchange = Mock(side_effect=exchange)
         return p
 
+    def test_released_request_exposes_release_reason_and_marks_legacy_reason_unknown(self):
+        p = self.make_plugin()
+        row = {"request_id": "c" * 32, "title": "Show", "phase": "released", "approved": {},
+               "files": [], "rejected": [], "done": [], "task_id": None}
+
+        row["release_reason"] = "下载器低速，平均速度低于阈值"
+        self.assertEqual(p._shared_request_status(row)["release_reason"], row["release_reason"])
+
+        row.pop("release_reason")
+        self.assertEqual(
+            p._shared_request_status(row)["release_reason"],
+            "旧版本记录未保存具体释放原因，无法追溯",
+        )
+
     def test_local_history_is_synced_before_peer_admission_and_retries_do_not_duplicate(self):
         p = self.make_plugin()
         p._resource_ledger = {"old": evidence()}

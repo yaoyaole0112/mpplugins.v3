@@ -305,7 +305,10 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
           <span v-if="row.timeout_at">超时处理：{{ timestamp(row.timeout_at) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
         </div>
-        <p v-if="row.error && row.phase !== 'rejected'"
+        <p v-if="row.phase === 'released'" class="shared-settings__release-reason text-body-2">
+          释放原因：{{ row.release_reason || '旧版本记录未保存具体释放原因，无法追溯' }}。未完成文件占位已释放，已完成文件记录保留。
+        </p>
+        <p v-if="row.error && !['rejected', 'released'].includes(row.phase)"
           :class="row.timeout_reason || row.slow_cancel_reason ? 'shared-settings__cleanup-note text-body-2' : 'shared-settings__error text-body-2'">
           {{ row.error }}
         </p>
@@ -437,6 +440,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 .shared-settings__claim-owner { color: rgba(var(--v-theme-on-surface), 0.78); }
 .shared-settings__meta, .shared-settings__id { color: rgba(var(--v-theme-on-surface), 0.72); }
 .shared-settings__error { margin: 0; color: rgb(var(--v-theme-error)); }
+.shared-settings__release-reason { margin: 0; color: rgba(var(--v-theme-on-surface), 0.72); }
 .shared-settings__cleanup-note {
   margin: 0;
   color: rgba(var(--v-theme-on-surface), 0.68);

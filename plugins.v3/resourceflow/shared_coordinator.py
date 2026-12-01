@@ -505,6 +505,11 @@ class CoordinatorStore:
             if not isinstance(resolution, str) or not 0 < len(resolution) <= 80:
                 raise SharedError("分辨率规格无效")
             specs["resolution"] = normalize_specs({"resolution": resolution})["resolution"]
+        if "size" not in specs:
+            display_size = row.get("specs", {}).get("size")
+            if (isinstance(display_size, (int, float)) and not isinstance(display_size, bool)
+                    and math.isfinite(display_size) and display_size > 0):
+                specs["size"] = display_size
         media_title = row.get("media_title", "")
         if not isinstance(media_title, str):
             raise SharedError("媒体显示名称无效")

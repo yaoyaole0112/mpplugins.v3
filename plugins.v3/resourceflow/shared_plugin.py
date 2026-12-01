@@ -631,6 +631,10 @@ class SharedResourceMixin:
         decisions = {item["id"]: item for item in rejected if isinstance(item, dict) and "id" in item}
         task = getattr(self, "_task_configs", {}).get(row.get("task_id"))
         phase = row["phase"]
+        release_reason = row.get("release_reason", "")
+        if phase == "released" and not release_reason:
+            release_reason = (row.get("slow_cancel_reason") or row.get("timeout_reason")
+                              or row.get("error") or "旧版本记录未保存具体释放原因，无法追溯")
         if phase == "awaiting_start" and row.get("selection_pending") and row.get("qb_file_list_pending"):
             phase = "awaiting_qb_files"
         return {
@@ -646,6 +650,7 @@ class SharedResourceMixin:
             "download_started_at": row.get("download_started_at"),
             "timeout_at": row.get("timeout_at"), "timeout_reason": row.get("timeout_reason", ""),
             "slow_cancel_at": row.get("slow_cancel_at"), "slow_cancel_reason": row.get("slow_cancel_reason", ""),
+            "release_reason": release_reason,
             "error": "" if row["phase"] == "rejected" and any(item.get("reason") for item in decisions.values())
             else row.get("error", ""),
             "approved": len(approved), "rejected": rejected,
@@ -1661,7 +1666,15 @@ class SharedResourceMixin:
             remaining = [claim for file_id, claim in entry["approved"].items() if file_id not in entry.get("done", [])]
             if remaining:
                 self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining], absent=True)
-            self._shared_phase(entry, "released", error="")
+            self._shared_phase(
+                entry, "released",
+                release_reason=(
+                    "尚未确认加入下载器，连续核验均未发现该任务"
+                    if not entry.get("attempted_add") else
+                    "已尝试加入下载器，但连续核验均未发现任务；无法判断是手动移除、添加失败还是其他原因"
+                ),
+                error="",
+            )
             return
         entry["absent_checks"] = 0
         kind = "qbittorrent" if DownloaderHelper().is_downloader("qbittorrent", service=service) else "transmission"
@@ -1757,4 +1770,5 @@ class SharedResourceMixin:
                                 absent=True)
         reason = entry.get("slow_cancel_reason") or entry.get("timeout_reason") or "旧版超时处理"
         entry.pop("timeout_cancel_pending", None)
-        self._shared_phase(entry, "released", error=f"{reason}；下载任务已移除但数据保留，未完成文件占位已释放")
+        self._shared_phase(entry, "released", release_reason=reason,
+                           error=f"{reason}；下载任务已移除但数据保留，未完成文件占位已释放")

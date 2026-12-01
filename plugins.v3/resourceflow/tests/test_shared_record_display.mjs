@@ -182,3 +182,10 @@ test('empty legacy records remain displayable', () => {
   assert.deepEqual(rejectionSummaries({}), [])
   assert.deepEqual(rejectionSummaries({ rejected: [{}] }), [])
 })
+
+test('released applications render their persisted reason while old records explain missing history', async () => {
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /row\.phase === 'released'/)
+  assert.match(source, /释放原因：\{\{ row\.release_reason/)
+  assert.match(source, /旧版本记录未保存具体释放原因，无法追溯/)
+})
