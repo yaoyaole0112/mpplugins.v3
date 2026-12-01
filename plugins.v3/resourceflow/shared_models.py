@@ -1,5 +1,6 @@
 import re
 from typing import Optional
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -25,6 +26,7 @@ class SharedSettingsPayload(BaseModel):
     https_host: str = Field("", max_length=135)
     https_authority_id: str = Field("", pattern=r"^(?:[a-f0-9]{32})?$")
     https_token: Optional[str] = Field(None, max_length=43, repr=False)
+    https_proxy: str = Field("", max_length=300)
     https_peers: list[ApprovalPeer] = Field(default_factory=list, max_length=100)
 
     @field_validator("https_token")
@@ -41,6 +43,24 @@ class SharedSettingsPayload(BaseModel):
         if host and not HOST_PATTERN.fullmatch(host):
             raise ValueError("私网审批只支持 Tailscale HTTPS 域名的 443 端口")
         return host
+
+    @field_validator("https_proxy")
+    @classmethod
+    def approval_proxy(cls, value):
+        value = value.strip()
+        if not value:
+            return ""
+        try:
+            parsed = urlsplit(value)
+            hostname, port = parsed.hostname, parsed.port
+        except ValueError:
+            hostname = port = None
+            parsed = None
+        if (not parsed or parsed.scheme.lower() != "socks5h" or not hostname or not port
+                or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment
+                or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", hostname)):
+            raise ValueError("私网审批 SOCKS5 代理格式无效，请使用 socks5h://主机名:端口")
+        return f"socks5h://{hostname}:{port}"
 
     @field_validator("https_peers")
     @classmethod

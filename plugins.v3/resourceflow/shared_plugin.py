@@ -791,8 +791,10 @@ class SharedResourceMixin:
                 store = self._shared_store
                 http_changed = (payload.https_listener, payload.https_peers) != (
                     previous.https_listener, previous.https_peers)
-                http_client_changed = (payload.https_host, payload.https_token, payload.https_authority_id) != (
-                    previous.https_host, previous.https_token, previous.https_authority_id)
+                http_client_changed = (payload.https_host, payload.https_token, payload.https_authority_id,
+                                       payload.https_proxy) != (
+                    previous.https_host, previous.https_token, previous.https_authority_id,
+                    previous.https_proxy)
                 role_changed = payload.host_coordinator != previous.host_coordinator
                 activating = payload.enabled and not previous.enabled
                 if payload.host_coordinator and (role_changed or http_changed) and not (
@@ -907,7 +909,7 @@ class SharedResourceMixin:
             authority = store.authority()["authority_id"]
             local_socket = approval_socket(self.get_data_path())
         return HTTPSApprovalRPC(config.https_host, config.https_token, authority,
-                                local_socket=local_socket).exchange(request_id, body)
+                                local_socket=local_socket, proxy=config.https_proxy).exchange(request_id, body)
 
     def _shared_exchange(self, request_id, value):
         # Recheck backoff after acquiring the lock: multiple sites may refresh simultaneously.

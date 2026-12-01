@@ -14,6 +14,7 @@ import sqlite3
 import ssl
 import threading
 import time
+from urllib.parse import urlsplit
 
 from app.sdk.logging import logger
 
@@ -34,6 +35,22 @@ BUSY_RESPONSE = b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConne
 
 class ApprovalBusy(SharedError):
     """The coordinator answered, but could not process this request yet."""
+
+
+def _socks5_proxy_parts(proxy):
+    if not proxy:
+        return None
+    parsed = None
+    try:
+        parsed = urlsplit(proxy)
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError:
+        hostname = port = None
+    if (not parsed or parsed.scheme.lower() != "socks5h" or not hostname or not port
+            or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment
+            or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", hostname)):
+        raise SharedError("私网审批 SOCKS5 代理格式无效，请使用 socks5h://主机名:端口")
+    return hostname, port
 
 
 def approval_socket(data_path):
@@ -223,23 +240,55 @@ class _UnixHTTPConnection(HTTPConnection):
         self.sock.connect(self.path)
 
 
+class _SOCKS5HTTPSConnection(HTTPSConnection):
+    def __init__(self, host, proxy, timeout):
+        self.proxy_host, self.proxy_port = _socks5_proxy_parts(proxy)
+        super().__init__(host, port=443, timeout=timeout)
+
+    def connect(self):
+        try:
+            import socks
+        except ImportError:
+            raise OSError("MoviePilot 环境未安装 PySocks") from None
+        sock = socks.socksocket()
+        try:
+            sock.set_proxy(socks.SOCKS5, addr=self.proxy_host, port=self.proxy_port, rdns=True)
+            sock.settimeout(self.timeout)
+            if self.source_address:
+                sock.bind(self.source_address)
+            sock.connect((self.host, self.port))
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
 class HTTPSApprovalRPC:
-    def __init__(self, host, token, authority_id, *, local_socket=None):
+    def __init__(self, host, token, authority_id, *, local_socket=None, proxy=None):
         if not TOKEN_PATTERN.fullmatch(token or "") or not ID_PATTERN.fullmatch(authority_id or ""):
             raise SharedError("私网审批密钥或协调端账本 ID 未配置")
         if local_socket is None and not HOST_PATTERN.fullmatch(host or ""):
             raise SharedError("私网审批必须使用 Tailscale HTTPS 域名")
-        self.host, self.token, self.authority_id, self.local_socket = host, token, authority_id, local_socket
+        if local_socket is not None:
+            proxy = None
+        _socks5_proxy_parts(proxy)
+        self.host, self.token, self.authority_id = host, token, authority_id
+        self.local_socket, self.proxy = local_socket, proxy
 
     def exchange(self, request_id, body):
         payload = canonical({"request_id": request_id, "authority_id": self.authority_id, "body": body}).encode()
         if len(payload) > MAX_BYTES:
             raise SharedError("私网审批申请批次过大")
-        conn = (_UnixHTTPConnection(self.local_socket, timeout=CLIENT_TIMEOUT) if self.local_socket else
-                HTTPSConnection(self.host, port=443, timeout=CLIENT_TIMEOUT))
+        if self.local_socket:
+            conn = _UnixHTTPConnection(self.local_socket, timeout=CLIENT_TIMEOUT)
+        elif self.proxy:
+            conn = _SOCKS5HTTPSConnection(self.host, self.proxy, timeout=CLIENT_TIMEOUT)
+        else:
+            conn = HTTPSConnection(self.host, port=443, timeout=CLIENT_TIMEOUT)
         op = body.get("op")
         operation = f"（{op}）" if isinstance(op, str) and op in OPS else ""
-        endpoint = "本机私网审批" if self.local_socket else "Tailscale 私网审批"
+        endpoint = ("本机私网审批" if self.local_socket else
+                    "Tailscale 私网审批 SOCKS5" if self.proxy else "Tailscale 私网审批")
         phase = "连接或发送"
         try:
             conn.request("POST", RPC_PATH, payload, {

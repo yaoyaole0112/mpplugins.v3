@@ -15,7 +15,7 @@ const state = ref({ requests: [], records: [] })
 const draft = ref({
   enabled: false, host_coordinator: false, group: 'resources',
   instance_label: '我的资源刷流', https_listener: false,
-  https_host: '', https_authority_id: '', https_token: '', https_peers: '',
+  https_host: '', https_authority_id: '', https_token: '', https_proxy: '', https_peers: '',
 })
 const busy = ref(false)
 const ready = ref(false)
@@ -135,6 +135,7 @@ async function load(reset = false) {
     group: data.group || 'resources', instance_label: data.instance_label || '我的资源刷流',
     https_listener: Boolean(data.https_listener), https_host: data.https_host || '',
     https_authority_id: data.https_authority_id || '', https_token: '',
+    https_proxy: data.https_proxy || '',
     https_peers: (data.https_peers || []).map(peer => `${peer.instance_id} ${peer.sender} ${peer.token_hash}`).join('\n'),
   }
   await recordsPromise
@@ -255,6 +256,9 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
       <VTextField v-model="draft.https_authority_id" label="协调端共享账本 ID"
         class="shared-settings__instance" density="comfortable" hide-details />
     </div>
+    <VTextField v-if="!draft.host_coordinator" v-model="draft.https_proxy"
+      label="私网审批 SOCKS5 代理（可选）" placeholder="socks5h://tailscale-resourceflow:1055"
+      hint="仅本机访问协调端时使用；留空则直连" persistent-hint density="comfortable" hide-details="auto" />
     <div class="shared-settings__credentials">
       <div class="shared-settings__grid shared-settings__grid--token">
         <VTextField v-model="draft.https_token" type="password" autocomplete="new-password"

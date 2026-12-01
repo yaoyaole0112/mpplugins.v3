@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
@@ -8,7 +9,9 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from resourceflow.shared_coordinator import CoordinatorStore
-from resourceflow.shared_http import ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, RPC_PATH, _UnixHTTPConnection
+from resourceflow.shared_http import (
+    ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, RPC_PATH, _SOCKS5HTTPSConnection, _UnixHTTPConnection,
+)
 from resourceflow.shared_models import ApprovalPeer, SharedSettingsPayload
 from resourceflow.shared_protocol import MAX_BYTES, RULE_DEFAULTS, SharedError
 import test_shared_arbitration as arbitration
@@ -178,6 +181,47 @@ class PrivateApprovalTest(TestCase):
                     uuid4().hex, self.body(0, "policy"))
             connection.assert_called_once_with("approval.example.ts.net", port=443, timeout=60)
             connection.return_value.request.assert_called_once()
+
+    def test_https_client_uses_configured_socks5h_proxy(self):
+        with patch("resourceflow.shared_http._SOCKS5HTTPSConnection") as connection:
+            connection.return_value.getresponse.return_value.status = 302
+            with self.assertRaisesRegex(SharedError, "302"):
+                HTTPSApprovalRPC(
+                    "approval.example.ts.net", self.tokens[0], self.authority,
+                    proxy="socks5h://tailscale-resourceflow:1055",
+                ).exchange(uuid4().hex, self.body(0, "policy"))
+            connection.assert_called_once_with(
+                "approval.example.ts.net", "socks5h://tailscale-resourceflow:1055", timeout=60
+            )
+
+    def test_socks5h_connect_resolves_destination_remotely_and_keeps_tls_hostname(self):
+        socks_module = Mock()
+        socks_module.SOCKS5 = 2
+        raw_socket = Mock()
+        socks_module.socksocket.return_value = raw_socket
+        tls_socket = Mock()
+        connection = _SOCKS5HTTPSConnection(
+            "approval.example.ts.net", "socks5h://tailscale-resourceflow:1055", timeout=8
+        )
+        connection._context = Mock()
+        connection._context.wrap_socket.return_value = tls_socket
+        with patch.dict(sys.modules, {"socks": socks_module}):
+            connection.connect()
+        raw_socket.set_proxy.assert_called_once_with(
+            socks_module.SOCKS5, addr="tailscale-resourceflow", port=1055, rdns=True
+        )
+        raw_socket.settimeout.assert_called_once_with(8)
+        raw_socket.connect.assert_called_once_with(("approval.example.ts.net", 443))
+        connection._context.wrap_socket.assert_called_once_with(raw_socket, server_hostname="approval.example.ts.net")
+        self.assertIs(connection.sock, tls_socket)
+
+    def test_socks5_proxy_setting_requires_remote_dns_scheme(self):
+        valid = SharedSettingsPayload(https_proxy="socks5h://tailscale-resourceflow:1055")
+        self.assertEqual(valid.https_proxy, "socks5h://tailscale-resourceflow:1055")
+        for value in ("socks5://tailscale-resourceflow:1055", "http://proxy:8080",
+                      "socks5h://user:pass@proxy:1080", "socks5h://proxy:0"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                SharedSettingsPayload(https_proxy=value)
 
     def test_old_rpc_receipts_are_pruned_in_small_batches(self):
         with self.store.connect() as db:

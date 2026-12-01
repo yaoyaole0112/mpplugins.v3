@@ -1428,7 +1428,7 @@ const state = ref$1({ requests: [], records: [] });
 const draft = ref$1({
   enabled: false, host_coordinator: false, group: 'resources',
   instance_label: '我的资源刷流', https_listener: false,
-  https_host: '', https_authority_id: '', https_token: '', https_peers: '',
+  https_host: '', https_authority_id: '', https_token: '', https_proxy: '', https_peers: '',
 });
 const busy = ref$1(false);
 const ready = ref$1(false);
@@ -1548,6 +1548,7 @@ async function load(reset = false) {
     group: data.group || 'resources', instance_label: data.instance_label || '我的资源刷流',
     https_listener: Boolean(data.https_listener), https_host: data.https_host || '',
     https_authority_id: data.https_authority_id || '', https_token: '',
+    https_proxy: data.https_proxy || '',
     https_peers: (data.https_peers || []).map(peer => `${peer.instance_id} ${peer.sender} ${peer.token_hash}`).join('\n'),
   };
   await recordsPromise;
@@ -1804,11 +1805,24 @@ return (_ctx, _cache) => {
                   "hide-details": ""
                 }, null, 8, ["modelValue"])
               ])),
+          (!draft.value.host_coordinator)
+            ? (_openBlock$1(), _createBlock$1(_component_VTextField, {
+                key: 3,
+                modelValue: draft.value.https_proxy,
+                "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((draft.value.https_proxy) = $event)),
+                label: "私网审批 SOCKS5 代理（可选）",
+                placeholder: "socks5h://tailscale-resourceflow:1055",
+                hint: "仅本机访问协调端时使用；留空则直连",
+                "persistent-hint": "",
+                density: "comfortable",
+                "hide-details": "auto"
+              }, null, 8, ["modelValue"]))
+            : _createCommentVNode$1("", true),
           _createElementVNode$1("div", _hoisted_6$1, [
             _createElementVNode$1("div", _hoisted_7$1, [
               _createVNode$1(_component_VTextField, {
                 modelValue: draft.value.https_token,
-                "onUpdate:modelValue": _cache[8] || (_cache[8] = $event => ((draft.value.https_token) = $event)),
+                "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((draft.value.https_token) = $event)),
                 type: "password",
                 autocomplete: "new-password",
                 label: state.value.https_token_configured ? '本机私网审批密钥（已保存）' : '本机私网审批密钥',
@@ -1818,15 +1832,15 @@ return (_ctx, _cache) => {
             ]),
             _createElementVNode$1("dl", _hoisted_8$1, [
               _createElementVNode$1("div", null, [
-                _cache[14] || (_cache[14] = _createElementVNode$1("dt", null, "协调端：", -1)),
+                _cache[15] || (_cache[15] = _createElementVNode$1("dt", null, "协调端：", -1)),
                 _createElementVNode$1("dd", null, _toDisplayString$1(state.value.host_coordinator ? state.value.coordinator_running ? '本机运行中' : '本机未运行' : '远端'), 1)
               ]),
               _createElementVNode$1("div", null, [
-                _cache[15] || (_cache[15] = _createElementVNode$1("dt", null, "最近审批确认：", -1)),
+                _cache[16] || (_cache[16] = _createElementVNode$1("dt", null, "最近审批确认：", -1)),
                 _createElementVNode$1("dd", null, _toDisplayString$1(timestamp(state.value.last_ok)), 1)
               ]),
               _createElementVNode$1("div", null, [
-                _cache[16] || (_cache[16] = _createElementVNode$1("dt", null, "协调端规则版本：", -1)),
+                _cache[17] || (_cache[17] = _createElementVNode$1("dt", null, "协调端规则版本：", -1)),
                 _createElementVNode$1("dd", null, _toDisplayString$1(state.value.probe?.policy?.revision?.slice(0, 12) || '-'), 1)
               ])
             ])
@@ -1837,7 +1851,7 @@ return (_ctx, _cache) => {
             ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_9$1, [
                 _createVNode$1(_component_VTextField, {
                   modelValue: activeFilter.value.query,
-                  "onUpdate:modelValue": _cache[9] || (_cache[9] = $event => ((activeFilter.value.query) = $event)),
+                  "onUpdate:modelValue": _cache[10] || (_cache[10] = $event => ((activeFilter.value.query) = $event)),
                   label: "搜索记录",
                   "prepend-inner-icon": "mdi-magnify",
                   clearable: "",
@@ -1847,7 +1861,7 @@ return (_ctx, _cache) => {
                 }, null, 8, ["modelValue"]),
                 _createVNode$1(_component_VSelect, {
                   modelValue: activeFilter.value.owner,
-                  "onUpdate:modelValue": _cache[10] || (_cache[10] = $event => ((activeFilter.value.owner) = $event)),
+                  "onUpdate:modelValue": _cache[11] || (_cache[11] = $event => ((activeFilter.value.owner) = $event)),
                   label: "下载方筛选",
                   items: ownerOptions.value,
                   "item-title": "title",
@@ -1858,7 +1872,7 @@ return (_ctx, _cache) => {
                 }, null, 8, ["modelValue", "items"]),
                 _createVNode$1(_component_VSelect, {
                   modelValue: activeFilter.value.media_type,
-                  "onUpdate:modelValue": _cache[11] || (_cache[11] = $event => ((activeFilter.value.media_type) = $event)),
+                  "onUpdate:modelValue": _cache[12] || (_cache[12] = $event => ((activeFilter.value.media_type) = $event)),
                   label: "类型筛选",
                   items: mediaTypeOptions,
                   "item-title": "title",
@@ -1868,7 +1882,7 @@ return (_ctx, _cache) => {
                 }, null, 8, ["modelValue"]),
                 _createVNode$1(_component_VSelect, {
                   modelValue: activeFilter.value.status,
-                  "onUpdate:modelValue": _cache[12] || (_cache[12] = $event => ((activeFilter.value.status) = $event)),
+                  "onUpdate:modelValue": _cache[13] || (_cache[13] = $event => ((activeFilter.value.status) = $event)),
                   label: "状态筛选",
                   items: statusOptions.value,
                   density: "comfortable",
@@ -2003,7 +2017,7 @@ return (_ctx, _cache) => {
                 key: 3,
                 modelValue: recordPage.value,
                 "onUpdate:modelValue": [
-                  _cache[13] || (_cache[13] = $event => ((recordPage).value = $event)),
+                  _cache[14] || (_cache[14] = $event => ((recordPage).value = $event)),
                   loadRecords
                 ],
                 total: recordRows.value.total
@@ -2015,7 +2029,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-bbf2ff85"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-7d31e36e"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 
