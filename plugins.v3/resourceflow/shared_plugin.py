@@ -39,6 +39,9 @@ QB_FILE_RETRY_WINDOW = 18
 QB_FILE_WAIT_MESSAGE = "QB 文件清单暂不可用，选集核验后自动启动"
 QB_SPEED_OBSERVATION_MAX_GAP = 180
 QB_SPEED_OBSERVATION_STATES = {"downloading", "stalleddl", "forceddl"}
+SHARED_AUDIT_INTERVAL = 600
+SHARED_AUDIT_RETRY_DELAY = 60
+SHARED_AUDIT_BATCH_SIZE = 100
 
 
 class SharedResourceMixin:
@@ -323,46 +326,79 @@ class SharedResourceMixin:
             self._shared_completed_outbox = outbox
             self.save_data("shared_completed_outbox", outbox)
 
-    def _audit_shared_links(self, force=False):
-        if not force and time.time() - getattr(self, "_shared_audit_at", 0) < 600:
+    def _audit_shared_links(self, force=False, full=False):
+        now = time.time()
+        retry_at = getattr(self, "_shared_audit_retry_at", 0)
+        if now < retry_at and not full:
+            if force:
+                raise ApprovalBusy("协调端审批繁忙（inspect），核验冷却中，本次暂缓")
+            return
+        if (force and not full and getattr(self, "_shared_integrity_error", "")
+                and now - getattr(self, "_shared_audit_at", 0) < SHARED_AUDIT_RETRY_DELAY):
+            raise SharedError(self._shared_integrity_error)
+        if not force and not full and now - getattr(self, "_shared_audit_at", 0) < SHARED_AUDIT_INTERVAL:
             return
         requested, owners = [], {}
         for entry in self._shared_claims.values():
+            terminal = entry.get("phase") in {"completed", "released", "rejected"}
+            if not full and terminal and not entry.get("integrity_error"):
+                continue
             for file_id, claim in entry.get("approved", {}).items():
                 requested.append({"claim": claim, "request_id": entry["request_id"], "file_id": file_id})
                 owners[claim] = entry
-        problems = []
-        for start in range(0, len(requested), 100):
-            batch = requested[start:start + 100]
-            response = self._shared_exchange(uuid.uuid4().hex, {"op": "inspect", "claims": batch})
-            states = response.get("claims")
-            if (not isinstance(states, list) or len(states) != len(batch)
-                    or {item.get("claim") for item in states} != {item["claim"] for item in batch}):
-                raise SharedError("共享占位核验回复不完整，暂缓新增下载")
-            for item in states:
-                entry = owners[item["claim"]]
-                file_id = next(key for key, claim in entry["approved"].items() if claim == item["claim"])
-                expected = ("completed" if file_id in entry.get("done", []) else
-                            "released" if entry["phase"] == "released" else None)
-                if (item["state"] == "missing" or expected and item["state"] != expected
-                        or item["state"] == "released" and entry["phase"] != "released"):
-                    problems.append(item["claim"])
-                    entry["integrity_error"] = "共享占位缺失或状态不一致，等待核验；不会重新申请"
-                elif item["state"] not in {"reserved", "queued", "completed", "released"}:
-                    raise SharedError("共享占位状态无效")
-                elif item["state"] == "completed":
-                    entry["done"] = sorted(set(entry.get("done", [])) | {file_id})
-        self._shared_integrity_error = f"共享占位关联异常 {len(problems)} 个，暂缓新增下载" if problems else ""
-        if not problems:
-            for entry in self._shared_claims.values():
-                entry.pop("integrity_error", None)
+        total = len(requested)
+        if not full and total > SHARED_AUDIT_BATCH_SIZE:
+            start = getattr(self, "_shared_audit_cursor", 0) % total
+            requested = (requested[start:start + SHARED_AUDIT_BATCH_SIZE]
+                         + requested[:max(0, start + SHARED_AUDIT_BATCH_SIZE - total)])
+            self._shared_audit_cursor = (start + len(requested)) % total
+        elif not full:
+            self._shared_audit_cursor = 0
+        if not requested:
+            self._shared_audit_at = now
+            self._shared_audit_retry_at = 0
+            return
+        logger.info(
+            f"共享占位核验：本轮检查 {len(requested)} / {total} 条关联"
+            f"{'（完整核验）' if full else '（分批轮转）' if total > len(requested) else ''}"
+        )
+        try:
+            for start in range(0, len(requested), SHARED_AUDIT_BATCH_SIZE):
+                batch = requested[start:start + SHARED_AUDIT_BATCH_SIZE]
+                response = self._shared_exchange(uuid.uuid4().hex, {"op": "inspect", "claims": batch})
+                states = response.get("claims")
+                if (not isinstance(states, list) or len(states) != len(batch)
+                        or {item.get("claim") for item in states} != {item["claim"] for item in batch}):
+                    raise SharedError("共享占位核验回复不完整，暂缓新增下载")
+                for item in states:
+                    entry = owners[item["claim"]]
+                    file_id = next(key for key, claim in entry["approved"].items() if claim == item["claim"])
+                    expected = ("completed" if file_id in entry.get("done", []) else
+                                "released" if entry["phase"] == "released" else None)
+                    if (item["state"] == "missing" or expected and item["state"] != expected
+                            or item["state"] == "released" and entry["phase"] != "released"):
+                        entry["integrity_error"] = "共享占位缺失或状态不一致，等待核验；不会重新申请"
+                    elif item["state"] not in {"reserved", "queued", "completed", "released"}:
+                        raise SharedError("共享占位状态无效")
+                    else:
+                        entry.pop("integrity_error", None)
+                        if item["state"] == "completed":
+                            entry["done"] = sorted(set(entry.get("done", [])) | {file_id})
+        except ApprovalBusy:
+            self._shared_audit_retry_at = time.time() + SHARED_AUDIT_RETRY_DELAY
+            raise
+        self._shared_audit_at = time.time()
+        self._shared_audit_retry_at = 0
+        unresolved = sum(bool(entry.get("integrity_error")) for entry in self._shared_claims.values())
+        self._shared_integrity_error = f"共享占位关联异常 {unresolved} 个，暂缓新增下载" if unresolved else ""
+        if unresolved:
+            self._shared_audit_retry_at = time.time() + SHARED_AUDIT_RETRY_DELAY
         self._save_shared()
-        if problems:
+        if unresolved:
             # Force a replay of confirmed completion evidence on the next attempt.
             self._shared_history = {"repair": uuid.uuid4().hex}
             self.save_data("shared_history", self._shared_history)
             raise SharedError(self._shared_integrity_error)
-        self._shared_audit_at = time.time()
 
     def update_channel_dedup_settings(self, payload: ChannelDedupSettingsPayload) -> schemas.Response:
         with getattr(self, "_shared_rpc_lock", threading.RLock()):
@@ -459,6 +495,8 @@ class SharedResourceMixin:
         self._shared_completed_outbox = self.get_data("shared_completed_outbox") or {}
         self._shared_integrity_error = ""
         self._shared_audit_at = 0
+        self._shared_audit_cursor = 0
+        self._shared_audit_retry_at = 0
         self._load_shared_backoff()
         self._shared_probe = None
         self._shared_cache = None

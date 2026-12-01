@@ -408,6 +408,78 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(self.store.recent(), [])
         self.assertFalse(any(call.args[1]["op"] == "reserve" for call in p._shared_exchange.call_args_list))
 
+    def test_routine_audit_is_bounded_rotating_and_skips_terminal_history(self):
+        p = self.make_plugin()
+        p._shared_claims = {}
+        for index in range(250):
+            request_id = f"{index:032x}"
+            file_id = f"{index:024x}"
+            claim = f"{index + 1000:032x}"
+            p._shared_claims[request_id] = {
+                "request_id": request_id, "phase": "queued", "approved": {file_id: claim},
+                "files": [], "done": [],
+            }
+        terminal_id, terminal_file, terminal_claim = "f" * 32, "f" * 24, "e" * 32
+        p._shared_claims[terminal_id] = {
+            "request_id": terminal_id, "phase": "completed", "approved": {terminal_file: terminal_claim},
+            "files": [], "done": [terminal_file],
+        }
+
+        def inspect(_, body):
+            return {"claims": [
+                {"claim": row["claim"], "state": "completed" if row["claim"] == terminal_claim else "queued"}
+                for row in body["claims"]
+            ]}
+
+        p._shared_exchange = Mock(side_effect=inspect)
+        p._audit_shared_links()
+        first = p._shared_exchange.call_args.args[1]["claims"]
+        self.assertEqual(len(first), 100)
+        self.assertNotIn(terminal_claim, {row["claim"] for row in first})
+
+        p._audit_shared_links()
+        self.assertEqual(p._shared_exchange.call_count, 1)
+        with patch("resourceflow.shared_plugin.time.time", return_value=p._shared_audit_at + 601):
+            p._audit_shared_links()
+        second = p._shared_exchange.call_args.args[1]["claims"]
+        self.assertEqual(len(second), 100)
+        self.assertFalse({row["claim"] for row in first} & {row["claim"] for row in second})
+
+    def test_forced_audit_is_bounded_but_full_audit_checks_terminal_history(self):
+        p = self.make_plugin()
+        p._shared_claims = {}
+        for index in range(150):
+            request_id = f"{index:032x}"
+            file_id = f"{index:024x}"
+            claim = f"{index + 1000:032x}"
+            p._shared_claims[request_id] = {
+                "request_id": request_id, "phase": "queued", "approved": {file_id: claim},
+                "files": [], "done": [],
+            }
+        terminal_id, terminal_file, terminal_claim = "f" * 32, "f" * 24, "e" * 32
+        p._shared_claims[terminal_id] = {
+            "request_id": terminal_id, "phase": "completed", "approved": {terminal_file: terminal_claim},
+            "files": [], "done": [terminal_file],
+        }
+
+        def inspect(_, body):
+            return {"claims": [
+                {"claim": row["claim"], "state": "completed" if row["claim"] == terminal_claim else "queued"}
+                for row in body["claims"]
+            ]}
+
+        p._shared_exchange = Mock(side_effect=inspect)
+        p._audit_shared_links(force=True)
+        first = p._shared_exchange.call_args.args[1]["claims"]
+        self.assertEqual(len(first), 100)
+        self.assertNotIn(terminal_claim, {row["claim"] for row in first})
+
+        p._audit_shared_links(force=True, full=True)
+        audited = [row["claim"] for call in p._shared_exchange.call_args_list[1:]
+                   for row in call.args[1]["claims"]]
+        self.assertEqual(sum(len(call.args[1]["claims"]) for call in p._shared_exchange.call_args_list), 251)
+        self.assertIn(terminal_claim, audited)
+
     def test_confirmed_completion_repairs_missing_original_link_without_new_approval(self):
         p = self.make_plugin()
         record = evidence()
@@ -418,14 +490,14 @@ class SharedAuthorityTests(unittest.TestCase):
             "created": record["remembered_at"], "updated": record["remembered_at"],
         }}
         p._sync_shared_history()
-        p._audit_shared_links(force=True)
+        p._audit_shared_links(force=True, full=True)
         self.assertEqual(self.store.recent()[0]["id"], claim)
         with self.store.connect() as db:
             db.execute("DELETE FROM claims")
         with self.assertRaises(SharedError):
-            p._audit_shared_links(force=True)
+            p._audit_shared_links(force=True, full=True)
         p._sync_shared_history()
-        p._audit_shared_links(force=True)
+        p._audit_shared_links(force=True, full=True)
         self.assertEqual(self.store.recent()[0]["id"], claim)
         self.assertEqual(p._shared_integrity_error, "")
 
