@@ -832,6 +832,85 @@ class LocalUploadTests(unittest.TestCase):
 
         self.assertIsNotNone(self.plugin._mp_upload_receipt(path, path.stat()))
 
+    def test_mp_event_accepts_nested_source_and_string_size_target(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        target = {
+            key: value for key, value in self.remote.items()
+            if key not in {"size", "name", "type"}
+        }
+        event = types.SimpleNamespace(event_data={
+            "transferinfo": {
+                "success": True,
+                "fileitem": {
+                    "storage": "local", "path": str(path), "type": "file",
+                    "size": path.stat().st_size,
+                },
+                "target_item": target,
+            },
+        })
+
+        self.plugin._on_local_upload_transfer(event)
+
+        receipt = self.plugin._mp_upload_receipt(path, path.stat())
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt["item"]["size"], path.stat().st_size)
+        self.assertEqual(receipt["item"]["name"], target["path"].rsplit("/", 1)[-1])
+
+    def test_mp_receipt_repairs_stale_link_name_when_target_is_unchanged(self):
+        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
+        path = self.sample()
+        organized_name = "整理后的电影.mkv"
+        organized_item = {
+            **self.remote,
+            "name": organized_name,
+            "path": f"/upload/{organized_name}",
+        }
+        digest = self.module.ed2k_hash(path)
+        old_link = self.module.ed2k_link(path.name, digest, path.stat().st_size)
+        record = {
+            "name": path.name,
+            "size": path.stat().st_size,
+            "link": old_link,
+            "upload_cloud_item": dict(organized_item),
+            "upload_verified": True,
+            "upload_verified_at": 123,
+            "telegram_sent": True,
+            "telegram_target": "old-target",
+        }
+        receipt = {
+            "item": dict(organized_item),
+            "identity": self.upload_module.local_identity(path.stat()),
+            "upload_kind": "unknown",
+        }
+
+        changed = self.plugin._sync_mp_upload_receipt(
+            record, receipt, None, self.plugin._paths()[2], {str(path): record},
+        )
+
+        self.assertTrue(changed)
+        self.assertEqual(record["name"], organized_name)
+        self.assertIn(f"|{organized_name}|", record["link"])
+        self.assertTrue(record["upload_verified"])
+        self.assertEqual(record["upload_verified_at"], 123)
+        self.assertFalse(record["telegram_sent"])
+
+    def test_unknown_upload_kind_does_not_block_regular_link_delivery(self):
+        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver",
+                       ordinary_upload_telegram_enabled=True, ordinary_upload_telegram_targets="@orphan")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+
+        with patch.object(self.plugin, "_send_telegram", return_value=True) as send:
+            self.plugin._process_file(path)
+
+        record = self.records()[str(path)]
+        self.assertTrue(record["upload_verified"])
+        self.assertEqual(record["upload_kind"], "unknown")
+        send.assert_called_once()
+
     def test_legacy_mp_receipt_does_not_match_when_ctime_changed(self):
         self.configure(mode="mp")
         path = self.sample()

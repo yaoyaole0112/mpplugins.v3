@@ -32,6 +32,19 @@ def saved_item(value):
         "storage", "fileid", "type", "path", "name", "size", "modify_time", "pickcode")}
 
 
+def normalized_mp_target(value, source=None):
+    item = saved_item(value)
+    if isinstance(item.get("size"), str) and item["size"].isdigit():
+        item["size"] = int(item["size"])
+    if item.get("size") is None and isinstance(source, dict):
+        item["size"] = source.get("size")
+    if not item.get("type") and isinstance(source, dict) and source.get("type") == "file":
+        item["type"] = "file"
+    if isinstance(item.get("path"), str):
+        item["name"] = PurePosixPath(item["path"]).name or item.get("name")
+    return item
+
+
 def local_identity(stat):
     return [stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_dev, stat.st_ctime_ns]
 
@@ -147,7 +160,11 @@ class LocalUploadMixin:
         item = receipt.get("item")
         if not isinstance(item, dict) or item.get("storage") != "115网盘Plus" or item.get("type") != "file":
             return None
-        if not re.fullmatch(r"[1-9][0-9]{0,63}", str(item.get("fileid") or "")) or item.get("size") != stat.st_size:
+        try:
+            item_size = int(item.get("size"))
+        except (TypeError, ValueError):
+            return None
+        if not re.fullmatch(r"[1-9][0-9]{0,63}", str(item.get("fileid") or "")) or item_size != stat.st_size:
             return None
         try:
             cloud_path(item.get("path"))
@@ -455,8 +472,8 @@ class LocalUploadMixin:
         data = getattr(event, "event_data", None)
         if not isinstance(data, dict):
             return
-        source = plain_item(data.get("fileitem"))
         transfer = plain_item(data.get("transferinfo"))
+        source = plain_item(data.get("fileitem")) or plain_item(transfer.get("fileitem"))
         if source.get("storage") != "local":
             return
         path = Path(source.get("path") or "")
@@ -465,7 +482,7 @@ class LocalUploadMixin:
         if transfer.get("success") is False:
             self._record_mp_upload_failure(path, transfer)
             return
-        target = saved_item(transfer.get("target_item"))
+        target = normalized_mp_target(transfer.get("target_item") or data.get("target_item"), source)
         if transfer.get("success") is not True or target.get("storage") != "115网盘Plus":
             return
         if target.get("type") != "file":
@@ -765,41 +782,47 @@ class LocalUploadMixin:
         previous_kind = record.get("upload_kind")
         receipt_kind = receipt.get("upload_kind")
         kind_changed = receipt_kind in {"instant", "ordinary"} and previous_kind not in {None, receipt_kind}
-        if not changed and not kind_changed:
-            return False
-
-        record.update(
-            upload_cloud_item=dict(item),
-            upload_verified=False,
-            upload_state="verifying",
-            upload_note="MP最新上传回执目标已变化，重新核验网盘副本",
-        )
-        if receipt_kind in {"instant", "ordinary"}:
-            record["upload_kind"] = receipt_kind
         link = record.get("link")
+        canonical_name = item.get("name") or record.get("name")
+        canonical_link = link
         if isinstance(link, str) and "|" in link:
             parts = link.split("|")
-            if len(parts) > 4 and item.get("name") and record.get("size"):
-                new_link = ed2k_link(item["name"], parts[4], record["size"])
-                if new_link != link:
-                    record.update(
-                        name=item["name"],
-                        link=new_link,
-                        telegram_sent=False,
-                        telegram_target="",
-                        telegram_deliveries={},
-                        ordinary_upload_telegram_sent=False,
-                        ordinary_upload_telegram_target="",
-                        ordinary_upload_telegram_deliveries={},
-                    )
-                else:
-                    record["name"] = item["name"]
-        else:
-            record["name"] = item.get("name") or record.get("name")
-        record.pop("upload_verified_at", None)
-        record.pop("upload_readback_verified", None)
+            if len(parts) > 4 and canonical_name and record.get("size"):
+                canonical_link = ed2k_link(canonical_name, parts[4], record["size"])
+        name_changed = canonical_name != record.get("name")
+        link_changed = canonical_link != link
+        if not changed and not kind_changed and not name_changed and not link_changed:
+            return False
+
+        if changed:
+            record.update(
+                upload_cloud_item=dict(item),
+                upload_verified=False,
+                upload_state="verifying",
+                upload_note="MP最新上传回执目标已变化，重新核验网盘副本",
+            )
+        if receipt_kind in {"instant", "ordinary"}:
+            record["upload_kind"] = receipt_kind
+        if canonical_name:
+            record["name"] = canonical_name
+        if link_changed:
+            record.update(
+                link=canonical_link,
+                telegram_sent=False,
+                telegram_target="",
+                telegram_deliveries={},
+                ordinary_upload_telegram_sent=False,
+                ordinary_upload_telegram_target="",
+                ordinary_upload_telegram_deliveries={},
+            )
+        if changed:
+            record.pop("upload_verified_at", None)
+            record.pop("upload_readback_verified", None)
         self._write_results(output, cache_path, records)
-        logger.info(f"自动生成ED2K链接：MP上传回执目标已更新，重新核验：{item.get('name') or record.get('name')}")
+        if changed:
+            logger.info(f"自动生成ED2K链接：MP上传回执目标已更新，重新核验：{canonical_name}")
+        elif name_changed or link_changed:
+            logger.info(f"自动生成ED2K链接：ED2K名称同步为MP整理后的文件名：{canonical_name}")
         return True
 
     def _process_local_upload(self, path, stat, output, cache_path, upload_worker=False):
