@@ -3159,8 +3159,24 @@ class Ed2kTests(unittest.TestCase):
         active = next(item for item in result["progress"] if item["name"] == active_path.name)
         queued = next(item for item in result["progress"] if item["name"] == queued_path.name)
         self.assertEqual((active["status"], active["bytes_read"]), ("active", 3))
-        self.assertEqual((queued["status"], queued["stage"]), ("queued", "等待处理"))
+        self.assertEqual((queued["status"], queued["stage"]), ("queued", "等待文件稳定"))
         self.assertGreater(queued["due_at"], time.time())
+
+    def test_progress_snapshot_marks_due_queued_task_as_ready(self):
+        path = self.create("ready.mkv")
+        stat = path.stat()
+        key = str(path.resolve())
+        signature = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+        self.plugin._pending[key] = (99, signature)
+        with patch.object(self.module.time, "monotonic", return_value=100), patch.object(
+            self.module.time, "time", return_value=1000
+        ):
+            queued = next(
+                item for item in self.plugin._progress_snapshot()["items"]
+                if item["name"] == path.name
+            )
+        self.assertEqual(queued["stage"], "排队待工作线程处理")
+        self.assertEqual(queued["due_at"], 1000)
 
     def test_recent_records_legacy_missing_file_not_inferred_deleted(self):
         path = self.create()

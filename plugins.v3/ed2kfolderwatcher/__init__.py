@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.26"
+    plugin_version = "1.22.27"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -2816,10 +2816,16 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 if active and active.get("path") == key:
                     continue
             eligible = not order[0]
+            if not eligible:
+                queued_stage = "等待电影任务完成（仅剧集可并行）"
+            elif due > now_monotonic:
+                queued_stage = "等待文件稳定"
+            else:
+                queued_stage = "排队待工作线程处理"
             queued.append((order, {
                 "id": self._task_id(key, signature), "can_cancel": True,
                 "name": name, "size": size, "bytes_read": 0,
-                "stage": "等待处理" if eligible else "等待电影任务完成（仅剧集可并行）",
+                "stage": queued_stage,
                 "source": source, "status": "queued",
                 "due_at": now_wall + max(0, due - now_monotonic),
             }))
@@ -2986,7 +2992,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 button("立即网盘增量扫描", "cloud/run"),
             ]},
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal"},
-             "text": f"工作线程：{'运行中' if snapshot.get('worker_alive') else '未运行'}；"
+             "text": f"工作线程：{'在线' if snapshot.get('worker_alive') else '未运行'}；"
                      f"处理中与等待任务：{len(progress)}；生成记录：{snapshot.get('total', 0)}"},
             {"component": "VCardTitle", "text": "正在处理与等待队列"},
         ]
@@ -2996,13 +3002,17 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 size_text = f"{int(size):,} B" if isinstance(size, (int, float)) else "大小未知"
                 position = item.get("queue_position")
                 position_text = f" · No.{position}" if position else ""
+                stage = item.get("stage") or "等待处理"
+                if stage == "等待文件稳定" and item.get("due_at"):
+                    remaining = max(0, int(item["due_at"] - time.time() + 0.999))
+                    stage = f"等待文件稳定（约 {remaining} 秒）" if remaining else "排队待工作线程处理"
                 content.append({
                     "component": "VAlert",
                     "props": {"type": "info" if item.get("status") == "active" else "warning",
                               "variant": "tonal", "class": "mb-2"},
                     "text": f"{item.get('name') or '未知文件'}\n"
                             f"{item.get('source') or '任务'} · {size_text}{position_text} · "
-                            f"{item.get('stage') or '等待处理'}",
+                            f"{stage}",
                 })
         else:
             content.append({"component": "VAlert", "props": {"type": "success", "variant": "tonal"},
