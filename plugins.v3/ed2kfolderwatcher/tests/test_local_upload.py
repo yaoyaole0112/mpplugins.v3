@@ -406,14 +406,11 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin._on_local_upload_transfer(self.event(path))
         self.plugin._pending.clear()
         self.plugin._process_file(path)
-        self.plugin._pending.clear()
         self.plugin.scan(upload_only=True)
         self.assertEqual(self.plugin._pending, {})
         changed = {**self.remote, "fileid": "5678", "name": "renamed.mkv", "path": "/upload/renamed.mkv"}
         self.plugin._on_local_upload_transfer(self.event(path, changed))
-        self.assertTrue(self.records()[str(path)]["upload_verified"])
-        self.assertEqual(self.records()[str(path)]["upload_cloud_item"]["fileid"], "5678")
-        self.assertEqual(self.plugin._pending, {})
+        self.assertIn(str(path), self.plugin._pending)
         self.storage.oper.upload.assert_not_called()
 
     def test_direct_upload_waits_for_recent_change_even_with_preserved_old_mtime(self):
@@ -442,7 +439,6 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin._enabled = True
         self.plugin._on_local_upload_transfer(self.event(path))
         self.plugin._process_file(path)
-        self.plugin._pending.clear()
         self.assertTrue(self.records()[str(path)]["upload_verified"])
         self.storage.oper.upload.assert_not_called()
 
@@ -832,85 +828,6 @@ class LocalUploadTests(unittest.TestCase):
 
         self.assertIsNotNone(self.plugin._mp_upload_receipt(path, path.stat()))
 
-    def test_mp_event_accepts_nested_source_and_string_size_target(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        self.plugin._enabled = True
-        target = {
-            key: value for key, value in self.remote.items()
-            if key not in {"size", "name", "type"}
-        }
-        event = types.SimpleNamespace(event_data={
-            "transferinfo": {
-                "success": True,
-                "fileitem": {
-                    "storage": "local", "path": str(path), "type": "file",
-                    "size": path.stat().st_size,
-                },
-                "target_item": target,
-            },
-        })
-
-        self.plugin._on_local_upload_transfer(event)
-
-        receipt = self.plugin._mp_upload_receipt(path, path.stat())
-        self.assertIsNotNone(receipt)
-        self.assertEqual(receipt["item"]["size"], path.stat().st_size)
-        self.assertEqual(receipt["item"]["name"], target["path"].rsplit("/", 1)[-1])
-
-    def test_mp_receipt_repairs_stale_link_name_when_target_is_unchanged(self):
-        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
-        path = self.sample()
-        organized_name = "整理后的电影.mkv"
-        organized_item = {
-            **self.remote,
-            "name": organized_name,
-            "path": f"/upload/{organized_name}",
-        }
-        digest = self.module.ed2k_hash(path)
-        old_link = self.module.ed2k_link(path.name, digest, path.stat().st_size)
-        record = {
-            "name": path.name,
-            "size": path.stat().st_size,
-            "link": old_link,
-            "upload_cloud_item": dict(organized_item),
-            "upload_verified": True,
-            "upload_verified_at": 123,
-            "telegram_sent": True,
-            "telegram_target": "old-target",
-        }
-        receipt = {
-            "item": dict(organized_item),
-            "identity": self.upload_module.local_identity(path.stat()),
-            "upload_kind": "unknown",
-        }
-
-        changed = self.plugin._sync_mp_upload_receipt(
-            record, receipt, None, self.plugin._paths()[2], {str(path): record},
-        )
-
-        self.assertTrue(changed)
-        self.assertEqual(record["name"], organized_name)
-        self.assertIn(f"|{organized_name}|", record["link"])
-        self.assertTrue(record["upload_verified"])
-        self.assertEqual(record["upload_verified_at"], 123)
-        self.assertFalse(record["telegram_sent"])
-
-    def test_unknown_upload_kind_does_not_block_regular_link_delivery(self):
-        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver",
-                       ordinary_upload_telegram_enabled=True, ordinary_upload_telegram_targets="@orphan")
-        path = self.sample()
-        self.plugin._enabled = True
-        self.plugin._on_local_upload_transfer(self.event(path))
-
-        with patch.object(self.plugin, "_send_telegram", return_value=True) as send:
-            self.plugin._process_file(path)
-
-        record = self.records()[str(path)]
-        self.assertTrue(record["upload_verified"])
-        self.assertEqual(record["upload_kind"], "unknown")
-        send.assert_called_once()
-
     def test_legacy_mp_receipt_does_not_match_when_ctime_changed(self):
         self.configure(mode="mp")
         path = self.sample()
@@ -952,7 +869,6 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin._enabled = True
         self.plugin._on_local_upload_transfer(self.event(path))
         self.plugin._process_file(path)
-        self.plugin._pending.clear()
         record = self.records()[str(path)]
         record["local_identity"][4] += 1
         self.plugin._write_results(None, self.plugin._paths()[2], {str(path): record})
@@ -1044,7 +960,6 @@ class LocalUploadTests(unittest.TestCase):
             self.assertNotIn(str(path), self.plugin._retry_failures)
             send.assert_not_called()
             batch["group_flush_at"][group] = time.monotonic() - 1
-            self.plugin._batch_check_at = 0
             self.plugin._flush_due_groups()
             send.assert_called_once()
         self.assertTrue(self.records()[str(path)]["telegram_sent"])
@@ -1068,7 +983,6 @@ class LocalUploadTests(unittest.TestCase):
         self.assertGreater(batch["group_flush_at"][group], previous + 70)
         with patch.object(self.plugin, "_send_telegram", return_value=True) as send:
             batch["group_flush_at"][group] = time.monotonic() - 1
-            self.plugin._batch_check_at = 0
             self.plugin._flush_due_groups()
         send.assert_called_once()
         self.assertIn(first.name, send.call_args.args[1])
@@ -1129,9 +1043,7 @@ class LocalUploadTests(unittest.TestCase):
             event = self.event(path)
             event.event_data["transferinfo"].update(change)
             self.plugin._on_local_upload_transfer(event)
-        receipt = self.plugin._upload_receipts()[str(path)]
-        self.assertIn("failure_note", receipt)
-        self.assertNotIn("item", receipt)
+        self.assertEqual(self.plugin._upload_receipts(), {})
         self.assertEqual(self.plugin._pending, {})
 
     def test_mp_receipt_for_replaced_local_file_is_not_reused(self):
@@ -1176,20 +1088,20 @@ class LocalUploadTests(unittest.TestCase):
         self.assertFalse((self.root / "data" / "records.json").exists())
         self.storage.file_sha1.assert_not_called()
 
-    def test_mp_mode_watches_upload_source_directories_for_precomputation(self):
+    def test_mp_mode_does_not_watch_upload_source_directories(self):
         self.configure(mode="mp")
-        self.assertEqual(self.plugin._local_roots(watching=True), [self.folder])
+        self.assertEqual(self.plugin._local_roots(watching=True), [])
         with patch.object(self.module, "Observer") as observer:
             self.plugin._start_monitor()
-        observer.return_value.schedule.assert_called_once()
+        observer.assert_not_called()
 
-    def test_mp_startup_watches_without_scanning_existing_unuploaded_files(self):
+    def test_mp_startup_does_not_watch_scan_or_hash_unuploaded_files(self):
         self.create("not-uploaded.mkv", b"not uploaded")
         with patch.object(self.module, "ed2k_hash", side_effect=AssertionError("no upload receipt")), \
                 patch.object(self.plugin, "_iter_files", side_effect=AssertionError("must not scan source")), \
                 patch.object(self.plugin, "_start_monitor") as monitor:
             self.configure(mode="mp", enabled=True)
-        monitor.assert_called_once()
+        monitor.assert_not_called()
         self.assertFalse(self.plugin._pending)
         self.assertEqual(self.records(), {})
 
@@ -1208,86 +1120,6 @@ class LocalUploadTests(unittest.TestCase):
         self.assertIn(str(path), self.plugin._pending)
         self.assertNotIn(str(ignored), self.plugin._pending)
 
-    def test_mp_automatic_backfill_skips_legacy_incomplete_receipts_but_manual_scan_recovers(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        receipt = {
-            "identity": self.upload_module.local_identity(path.stat()),
-            "item": self.remote,
-            "upload_kind": "ordinary",
-            "received_at": time.time() - 86400,
-        }
-        key = str(path.resolve())
-        self.plugin._atomic_write(
-            self.root / "data" / "local_upload_receipts.json",
-            json.dumps({key: receipt}),
-        )
-        self.plugin._atomic_write(
-            self.root / "data" / "mp_receipt_scan.json",
-            json.dumps({"watermark": time.time() - 3600}),
-        )
-        self.plugin._atomic_write(
-            self.root / "data" / "records.json",
-            json.dumps({key: {
-                "name": path.name,
-                "size": path.stat().st_size,
-                "local_identity": self.upload_module.local_identity(path.stat()),
-                "local_sha1": self.sha1,
-                "link": f"ed2k://|file|{path.name}|{path.stat().st_size}|"
-                        f"{'0' * 32}|/",
-                "upload_mode": "mp",
-                "upload_state": "failed",
-                "upload_verified": False,
-                "upload_note": "历史记录待核验",
-            }}),
-        )
-
-        self.plugin.scan(upload_only=True)
-        self.assertNotIn(key, self.plugin._pending)
-
-        self.plugin.scan(retry_failed=True, upload_only=True)
-        self.assertIn(key, self.plugin._pending)
-
-    def test_mp_automatic_backfill_discovers_receipts_received_after_watermark(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        self.plugin._atomic_write(
-            self.root / "data" / "local_upload_receipts.json",
-            json.dumps({str(path.resolve()): {
-                "identity": self.upload_module.local_identity(path.stat()),
-                "item": self.remote,
-                "upload_kind": "ordinary",
-                "received_at": time.time(),
-            }}),
-        )
-        self.plugin.scan(upload_only=True)
-        self.assertIn(str(path.resolve()), self.plugin._pending)
-
-    def test_mp_upload_scope_is_independent_of_monitored_source_roots(self):
-        self.configure(mode="mp")
-        initial_scope = self.plugin._upload_scope(self.storage)
-        self.plugin._local_upload_folder = f"{self.folder},/another/source"
-        self.plugin._local_upload_target = "/a/changed/setting"
-        self.assertEqual(self.plugin._upload_scope(self.storage), initial_scope)
-
-    def test_verified_mp_record_with_legacy_scope_is_not_requeued(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        self.plugin._enabled = True
-        self.plugin._on_local_upload_transfer(self.event(path))
-        with patch.object(self.plugin, "_send_telegram", return_value=True):
-            self.plugin._process_file(path)
-        key = str(path.resolve())
-        records = self.records()
-        self.assertTrue(records[key]["upload_verified"])
-        records[key]["upload_scope"] = "legacy-folder-dependent-scope"
-        self.plugin._write_results(None, self.plugin._paths()[2], records)
-        self.plugin._pending.clear()
-
-        self.plugin.scan(upload_only=True)
-
-        self.assertNotIn(key, self.plugin._pending)
-
     def test_mp_upload_scope_overrides_overlapping_local_monitor_without_receipt(self):
         self.configure(mode="mp")
         path = self.sample()
@@ -1299,77 +1131,6 @@ class LocalUploadTests(unittest.TestCase):
         self.assertFalse(self.plugin._pending)
         self.assertEqual(self.records(), {})
 
-    def test_mp_watcher_precomputes_but_holds_output_until_verified_receipt(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        self.plugin._enabled = True
-        self.plugin._queue_event(path, delay=0, mp_precompute=True)
-        self.assertIn(str(path), self.plugin._pending)
-        self.plugin._process_file(path)
-
-        record = self.records()[str(path)]
-        self.assertEqual(record["upload_state"], "waiting_mp")
-        self.assertIn("等待MP整理上传成功", record["upload_note"])
-        self.assertTrue(record.get("link"))
-        self.assertEqual((self.root / "ed2k.txt").read_text(), "")
-        self.assertFalse(record.get("upload_verified"))
-        self.storage.file_sha1.assert_not_called()
-        self.storage.oper.upload.assert_not_called()
-
-        self.plugin._on_local_upload_transfer(self.event(path))
-        self.plugin._process_file(path)
-        self.assertTrue(self.records()[str(path)]["upload_verified"])
-        self.assertNotEqual((self.root / "ed2k.txt").read_text(), "")
-
-    def test_mp_failure_before_precompute_is_preserved_until_reorganize_succeeds(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        self.plugin._enabled = True
-        failed_event = types.SimpleNamespace(event_data={
-            "fileitem": {"storage": "local", "path": str(path)},
-            "transferinfo": {"success": False, "error": "整理失败"},
-        })
-        self.plugin._on_local_upload_transfer(failed_event)
-        self.plugin._queue_event(path, delay=0, mp_precompute=True)
-        self.plugin._process_file(path)
-        failed_record = self.records()[str(path)]
-        self.assertEqual(failed_record["upload_state"], "failed")
-        self.assertIn("等待重新整理", failed_record["upload_note"])
-        self.assertTrue(path.exists())
-        self.assertEqual((self.root / "ed2k.txt").read_text(), "")
-
-        self.plugin._on_local_upload_transfer(self.event(path))
-        record = self.records()[str(path)]
-        self.assertTrue(record["upload_verified"])
-        self.assertNotEqual((self.root / "ed2k.txt").read_text(), "")
-
-    def test_mp_failure_keeps_hash_and_later_success_reprocesses(self):
-        self.configure(mode="mp")
-        path = self.sample()
-        self.plugin._enabled = True
-        self.plugin._queue_event(path, delay=0, mp_precompute=True)
-        self.plugin._process_file(path)
-        self.plugin._pending.clear()
-        computed = self.records()[str(path)]["link"]
-        failed_event = types.SimpleNamespace(event_data={
-            "fileitem": {"storage": "local", "path": str(path)},
-            "transferinfo": {"success": False, "error": "test transfer failure"},
-        })
-        self.plugin._on_local_upload_transfer(failed_event)
-
-        failed_record = self.records()[str(path)]
-        self.assertEqual(failed_record["upload_state"], "failed")
-        self.assertEqual(failed_record["link"], computed)
-        self.assertIn("等待重新整理", failed_record["upload_note"])
-        self.assertTrue(path.exists())
-        self.assertEqual((self.root / "ed2k.txt").read_text(), "")
-        self.storage.file_sha1.assert_not_called()
-
-        self.plugin._on_local_upload_transfer(self.event(path))
-        self.assertTrue(self.records()[str(path)]["upload_verified"])
-        self.assertEqual(self.records()[str(path)]["link"], computed)
-        self.assertNotEqual((self.root / "ed2k.txt").read_text(), "")
-
     def test_mp_mode_does_not_block_other_local_monitor_directories(self):
         self.configure(mode="mp")
         self.sample()
@@ -1380,7 +1141,7 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin._folder = str(regular)
         self.plugin._queue_event(path, delay=0)
         self.assertIn(str(path), self.plugin._pending)
-        self.assertEqual(self.plugin._local_roots(watching=True), [regular, self.folder])
+        self.assertEqual(self.plugin._local_roots(watching=True), [regular])
 
     def test_mp_upload_worker_rejects_missing_or_invalid_receipts_before_hashing(self):
         self.configure(mode="mp")

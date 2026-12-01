@@ -99,27 +99,19 @@ test('Telegram forwarding delay is loaded, saved and present in the built settin
   assert.match(source, /telegram_forward_delay: 0/)
   assert.match(source, /'telegram_forward_delay'/)
   assert.match(source, /v-model\.number="settings\.telegram_forward_delay"/)
-  assert.match(source, /orphan_telegram_forward_delay: 0/)
-  assert.match(source, /'orphan_telegram_forward_delay'/)
-  assert.match(source, /v-model\.number="settings\.orphan_telegram_forward_delay"/)
   const assets = new URL('../dist/assets/', import.meta.url)
   const panelBundle = (await readdir(assets)).find(name => /^Panel-.*\.js$/.test(name))
   assert.ok(panelBundle)
   const bundle = await readFile(new URL(panelBundle, assets), 'utf8')
-  assert.match(bundle, /链接延迟转发秒数/)
-  assert.match(bundle, /孤本延迟转发秒数/)
+  assert.match(bundle, /ED2K链接 Telegram 延迟转发秒数/)
   assert.match(bundle, /telegram_forward_delay/)
-  assert.match(bundle, /orphan_telegram_forward_delay/)
 })
 
 test('Telegram delay settings share a responsive grid', async () => {
   const source = await readFile(new URL('../src/Panel.vue', import.meta.url), 'utf8')
   const fields = source.match(/<div class="fields telegram-wait-fields">([\s\S]*?)<\/div>\s*<!-- <select/)[1]
   assert.match(fields, /聚合转发延迟等待秒数/)
-  assert.match(fields, /链接延迟转发秒数/)
-  const orphanFields = source.match(/<div class="fields telegram-wait-fields">([\s\S]*?)<\/div>\s*<\/article>\s*<article class="card" data-testid="telegram-account">/)[1]
-  assert.match(orphanFields, /孤本延迟转发秒数/)
-  assert.equal(source.includes('孤本 Telegram 延迟转发秒数'), false)
+  assert.match(fields, /ED2K链接 Telegram 延迟转发秒数/)
   assert.match(source, /\.fields\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/)
   assert.match(source, /@media\(max-width:650px\)[\s\S]*?\.fields\{grid-template-columns:1fr/)
 })
@@ -152,9 +144,9 @@ test('upload progress and independent delete settings are exposed', async () => 
 test('MP upload mode explains receipt-driven calculation and recovery', async () => {
   const source = await readFile(new URL('../src/Panel.vue', import.meta.url), 'utf8')
   const upload = source.split('data-testid="local-upload"')[1].split('</article>')[0]
-  assert.match(upload, /本地文件稳定后即并行预计算ED2K与SHA1/)
-  assert.match(upload, /监控新增或变更文件并预计算，MP回执后核验/)
-  assert.match(upload, /不发起MP整理或115上传/)
+  assert.match(upload, /MP上传成功后才本地计算/)
+  assert.match(upload, /不监控新增文件/)
+  assert.match(upload, /本插件不发起MP整理或115上传/)
   assert.match(upload, /v-if="settings\.local_upload_mode !== 'mp'" class="actions"/)
   assert.equal(upload.includes('立即回执补扫'), false)
   for (const selector of ['data-testid="local-upload"', 'data-testid="local-source"', 'data-testid="cloud-source"']) {

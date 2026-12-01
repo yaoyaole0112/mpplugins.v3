@@ -40,16 +40,6 @@ class WorkflowSummaryTests(unittest.TestCase):
             result = self.summary(telegram_forward_delay_seconds=value)
             self.assertNotIn("forward_delay", [step["key"] for step in result["steps"]])
 
-    def test_orphan_forward_delay_has_a_separate_status_step(self):
-        result = self.summary(orphan_telegram_forward_delay_seconds=75)
-        delay_step = next(step for step in result["steps"] if step["key"] == "orphan_forward_delay")
-        self.assertEqual(delay_step["label"], "孤本延迟转发")
-        self.assertEqual(delay_step["text"], "75秒")
-        self.assertEqual(delay_step["state"], "success")
-        self.assertNotIn("orphan_forward_delay", [
-            step["key"] for step in self.summary(orphan_telegram_forward_delay_seconds=0)["steps"]
-        ])
-
     def test_success_replaces_all_three_stale_notes(self):
         for note in ("等待115内容核验", "Telegram尚未全部投递成功；120秒后重试", "115云端大小与SHA1校验通过"):
             for state in ("queued", "verifying", "failed", "verified"):
@@ -97,18 +87,7 @@ class WorkflowSummaryTests(unittest.TestCase):
     def test_actual_upload_failure_remains_visible_in_red(self):
         result = self.summary(upload_verified=False, upload_state="failed", upload_note="远端内容不一致")
         self.assertEqual(result["state"], "failed")
-        self.assertEqual(result["label"], "上传或网盘校验失败")
         self.assertEqual(result["detail"], "远端内容不一致")
-
-    def test_mp_organization_failure_waits_for_reorganization(self):
-        result = self.summary(
-            upload_verified=False,
-            upload_state="failed",
-            upload_note="MP整理失败：目标冲突；已保留本地计算结果和源文件，等待重新整理；不会转发或删源",
-        )
-        self.assertEqual(result["state"], "failed")
-        self.assertEqual(result["label"], "MP整理失败，等待重新整理")
-        self.assertIn("不会转发或删源", result["detail"])
 
     def test_failed_postprocessing_is_red_only_while_delivery_is_unresolved(self):
         result = self.summary(normal="pending", upload_state="failed", upload_note="Telegram发送失败")

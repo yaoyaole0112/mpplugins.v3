@@ -39,11 +39,6 @@ function formatBytes(value) {
   const unit = bytes < 1024 ** 3 ? 'MB' : 'GB'
   return `${(bytes / (unit === 'MB' ? 1024 ** 2 : 1024 ** 3)).toFixed(1)} ${unit}`
 }
-function progressStage(task) {
-  if (task.status !== 'queued' || task.stage !== '等待文件稳定' || !task.due_at) return task.stage
-  const remaining = Math.max(0, Math.ceil(task.due_at - Date.now() / 1000))
-  return remaining > 0 ? `等待文件稳定（约 ${remaining} 秒）` : '排队待工作线程处理'
-}
 function progressPercent(item) {
   return item.size ? Math.min(100, Math.floor((item.bytes_read || 0) / item.size * 100)) : 0
 }
@@ -177,12 +172,12 @@ onUnmounted(() => { disposed = true; clearInterval(timer) })
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <section class="progress-section" aria-live="polite">
-      <h3>正在处理与等待队列 <span class="worker-status" :class="workerAlive ? 'worker-on' : 'worker-off'">{{ workerAlive ? '工作线程在线' : '工作线程未运行' }}</span></h3>
+      <h3>正在处理与等待队列 <span class="worker-status" :class="workerAlive ? 'worker-on' : 'worker-off'">{{ workerAlive ? '工作线程运行中' : '工作线程未运行' }}</span></h3>
       <p class="progress-detail">本地／网盘队列表示 ED2K 尚未计算；“本地上传”队列表示 ED2K 已完成、正在等待或执行115／CloudDrive2直传；“MP回执后处理”表示 MP 已整理上传，插件正在核验网盘副本或投递链接。</p>
       <p v-if="!progress.length" class="progress-empty">当前没有本地或网盘文件等待处理。</p>
       <ol v-else class="progress-list">
         <li v-for="(task, index) in progress" :key="task.id || `${task.source}-${task.name}-${index}`" class="progress-item" :class="task.status">
-          <div class="progress-heading"><strong>{{ task.name }}</strong><span v-if="task.status === 'queued' && task.queue_position" class="queue-position">{{ task.source === '本地上传' ? '上传 No.' : 'No.' }}{{ task.queue_position }}</span><span class="progress-stage">{{ progressStage(task) }}</span><button v-if="task.status === 'queued' && task.can_cancel" type="button" class="cancel-task" :disabled="!!cancelling || busy" @click="cancelTask(task)">{{ cancelling === task.id ? '取消中…' : '取消任务' }}</button></div>
+          <div class="progress-heading"><strong>{{ task.name }}</strong><span v-if="task.status === 'queued' && task.queue_position" class="queue-position">{{ task.source === '本地上传' ? '上传 No.' : 'No.' }}{{ task.queue_position }}</span><span class="progress-stage">{{ task.stage }}</span><button v-if="task.status === 'queued' && task.can_cancel" type="button" class="cancel-task" :disabled="!!cancelling || busy" @click="cancelTask(task)">{{ cancelling === task.id ? '取消中…' : '取消任务' }}</button></div>
           <div v-if="task.status === 'active' && task.size && task.progress_known !== false" class="progress-track"><span :style="{ width: `${progressPercent(task)}%` }"></span></div>
           <p class="progress-detail">
             <span class="source-tag">{{ task.source }}</span>

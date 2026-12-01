@@ -63,48 +63,25 @@ class Ed2kTests(unittest.TestCase):
         self.assertNotEqual(key("美国谍梦.S06E07.mkv"), key("继承之战.S06E07.mkv"))
         self.assertIsNone(key("电影.mkv"))
 
-    def test_regular_and_orphan_delays_are_independent(self):
+    def test_telegram_delay_applies_to_regular_and_ordinary_upload_delivery(self):
         self.plugin._telegram_enabled = True
         self.plugin._telegram_aggregate = False
         self.plugin._telegram_forward_delay = 45
+        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "instant"}))
+        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.plugin._ordinary_upload_telegram_enabled = True
-        self.plugin._orphan_telegram_forward_delay = 0
         self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 45)
         self.plugin._telegram_enabled = False
-        self.plugin._telegram_forward_delay = 45
-        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(self.plugin._batch_delivery_delay(("__single__", "item")), 0)
-        self.plugin._orphan_telegram_forward_delay = 90
-        self.assertTrue(self.plugin._needs_deferred_forward({"upload_kind": "ordinary"}))
         self.assertEqual(
             self.plugin._batch_delivery_delay(("__single__", "item"), ordinary_delivery=True),
-            90,
+            45,
         )
-        self.assertFalse(self.plugin._needs_deferred_forward({"upload_kind": "instant"}))
         self.plugin._telegram_enabled = True
         self.plugin._telegram_aggregate = True
         self.plugin._telegram_aggregate_window = 120
         self.assertEqual(self.plugin._batch_delivery_delay(("show", 1)), 120)
-        self.assertEqual(
-            self.plugin._batch_delivery_delay(("show", 1), ordinary_delivery=True),
-            90,
-        )
-
-    def test_regular_and_orphan_deadlines_are_scheduled_separately(self):
-        self.plugin._telegram_enabled = True
-        self.plugin._ordinary_upload_telegram_enabled = True
-        self.plugin._telegram_forward_delay = 30
-        self.plugin._orphan_telegram_forward_delay = 5
-        group_key = ("__single__", "item")
-        batch = {"groups": {"item": group_key}, "group_flush_at": {}, "contexts": {}}
-        context = {}
-        record = {"upload_kind": "ordinary", "telegram_sent": False}
-        with patch.object(self.plugin, "_telegram_target_key", return_value="target"):
-            self.plugin._schedule_context_forward(batch, "item", context, record, now=100)
-        self.assertEqual(context["telegram_due_at"], 130)
-        self.assertEqual(context["orphan_due_at"], 105)
-        self.assertEqual(batch["group_flush_at"][group_key], 105)
 
     def test_instant_orphan_forward_uses_enable_time_watermark(self):
         self.plugin._instant_upload_telegram_enabled = True
@@ -935,24 +912,6 @@ class Ed2kTests(unittest.TestCase):
         self.plugin._queue_event(path, delay=0)
         self.assertEqual(self.plugin._next_pending_key(), self.cloud_module.record_key(item))
 
-    def test_duplicate_file_events_do_not_reset_stability_deadline(self):
-        path = self.create("The.16th.Night.Kitchen.S01E08.mkv")
-        key = str(path.resolve())
-        with self.plugin._condition:
-            first_due = time.monotonic() - 10
-            first_signature = (path.stat().st_size, path.stat().st_mtime_ns, path.stat().st_ino)
-            self.plugin._pending[key] = (first_due, first_signature)
-            self.plugin._queue_event(path)
-            duplicate_due, duplicate_signature = self.plugin._pending[key]
-            self.assertEqual(duplicate_due, first_due)
-            self.assertEqual(duplicate_signature, first_signature)
-
-            path.write_bytes(b"changed")
-            self.plugin._queue_event(path)
-            changed_due, changed_signature = self.plugin._pending[key]
-        self.assertGreater(changed_due, duplicate_due)
-        self.assertNotEqual(changed_signature, duplicate_signature)
-
     def test_fifo_preserves_parallel_eligibility_and_result_scan_priority(self):
         self.plugin._pending = {
             "/Movies/earlier.mkv": (1, (5, 0, 1)),
@@ -1182,7 +1141,6 @@ class Ed2kTests(unittest.TestCase):
             self.assertIn(batch_id, self.plugin._batches)
             self.plugin._process_file(paths[0])
             self.plugin._mark_batch_item_result(batch, str(paths[0]))
-            batch["group_flush_at"][group_key] = time.monotonic() - 1
             self.plugin._maybe_flush_batch(batch_id)
             send.assert_called_once()
 
@@ -2354,7 +2312,7 @@ class Ed2kTests(unittest.TestCase):
     def test_form_uses_updated_headings_and_cloud_schedule_switch(self):
         form, defaults = self.plugin.get_form()
         fields = form[0]["content"]
-        self.assertEqual([field["text"] for field in fields if field["component"] == "VCardTitle"], ["通用设置", "本地计算，上传115", "本地监控", "网盘监控", "ED2K链接自动转发", "FUCK孤本"])
+        self.assertEqual([field["text"] for field in fields if field["component"] == "VCardTitle"], ["通用设置", "本地计算，上传115", "本地监控", "网盘监控", "ED2K链接自动转发"])
         models = {field.get("props", {}).get("model"): field for field in fields}
         self.assertEqual(models["cloud_scan_enabled"]["props"]["label"], "网盘定时增量补扫")
         self.assertEqual(models["cloud_folder"]["props"]["label"], "网盘监控目录")
@@ -2935,10 +2893,8 @@ class Ed2kTests(unittest.TestCase):
             sender.assert_not_called()
         form, defaults = self.plugin.get_form()
         self.assertEqual(defaults["telegram_mode"], "user")
-        self.assertEqual(defaults["orphan_telegram_forward_delay"], 0)
         self.assertNotIn('"model": "telegram_token"', json.dumps(form))
         self.assertNotIn('"model": "telegram_mode"', json.dumps(form))
-        self.assertIn("orphan_telegram_forward_delay", json.dumps(form))
 
     def test_user_mode_no_bot_token_or_bot_fallback(self):
         self.plugin._telegram_enabled = True
@@ -3159,24 +3115,8 @@ class Ed2kTests(unittest.TestCase):
         active = next(item for item in result["progress"] if item["name"] == active_path.name)
         queued = next(item for item in result["progress"] if item["name"] == queued_path.name)
         self.assertEqual((active["status"], active["bytes_read"]), ("active", 3))
-        self.assertEqual((queued["status"], queued["stage"]), ("queued", "等待文件稳定"))
+        self.assertEqual((queued["status"], queued["stage"]), ("queued", "等待处理"))
         self.assertGreater(queued["due_at"], time.time())
-
-    def test_progress_snapshot_marks_due_queued_task_as_ready(self):
-        path = self.create("ready.mkv")
-        stat = path.stat()
-        key = str(path.resolve())
-        signature = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
-        self.plugin._pending[key] = (99, signature)
-        with patch.object(self.module.time, "monotonic", return_value=100), patch.object(
-            self.module.time, "time", return_value=1000
-        ):
-            queued = next(
-                item for item in self.plugin._progress_snapshot()["items"]
-                if item["name"] == path.name
-            )
-        self.assertEqual(queued["stage"], "排队待工作线程处理")
-        self.assertEqual(queued["due_at"], 1000)
 
     def test_recent_records_legacy_missing_file_not_inferred_deleted(self):
         path = self.create()

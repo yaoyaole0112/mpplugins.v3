@@ -44,7 +44,7 @@ class WebApiTests(unittest.TestCase):
         self.plugin._cloud_life_source = "shared"
         self.plugin._cron = "*/10 * * * *"
         self.plugin._telegram_token = "secret-bot-token"
-        self.plugin.plugin_version = "1.22.22"
+        self.plugin.plugin_version = "1.22.20"
         self.plugin.get_native_page = Mock(return_value=[{"component": "VCard", "text": "原生页面"}])
         self.plugin.get_native_form = Mock(return_value={"form": [], "defaults": {}})
         self.plugin.telegram_account_action = AsyncMock(return_value={"ok": True, "logged_in": True})
@@ -149,7 +149,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(result["ordinary_upload_telegram_targets"], "@instant_receiver")
         self.plugin._instant_upload_telegram_enabled = True
         self.assertTrue(web_api.settings_snapshot(self.plugin)["instant_upload_telegram_enabled"])
-        with self.assertRaisesRegex(web_api.UserAccountError, "请填写至少一个 Telegram 接收目标"):
+        with self.assertRaisesRegex(web_api.UserAccountError, "填写孤本专用Telegram接收目标"):
             web_api.validate_settings(self.plugin, {"instant_upload_telegram_enabled": True})
 
     def test_aggregate_window_validation_and_snapshot(self):
@@ -171,21 +171,8 @@ class WebApiTests(unittest.TestCase):
                 web_api.validate_settings(self.plugin, {"telegram_forward_delay": value})
 
     def test_telegram_forward_delay_validation_error_names_setting(self):
-        with self.assertRaisesRegex(web_api.UserAccountError, "ED2K链接延迟转发时间"):
+        with self.assertRaisesRegex(web_api.UserAccountError, "Telegram延迟转发时间"):
             web_api.validate_settings(self.plugin, {"telegram_forward_delay": 86401})
-
-    def test_orphan_telegram_forward_delay_validation_and_snapshot(self):
-        result = web_api.validate_settings(self.plugin, {"orphan_telegram_forward_delay": "86400"})
-        self.assertEqual(result["orphan_telegram_forward_delay"], 86400)
-        self.plugin._orphan_telegram_forward_delay = 86400
-        self.assertEqual(web_api.settings_snapshot(self.plugin)["orphan_telegram_forward_delay"], 86400)
-        for value in (-1, 86401, "bad", True):
-            with self.subTest(value=value), self.assertRaises(web_api.UserAccountError):
-                web_api.validate_settings(self.plugin, {"orphan_telegram_forward_delay": value})
-
-    def test_orphan_delay_validation_error_names_setting(self):
-        with self.assertRaisesRegex(web_api.UserAccountError, "FUCK孤本延迟转发时间"):
-            web_api.validate_settings(self.plugin, {"orphan_telegram_forward_delay": 86401})
 
     def test_retry_limit_validation_and_snapshot(self):
         result = web_api.validate_settings(self.plugin, {"retry_limit": 4})
@@ -334,7 +321,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(capabilities.status_code, 200)
         self.assertEqual(capabilities.json()["render_mode"], "vuetify")
         self.assertEqual(capabilities.json()["schema_version"], 1)
-        self.assertEqual(capabilities.json()["version"], "1.22.22")
+        self.assertEqual(capabilities.json()["version"], "1.22.20")
         self.assertEqual(capabilities.headers["cache-control"], "no-store")
 
         page = self.client.get("/native/page")

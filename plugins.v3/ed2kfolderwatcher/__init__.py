@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.27"
+    plugin_version = "1.22.28"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -252,7 +252,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     _telegram_aggregate = False
     _telegram_aggregate_window = 600.0
     _telegram_forward_delay = 0
-    _orphan_telegram_forward_delay = 0
     _telegram_mode = "user"
     _telegram_token = ""
     _telegram_chat_id = ""
@@ -323,7 +322,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         self._cloud_status = {"scanning": False, "file": "", "bytes_read": 0, "size": 0, "error": "", "completed": 0, "last_scan": None}
         self._local_active = None
         self._upload_active = None
-        self._mp_precompute_paths = set()
         self._local_upload_queue_lock = threading.RLock()
         self._local_upload_queue_wake = threading.Event()
         self._local_upload_queue = {}
@@ -403,12 +401,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self._telegram_forward_delay = max(0, min(86400, int(config.get("telegram_forward_delay", 0))))
         except (TypeError, ValueError):
             self._telegram_forward_delay = 0
-        try:
-            self._orphan_telegram_forward_delay = max(
-                0, min(86400, int(config.get("orphan_telegram_forward_delay", 0)))
-            )
-        except (TypeError, ValueError):
-            self._orphan_telegram_forward_delay = 0
         self._telegram_mode = "user"
         self._telegram_token = str(config.get("telegram_token") or "").strip()
         self._telegram_chat_id = str(config.get("telegram_chat_id") or "").strip()
@@ -504,7 +496,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self.scan()
             if self._cloud_enabled:
                 self.queue_cloud_scan()
-        if self._enabled and ((self._folder and self._monitor_enabled) or self._local_upload_enabled):
+        if self._enabled and ((self._folder and self._monitor_enabled) or (self._local_upload_enabled and self._local_upload_mode != "mp")):
             self._start_monitor()
         if self._enabled and self._local_upload_enabled:
             self.scan(upload_only=True)
@@ -626,7 +618,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         folders = []
         if not upload_only and (not watching or self._monitor_enabled):
             folders.extend(monitor_roots(self._folder))
-        if self._local_upload_enabled:
+        if self._local_upload_enabled and (not watching or self._local_upload_mode != "mp"):
             folders.extend(monitor_roots(self._local_upload_folder))
         roots = [Path(root) for root in folders]
         unique = {}
@@ -660,12 +652,8 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         class Handler(FileSystemEventHandler):
             def _queue(self, path: str) -> None:
                 source = Path(path)
-                upload_root = plugin._upload_root_for(source)
-                if plugin._monitor_enabled or upload_root:
-                    plugin._queue_event(
-                        source,
-                        mp_precompute=bool(upload_root and plugin._local_upload_mode == "mp"),
-                    )
+                if plugin._monitor_enabled or plugin._upload_root_for(source):
+                    plugin._queue_event(source)
 
             def on_created(self, event):
                 if event.is_directory:
@@ -840,7 +828,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self._flush_group(batch_id, group_key)
 
     def _flush_group(self, batch_id: str, group_key) -> None:
-        now = time.monotonic()
         with self._condition:
             batch = self._batches.get(batch_id)
             if not batch:
@@ -848,26 +835,8 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             entries = [(key, context) for key, context in batch["contexts"].items()
                        if batch["groups"].get(key) == group_key
                        and key in batch["group_results"].get(group_key, set())]
-        entries = [
-            (key, context) for key, context in entries
-            if any(
-                due is not None and due <= now
-                for due in (context.get("telegram_due_at"), context.get("orphan_due_at"))
-            )
-        ]
         if not entries:
-            with self._condition:
-                batch = self._batches.get(batch_id)
-                if batch:
-                    batch["group_flushing"].discard(group_key)
-                    pending_due = [
-                        due for key, context in batch["contexts"].items()
-                        if batch["groups"].get(key) == group_key
-                        for due in (context.get("telegram_due_at"), context.get("orphan_due_at"))
-                        if due is not None
-                    ]
-                    if pending_due:
-                        batch["group_flush_at"][group_key] = min(pending_due)
+            self._finish_batch_group(batch_id, group_key, entries)
             return
         cache_path = entries[0][1]["cache_path"]
         output = entries[0][1]["output"]
@@ -879,49 +848,33 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         eligible = [(key, context, record) for key, context, record in eligible if record
                     and (not context.get("link") or context["link"] == record.get("link"))
                     and (not record.get("upload_mode") or record.get("upload_verified"))]
-        eligible_keys = {key for key, _, _ in eligible}
         grouped = {}
         for key, context, record in eligible:
-            if context.get("telegram_due_at") is not None and context["telegram_due_at"] <= now and record.get("telegram_sent") and (
+            if record.get("telegram_sent") and (
                     not self._telegram_enabled or record.get("telegram_target") == self._telegram_target_key()):
                 continue
-            if context.get("telegram_due_at") is not None and context["telegram_due_at"] <= now:
-                grouped.setdefault(group_key, []).append(record)
+            grouped.setdefault(group_key, []).append(record)
         if self._telegram_enabled:
             for unsent in grouped.values():
                 self._notify_records(unsent, checkpoint=lambda: self._write_results(output, cache_path, records))
             self._write_results(output, cache_path, records)
         if self._ordinary_upload_telegram_enabled or self._instant_upload_telegram_enabled:
             for key, context, record in eligible:
-                if (context.get("orphan_due_at") is not None and context["orphan_due_at"] <= now
-                        and self._orphan_delivery_enabled(record)
-                        and not self._orphan_delivery_sent(record)):
+                if (self._orphan_delivery_enabled(record)
+                        and not record.get("ordinary_upload_telegram_sent")):
                     self._notify_ordinary_upload_record(
                         record, checkpoint=lambda: self._write_results(output, cache_path, records),
                     )
             self._write_results(output, cache_path, records)
         failed = []
-        failed_keys = set()
-        completed = []
         for key, context, unused in eligible:
             record = records.get(key)
             if not record:
                 continue
-            regular_due = context.get("telegram_due_at") is not None and context["telegram_due_at"] <= now
-            orphan_due = context.get("orphan_due_at") is not None and context["orphan_due_at"] <= now
-            if ((regular_due and self._telegram_enabled and not record.get("telegram_sent"))
-                    or (orphan_due and self._orphan_delivery_enabled(record)
-                        and not self._orphan_delivery_sent(record))):
-                failed.append(context)
-                failed_keys.add(key)
-                continue
             if ((self._telegram_enabled and not record.get("telegram_sent"))
                     or (self._orphan_delivery_enabled(record)
-                        and not self._orphan_delivery_sent(record))):
-                if regular_due and record.get("telegram_sent"):
-                    context["telegram_due_at"] = None
-                if orphan_due and self._orphan_delivery_sent(record):
-                    context["orphan_due_at"] = None
+                        and not record.get("ordinary_upload_telegram_sent"))):
+                failed.append(context)
                 continue
             if not record.get("upload_mode"):
                 self._clear_retry_failure(key)
@@ -955,7 +908,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 except OSError:
                     record["delete_failed"] = True
                     self._write_results(output, cache_path, records)
-            completed.append((key, context))
         if failed:
             retry_batch = self._new_batch(f"{batch['source']}-retry")
             for context in failed:
@@ -982,9 +934,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     self._queue_event(context["path"], delay=60, batch_id=retry_batch)
             self._seal_batch(retry_batch)
 
-        self._finish_batch_group(batch_id, group_key, completed + [
-            (key, context) for key, context in entries if key not in eligible_keys or key in failed_keys
-        ])
+        self._finish_batch_group(batch_id, group_key, entries)
 
     def _finish_batch_group(self, batch_id, group_key, entries):
         with self._condition:
@@ -1006,15 +956,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     batch["group_flushed"].add(group_key)
                 if batch["sealed"] and batch["group_flushed"] >= set(batch["group_expected"]):
                     self._batches.pop(batch_id, None)
-                else:
-                    pending_due = [
-                        due for key, context in batch["contexts"].items()
-                        if batch["groups"].get(key) == group_key
-                        for due in (context.get("telegram_due_at"), context.get("orphan_due_at"))
-                        if due is not None
-                    ]
-                    if pending_due:
-                        batch["group_flush_at"][group_key] = min(pending_due)
 
     def _live_batch(self) -> str:
         with self._condition:
@@ -1170,12 +1111,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     def _batch_delivery_delay(self, group_key, *, ordinary_delivery=False) -> float:
         aggregate_delay = (
             self._telegram_aggregate_window
-            if not ordinary_delivery and self._telegram_enabled and self._telegram_aggregate and group_key is not None
+            if self._telegram_enabled and self._telegram_aggregate and group_key is not None
             else 0
         )
-        if ordinary_delivery:
-            return float(self._orphan_telegram_forward_delay)
-        if not self._telegram_enabled:
+        if not self._telegram_enabled and not ordinary_delivery:
             return 0
         return max(float(self._telegram_forward_delay), float(aggregate_delay))
 
@@ -1184,7 +1123,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         ordinary_delivery = self._orphan_delivery_enabled(record)
         return bool(
             (normal_delivery and (self._telegram_aggregate or self._telegram_forward_delay > 0))
-            or (ordinary_delivery and self._orphan_telegram_forward_delay > 0)
+            or (ordinary_delivery and self._telegram_forward_delay > 0)
         )
 
     def _orphan_delivery_enabled(self, record: dict) -> bool:
@@ -1192,12 +1131,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         return bool(
             (kind == "ordinary" and self._ordinary_upload_telegram_enabled)
             or (kind == "instant" and self._instant_upload_forward_eligible(record))
-        )
-
-    def _orphan_delivery_sent(self, record: dict) -> bool:
-        return bool(
-            record.get("ordinary_upload_telegram_sent")
-            and record.get("ordinary_upload_telegram_target") == self._ordinary_upload_telegram_target_key()
         )
 
     def _instant_upload_forward_eligible(self, record: dict) -> bool:
@@ -1209,58 +1142,22 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             return False
 
     def _forward_delay_seconds(self, record: dict) -> int:
+        ordinary_delivery = self._orphan_delivery_enabled(record)
+        if not self._telegram_enabled and not ordinary_delivery:
+            return 0
         group_key = (
             telegram_aggregate_key(record.get("name", ""))
             if self._telegram_enabled and self._telegram_aggregate else None
         )
-        return int(self._batch_delivery_delay(group_key))
+        return int(self._batch_delivery_delay(group_key, ordinary_delivery=ordinary_delivery))
 
     def _remember_forward_delay(self, record: dict) -> int:
-        regular_delay = self._forward_delay_seconds(record)
-        orphan_delay = (
-            self._orphan_telegram_forward_delay
-            if self._orphan_delivery_enabled(record) else 0
-        )
-        if regular_delay > 0:
-            record["telegram_forward_delay_seconds"] = regular_delay
+        delay = self._forward_delay_seconds(record)
+        if delay > 0:
+            record["telegram_forward_delay_seconds"] = delay
         else:
             record.pop("telegram_forward_delay_seconds", None)
-        if orphan_delay > 0:
-            record["orphan_telegram_forward_delay_seconds"] = orphan_delay
-        else:
-            record.pop("orphan_telegram_forward_delay_seconds", None)
-        return max(regular_delay, orphan_delay)
-
-    def _schedule_context_forward(self, batch, key, context, record, now=None) -> None:
-        now = time.monotonic() if now is None else now
-        group_key = batch["groups"][key]
-        context["telegram_due_at"] = None
-        context["orphan_due_at"] = None
-        if self._telegram_enabled and not (
-            record.get("telegram_sent") and record.get("telegram_target") == self._telegram_target_key()
-        ):
-            normal_delay = self._batch_delivery_delay(group_key)
-            context["telegram_due_at"] = max(
-                now + normal_delay,
-                batch["group_flush_at"].get(group_key, 0)
-                if self._telegram_aggregate else 0,
-            )
-        if self._orphan_delivery_enabled(record) and not (
-            record.get("ordinary_upload_telegram_sent")
-            and record.get("ordinary_upload_telegram_target") == self._ordinary_upload_telegram_target_key()
-        ):
-            context["orphan_due_at"] = now + self._batch_delivery_delay(group_key, ordinary_delivery=True)
-        due_times = [
-            due
-            for item_key, item_context in batch["contexts"].items()
-            if batch["groups"].get(item_key) == group_key
-            for due in (item_context.get("telegram_due_at"), item_context.get("orphan_due_at"))
-            if due is not None
-        ]
-        if due_times:
-            batch["group_flush_at"][group_key] = min(due_times)
-        else:
-            batch["group_flush_at"][group_key] = now
+        return delay
 
     def _defer_batch_context(self, key: str, context: dict, name: str, batch_id=None) -> None:
         created = batch_id is None or batch_id not in self._batches
@@ -1275,12 +1172,13 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             context["batch_group"] = group_key
             batch["contexts"][key] = context
             self._mark_batch_item_result(batch, key)
-            cache_path = context["cache_path"]
-            try:
-                records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
-            except (OSError, ValueError):
-                records = {}
-            self._schedule_context_forward(batch, key, context, records.get(key) or {})
+            batch["group_flush_at"][group_key] = max(
+                batch["group_flush_at"].get(group_key, 0),
+                time.monotonic() + self._batch_delivery_delay(
+                    group_key,
+                    ordinary_delivery=bool(context.get("ordinary_delivery")),
+                ),
+            )
             if created:
                 batch["sealed"] = True
             self._condition.notify_all()
@@ -1310,66 +1208,26 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     batch["group_flushed"].discard(group_key)
                     delay = self._batch_delivery_delay(group_key)
                     if new_item:
-                        flush_at = time.monotonic() + delay
-                        batch["group_flush_at"][group_key] = flush_at
-                        if self._telegram_enabled and self._telegram_aggregate:
-                            for existing_key, existing_context in batch["contexts"].items():
-                                if batch["groups"].get(existing_key) == group_key:
-                                    current_due = existing_context.get("telegram_due_at")
-                                    if current_due is not None:
-                                        existing_context["telegram_due_at"] = max(current_due, flush_at)
+                        batch["group_flush_at"][group_key] = time.monotonic() + delay
                     return target_batch_id
         return batch_id
 
-    def _queue_event(self, path: Path, delay=None, batch_id=None, recovery=None, mp_precompute=False) -> None:
+    def _queue_event(self, path: Path, delay=None, batch_id=None, recovery=None) -> None:
         if self._stopping.is_set():
             return
         try:
             if not self._eligible(path):
                 return
             stat = path.stat()
-            key = str(path.resolve())
-            if (
-                self._local_upload_mode == "mp" and self._upload_root_for(path)
-                and self._mp_upload_receipt(path, stat) is None
-            ):
-                if not mp_precompute:
-                    return
-                self._mp_precompute_paths.add(key)
+            if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
+                return
             if recovery is None:
                 cache_path = self._paths()[2]
                 records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
                 recovery = {"records": records}
-            record = recovery["records"].get(key)
+            record = recovery["records"].get(str(path.resolve()))
             if self._upload_root_for(path):
-                if (
-                    recovery.get("mp_receipt_watermark") is not None
-                    and self._local_upload_mode == "mp"
-                    and not recovery.get("manual_upload_recovery")
-                ):
-                    receipt = self._mp_upload_receipt(path, stat)
-                    receipt_time = receipt.get("received_at") if receipt else None
-                    receipt_fingerprint = self._mp_receipt_fingerprint(receipt) if receipt else ""
-                    is_new_receipt = (
-                        isinstance(receipt_time, (int, float))
-                        and receipt_time > recovery["mp_receipt_watermark"]
-                        and receipt_fingerprint != (record or {}).get("mp_receipt_fingerprint")
-                    )
-                    is_interrupted_current_task = (
-                        record
-                        and record.get("upload_mode") == "mp"
-                        and not record.get("upload_verified")
-                        and receipt_fingerprint
-                        and receipt_fingerprint == record.get("mp_receipt_fingerprint")
-                        and record.get("upload_state") in {"computed", "verifying", "upload_queued"}
-                    )
-                    if (
-                        not is_new_receipt and not is_interrupted_current_task
-                        and not (record and record.get("upload_verified"))
-                    ):
-                        return
                 if self._local_upload_recovery_complete(path, stat, record, recovery):
-                    self._mp_precompute_paths.discard(key)
                     return
             elif self._local_recovery_complete(path, stat, record):
                 return
@@ -1387,7 +1245,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 if failure.get("identity") != list(signature):
                     self._clear_retry_failure(str(path))
                 elif failure.get("attempts", 0) > self._retry_limit:
-                    self._mp_precompute_paths.discard(key)
                     return
             batch_id = batch_id or self._active_batch_id or self._live_batch()
             completed_old = None
@@ -1400,14 +1257,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     if old_state:
                         self._mark_batch_item_result(old_state, str(path))
                         completed_old = old_batch
-                now = time.monotonic()
-                requested_due = now + (max(1, self._min_age) if delay is None else delay)
-                previous = self._pending.get(key)
-                if delay is None and previous and previous[1] == signature:
-                    requested_due = previous[0]
-                self._pending[key] = (requested_due, signature)
-                batch_id = self._register_batch_item(batch_id, key, path.name)
-                self._pending_batches[key] = batch_id
+                self._pending[str(path)] = (time.monotonic() + (max(1, self._min_age) if delay is None else delay), signature)
+                batch_id = self._register_batch_item(batch_id, str(path), path.name)
+                self._pending_batches[str(path)] = batch_id
                 self._condition.notify()
             if completed_old:
                 self._maybe_flush_batch(completed_old)
@@ -1621,11 +1473,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 elif source == "cloud":
                     self._queue_cloud_file(signature, delay=300)
                 else:
-                    self._queue_event(
-                        Path(key),
-                        delay=60,
-                        mp_precompute=key in self._mp_precompute_paths,
-                    )
+                    self._queue_event(Path(key), delay=60)
             finally:
                 self._active_batch_id = None
                 self._active_work_key = None
@@ -2110,7 +1958,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         self._mark_batch_item_result(batch, key)
                         group_key = batch["groups"].get(key)
                         if group_key is not None:
-                            self._schedule_context_forward(batch, key, batch["contexts"][key], record)
+                            batch["group_flush_at"][group_key] = max(
+                                batch["group_flush_at"].get(group_key, 0),
+                                time.monotonic() + delay,
+                            )
                         self._condition.notify_all()
                 if self._needs_deferred_forward(record):
                     self._cloud_observed.pop(record_key(item), None)
@@ -2578,6 +2429,8 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             folder, output, cache_path = self._paths()
             output = output if self._output_enabled else None
             stat = path.stat()
+            if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
+                return
             if self._task_cancelled(str(path), (stat.st_size, stat.st_mtime_ns, stat.st_ino)):
                 return
             if stat.st_size <= 0:
@@ -2601,43 +2454,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if self._local_upload_mode != "mp" and self._upload_root_for(path):
                 stable_since = max(stable_since, stat.st_ctime)
             if stable_since + self._min_age > time.time():
-                self._queue_event(path, mp_precompute=str(path.resolve()) in self._mp_precompute_paths)
+                self._queue_event(path)
                 return
-            upload_root = self._upload_root_for(path)
-            if (upload_root and self._local_upload_mode == "mp"
-                    and self._mp_upload_receipt(path, stat) is None
-                    and str(path.resolve()) in self._mp_precompute_paths):
-                records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
-                key = str(path.resolve())
-                record, records = self._prepare_local_upload(path, stat, records, key, output, cache_path)
-                mp_failure = self._mp_upload_failure(path, stat)
-                if mp_failure:
-                    record.update(
-                        upload_mode="mp",
-                        upload_state="failed",
-                        upload_verified=False,
-                        upload_note=(
-                            f"MP整理失败：{mp_failure.get('failure_note') or 'MP未返回整理成功结果'}；"
-                            "已保留本地计算结果和源文件，等待重新整理；不会转发或删源"
-                        ),
-                    )
-                elif record.get("upload_state") != "failed":
-                    record.update(
-                        upload_mode="mp",
-                        upload_state="waiting_mp",
-                        upload_verified=False,
-                        upload_note="ED2K与SHA1已预计算；等待MP整理上传成功并核验网盘文件，期间不会转发或删源",
-                    )
-                self._write_results(output, cache_path, records)
-                self._mp_precompute_paths.discard(key)
-                receipt = self._mp_upload_receipt(path, stat)
-                if receipt:
-                    self._process_local_upload(path, stat, output, cache_path)
-                return
-            if upload_root and self._local_upload_mode == "mp" and self._mp_upload_receipt(path, stat) is None:
-                self._mp_precompute_paths.discard(str(path.resolve()))
-                return
-            if upload_root:
+            if self._upload_root_for(path):
                 self._process_local_upload(path, stat, output, cache_path)
                 return
             records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
@@ -2688,7 +2507,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         self._mark_batch_item_result(batch, key)
                         group_key = batch["groups"].get(key)
                         if group_key is not None:
-                            self._schedule_context_forward(batch, key, batch["contexts"][key], record)
+                            batch["group_flush_at"][group_key] = max(
+                                batch["group_flush_at"].get(group_key, 0),
+                                time.monotonic() + delay,
+                            )
                         self._condition.notify_all()
                 if self._needs_deferred_forward(record):
                     return
@@ -2816,16 +2638,10 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 if active and active.get("path") == key:
                     continue
             eligible = not order[0]
-            if not eligible:
-                queued_stage = "等待电影任务完成（仅剧集可并行）"
-            elif due > now_monotonic:
-                queued_stage = "等待文件稳定"
-            else:
-                queued_stage = "排队待工作线程处理"
             queued.append((order, {
                 "id": self._task_id(key, signature), "can_cancel": True,
                 "name": name, "size": size, "bytes_read": 0,
-                "stage": queued_stage,
+                "stage": "等待处理" if eligible else "等待电影任务完成（仅剧集可并行）",
                 "source": source, "status": "queued",
                 "due_at": now_wall + max(0, due - now_monotonic),
             }))
@@ -2872,59 +2688,13 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if self._output_enabled:
                 self._write_results(output, cache_path, records)
         batch_id = self._new_batch("local-scan")
-        recovery = {
-            "records": records,
-            "manual_upload_recovery": bool(retry_failed and upload_only),
-        }
+        recovery = {"records": records}
         mp_upload = self._local_upload_enabled and self._local_upload_mode == "mp"
         if mp_upload:
             from .cloud_storage import monitor_roots
             folders = [] if upload_only else [Path(root) for root in monitor_roots(self._folder)]
             with self._upload_receipt_lock:
-                receipts = self._upload_receipts()
-            if not retry_failed:
-                watermark = self._mp_receipt_scan_watermark()
-                recovery["mp_receipt_watermark"] = watermark
-                with self._local_upload_queue_lock:
-                    queued_uploads = set(self._local_upload_queue)
-                receipt_sources = []
-                for source, receipt in receipts.items():
-                    if not isinstance(source, str) or not isinstance(receipt, dict) or "item" not in receipt:
-                        continue
-                    path = Path(source)
-                    if not path.is_absolute() or not self._upload_root_for(path):
-                        continue
-                    record = records.get(str(path.resolve()))
-                    fingerprint = self._mp_receipt_fingerprint(receipt)
-                    received_at = receipt.get("received_at")
-                    if (
-                        isinstance(received_at, (int, float)) and received_at > watermark
-                        and (not record or fingerprint != record.get("mp_receipt_fingerprint"))
-                    ):
-                        receipt_sources.append(source)
-                    elif (
-                        record and record.get("upload_verified")
-                        and source not in queued_uploads
-                    ):
-                        try:
-                            complete = self._local_upload_recovery_complete(
-                                path, path.stat(), record, recovery,
-                            )
-                        except OSError:
-                            complete = True
-                        if not complete:
-                            receipt_sources.append(source)
-                    elif (
-                        record and fingerprint == record.get("mp_receipt_fingerprint")
-                        and record.get("upload_state") in {"computed", "verifying", "upload_queued"}
-                        and source not in queued_uploads
-                    ):
-                        receipt_sources.append(source)
-            else:
-                receipt_sources = [
-                    source for source, receipt in receipts.items()
-                    if isinstance(source, str) and isinstance(receipt, dict) and "item" in receipt
-                ]
+                receipt_sources = list(self._upload_receipts())
         else:
             folders = self._local_roots(upload_only=upload_only)
             receipt_sources = []
@@ -2992,7 +2762,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 button("立即网盘增量扫描", "cloud/run"),
             ]},
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal"},
-             "text": f"工作线程：{'在线' if snapshot.get('worker_alive') else '未运行'}；"
+             "text": f"工作线程：{'运行中' if snapshot.get('worker_alive') else '未运行'}；"
                      f"处理中与等待任务：{len(progress)}；生成记录：{snapshot.get('total', 0)}"},
             {"component": "VCardTitle", "text": "正在处理与等待队列"},
         ]
@@ -3002,17 +2772,13 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 size_text = f"{int(size):,} B" if isinstance(size, (int, float)) else "大小未知"
                 position = item.get("queue_position")
                 position_text = f" · No.{position}" if position else ""
-                stage = item.get("stage") or "等待处理"
-                if stage == "等待文件稳定" and item.get("due_at"):
-                    remaining = max(0, int(item["due_at"] - time.time() + 0.999))
-                    stage = f"等待文件稳定（约 {remaining} 秒）" if remaining else "排队待工作线程处理"
                 content.append({
                     "component": "VAlert",
                     "props": {"type": "info" if item.get("status") == "active" else "warning",
                               "variant": "tonal", "class": "mb-2"},
                     "text": f"{item.get('name') or '未知文件'}\n"
                             f"{item.get('source') or '任务'} · {size_text}{position_text} · "
-                            f"{stage}",
+                            f"{item.get('stage') or '等待处理'}",
                 })
         else:
             content.append({"component": "VAlert", "props": {"type": "success", "variant": "tonal"},
@@ -3277,7 +3043,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             self._web_login = None
 
     def _save_config(self) -> None:
-        fields = ("enabled", "movie_series_parallel", "folder", "recursive", "cron", "output", "output_enabled", "monitor_enabled", "scan_enabled", "extensions", "min_age", "min_file_size", "local_delete_source", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "telegram_enabled", "telegram_aggregate", "telegram_aggregate_window", "telegram_forward_delay", "orphan_telegram_forward_delay", "telegram_mode", "telegram_chat_id", "telegram_thread_id", "ordinary_upload_telegram_enabled", "instant_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id", "cloud_enabled", "cloud_scan_enabled", "cloud_storage", "cloud_folder", "cloud_recursive", "cloud_cron", "cloud_read_timeout", "cloud_monitor_enabled", "cloud_life_source")
+        fields = ("enabled", "movie_series_parallel", "folder", "recursive", "cron", "output", "output_enabled", "monitor_enabled", "scan_enabled", "extensions", "min_age", "min_file_size", "local_delete_source", "cloud_delete_source", "delete_small_files", "cloud_delete_enabled", "telegram_enabled", "telegram_aggregate", "telegram_aggregate_window", "telegram_forward_delay", "telegram_mode", "telegram_chat_id", "telegram_thread_id", "ordinary_upload_telegram_enabled", "instant_upload_telegram_enabled", "ordinary_upload_telegram_targets", "ordinary_upload_telegram_thread_id", "cloud_enabled", "cloud_scan_enabled", "cloud_storage", "cloud_folder", "cloud_recursive", "cloud_cron", "cloud_read_timeout", "cloud_monitor_enabled", "cloud_life_source")
         config = {name: getattr(self, f"_{name}") for name in fields + UPLOAD_FIELDS + ("retry_limit",)}
         config.update(telegram_token=self._telegram_token, onlyonce=self._onlyonce,
                       instant_upload_forward_since=self._instant_upload_forward_since,
@@ -3299,7 +3065,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VSwitch", "include_subdirectories", "包含子目录", hint="本地与网盘共用；旧配置不一致时请先选择再保存。", persistent_hint=True),
             field("VSwitch", "movie_series_parallel", "电影/剧集两路并发", hint="本地与网盘共用；开启最多同时计算一部电影和一项剧集，关闭则所有文件单路。", persistent_hint=True),
             field("VTextField", "output", "TXT 输出路径", placeholder="留空自动选择 ed2k.txt 路径"),
-            field("VTextField", "extensions", "处理文件扩展名", placeholder="仅处理填写的扩展名；留空不按扩展名筛选，例如 mkv,mp4,flac"),
+            field("VTextField", "extensions", "公共扩展名过滤", placeholder="留空处理全部文件，例如 mkv,mp4,flac"),
             field("VTextField", "min_age", "公共稳定等待秒数", type="number", hint="本地和网盘共用，请选择上传完成目录。", persistent_hint=True),
             field("VTextField", "min_file_size_gb", "生成链接最小文件大小（GB）", type="number", step="any", min=0, placeholder="例如0.5、1、1.5，仅填数值", hint="小于此值不生成、不转发；留空或0不限，单位GB。", persistent_hint=True),
             field("VTextField", "retry_limit", "失败后自动重试次数", type="number", min=0, max=10, hint="0表示不自动重试；最多10次，不含首次处理。达到上限后保留失败记录，可手动增量补扫重试。", persistent_hint=True),
@@ -3311,7 +3077,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VTextField", "local_upload_rate", "直传速度上限（MiB/s）", type="number", min=0, max=128, hint="默认8，0不限速；仅限制本插件向115或CloudDrive2传输，CloudDrive2到网盘的速度由其设置控制。", persistent_hint=True),
             field("VSwitch", "local_upload_delete_source", "输出成功后删除本地源文件", hint="仅本模块生效；115上传核验及所选输出全部成功后再次校验本地身份再删除。", persistent_hint=True),
             field("VSwitch", "local_upload_delete_cloud_copy", "网盘副本删除", hint="仅115插件直传支持；CloudDrive2模式不删除网盘副本。", persistent_hint=True),
-            {"component": "VAlert", "props": {"type": "info"}, "text": "MP复制整理模式会监控本地计算上传目录，在文件稳定后并行预计算ED2K与SHA1；仅收到MP成功回执并核验网盘大小及SHA1后，才输出TXT、转发或删源。整理失败保留哈希和本地源文件，后续重新整理成功会自动接续。115／CloudDrive2直传则先计算，再上传核验。CloudDrive2缺少SHA1时保留本地文件，上传类型未知不触发孤本转发。"},
+            {"component": "VAlert", "props": {"type": "info"}, "text": "先计算本地ED2K与SHA1，再上传并核验后转发。MP模式只接收成功回执；CloudDrive2复用已登录插件，等待云端完成与SHA1一致，缺少SHA1则保留本地文件。CloudDrive2上传类型未知，不触发孤本转发。"},
             {"component": "VCardTitle", "text": "本地监控"},
             field("VTextField", "folder", "本地监控目录", placeholder="/downloads/complete,/media/movies", hint="容器内绝对路径，多个用英文逗号分隔，最多32个。", persistent_hint=True),
             field("VSwitch", "monitor_enabled", "本地实时监控文件"),
@@ -3333,7 +3099,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VSwitch", "telegram_enabled", "发送 ED2K 链接到 Telegram"),
             field("VSwitch", "telegram_aggregate", "聚合转发", hint="同剧名同季数链接合并为一条换行消息。", persistent_hint=True),
             field("VTextField", "telegram_aggregate_window", "聚合转发延迟等待秒数", type="number", min=0, max=3600, hint="同剧同季新增文件重置等待；到期先发已完成链接，剩余后续补发，默认600秒。", persistent_hint=True),
-            field("VTextField", "telegram_forward_delay", "链接延迟转发秒数", type="number", min=0, max=86400, hint="仅延迟本卡片的常规ED2K链接发送；聚合等待可能延长实际时间。孤本延迟请在下方单独设置。", persistent_hint=True),
+            field("VTextField", "telegram_forward_delay", "ED2K链接 Telegram 延迟转发秒数", type="number", min=0, max=86400, hint="链接生成及上传核验完成后等待指定秒数再发送；同样适用于FUCK孤本普通上传。0表示不额外延迟；聚合等待时间较长时按较长时间执行。", persistent_hint=True),
             # field("VSelect", "telegram_mode", "Telegram 发送方式", items=[{"title": "Bot Token（机器人）", "value": "bot"}, {"title": "个人账号（Telethon）", "value": "user"}]),
             # field("VTextField", "telegram_token", "Telegram Bot Token", type="password"),
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "class": "mb-5"}, "text": "仅使用个人账号发送，可在插件页面完成授权；请使用可信网络或 HTTPS。"},
@@ -3344,6 +3110,5 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VSwitch", "instant_upload_telegram_enabled", "秒传完成后独立转发"),
             field("VTextarea", "ordinary_upload_telegram_targets", "孤本专用接收目标（多个）", rows=1, placeholder="@孤本接收机器人, @频道用户名", hint="普通上传或已确认秒传并完成大小与SHA1核验后，按对应开关发送；MP模式依据115插件上传回执判断，回执缺失时不发送。", persistent_hint=True),
             field("VTextField", "ordinary_upload_telegram_thread_id", "默认话题线程 ID（可选）", placeholder="不使用默认话题时留空", hint="指定单个目标话题可在目标后加 |话题ID。", persistent_hint=True),
-            field("VTextField", "orphan_telegram_forward_delay", "孤本延迟转发秒数", type="number", min=0, max=86400, hint="仅延迟本卡片的孤本独立转存；不影响常规ED2K链接转发。0表示立即投递。", persistent_hint=True),
             field("VSwitch", "onlyonce", "保存后立即扫描一次"),
-        ]}], {"enabled": False, "movie_series_parallel": self._movie_series_parallel, "folder": "", "recursive": True, "include_subdirectories": self._recursive if self._recursive == self._cloud_recursive else None, "monitor_enabled": True, "scan_enabled": False, "output_enabled": True, "output": "", "extensions": "", "min_age": 60, "min_file_size": "", "min_file_size_gb": minimum_gb_value(self._min_file_size), "retry_limit": self._retry_limit, "local_delete_source": False, "local_upload_delete_source": False, "local_upload_delete_cloud_copy": False, "cloud_delete_source": False, "delete_small_files": False, "cloud_delete_enabled": False, "telegram_enabled": False, "telegram_aggregate": False, "telegram_aggregate_window": 600, "telegram_forward_delay": self._telegram_forward_delay, "orphan_telegram_forward_delay": self._orphan_telegram_forward_delay, "telegram_mode": "user", "telegram_chat_id": "", "telegram_thread_id": "", "ordinary_upload_telegram_enabled": False, "instant_upload_telegram_enabled": False, "ordinary_upload_telegram_targets": "", "ordinary_upload_telegram_thread_id": "", "cron": DEFAULT_CRON, "onlyonce": False, "cloud_enabled": False, "cloud_scan_enabled": False, "cloud_storage": "115网盘Plus", "cloud_folder": "", "cloud_recursive": True, "cloud_cron": DEFAULT_CRON, "cloud_read_timeout": 300, "cloud_monitor_enabled": False, "cloud_life_source": "shared", "local_upload_enabled": False, "local_upload_mode": "mp", "local_upload_folder": "", "local_upload_target": "", "local_upload_rate": self._local_upload_rate}
+        ]}], {"enabled": False, "movie_series_parallel": self._movie_series_parallel, "folder": "", "recursive": True, "include_subdirectories": self._recursive if self._recursive == self._cloud_recursive else None, "monitor_enabled": True, "scan_enabled": False, "output_enabled": True, "output": "", "extensions": "", "min_age": 60, "min_file_size": "", "min_file_size_gb": minimum_gb_value(self._min_file_size), "retry_limit": self._retry_limit, "local_delete_source": False, "local_upload_delete_source": False, "local_upload_delete_cloud_copy": False, "cloud_delete_source": False, "delete_small_files": False, "cloud_delete_enabled": False, "telegram_enabled": False, "telegram_aggregate": False, "telegram_aggregate_window": 600, "telegram_forward_delay": self._telegram_forward_delay, "telegram_mode": "user", "telegram_chat_id": "", "telegram_thread_id": "", "ordinary_upload_telegram_enabled": False, "instant_upload_telegram_enabled": False, "ordinary_upload_telegram_targets": "", "ordinary_upload_telegram_thread_id": "", "cron": DEFAULT_CRON, "onlyonce": False, "cloud_enabled": False, "cloud_scan_enabled": False, "cloud_storage": "115网盘Plus", "cloud_folder": "", "cloud_recursive": True, "cloud_cron": DEFAULT_CRON, "cloud_read_timeout": 300, "cloud_monitor_enabled": False, "cloud_life_source": "shared", "local_upload_enabled": False, "local_upload_mode": "mp", "local_upload_folder": "", "local_upload_target": "", "local_upload_rate": self._local_upload_rate}
