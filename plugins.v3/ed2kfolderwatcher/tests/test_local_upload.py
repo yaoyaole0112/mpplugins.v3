@@ -920,6 +920,32 @@ class LocalUploadTests(unittest.TestCase):
         self.storage.file_sha1.assert_not_called()
         self.assertEqual((self.root / "ed2k.txt").read_text(), "")
 
+    def test_mp_rescan_does_not_duplicate_file_already_in_receipt_queue(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        identity = self.upload_module.local_identity(path.stat())
+        key = str(path.resolve())
+        self.plugin._local_upload_queue = {
+            key: {
+                "path": key,
+                "identity": identity,
+                "queued_at": time.time(),
+                "retry_at": 0,
+                "attempts": 0,
+            }
+        }
+
+        self.plugin._queue_event(path, delay=0)
+
+        self.assertNotIn(key, self.plugin._pending)
+        progress = self.plugin._progress_snapshot()["items"]
+        matching = [item for item in progress if item["name"] == path.name]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0]["source"], "MP回执后处理")
+        self.assertEqual(matching[0]["status"], "queued")
+
     def test_mp_telegram_failure_is_reported_as_rebroadcast_not_upload_retry(self):
         self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
         path = self.sample()

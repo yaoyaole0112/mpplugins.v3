@@ -15,7 +15,7 @@ from apscheduler.triggers.cron import CronTrigger
 from .file_size import minimum_file_bytes, minimum_gb_setting, minimum_gb_value
 from .file_order import filename_order
 from .media_type import media_kind
-from .local_upload import LocalUploadMixin, UPLOAD_FIELDS
+from .local_upload import LocalUploadMixin, UPLOAD_FIELDS, local_identity
 
 try:
     from Crypto.Hash import MD4 as _CryptoMD4
@@ -1316,6 +1316,13 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     if completed_batch:
                         self._maybe_flush_batch(completed_batch)
                     return
+                key = str(path.resolve())
+                if self._local_upload_enabled:
+                    identity = local_identity(stat)
+                    with self._local_upload_queue_lock:
+                        queued_upload = self._local_upload_queue.get(key)
+                        if queued_upload and queued_upload.get("identity") == identity:
+                            return
             elif self._local_recovery_complete(path, stat, record):
                 return
             signature = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
@@ -2730,6 +2737,15 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 "updated_at": cloud_status.get("updated_at"),
             })
         queued = []
+        with self._local_upload_queue_lock:
+            upload_queue_keys = {
+                os.path.normcase(os.path.abspath(key))
+                for key in self._local_upload_queue
+            }
+        upload_active_key = (
+            os.path.normcase(os.path.abspath(upload_active.get("path")))
+            if upload_active and upload_active.get("path") else None
+        )
         for order, key, (due, signature) in pending:
             if key.startswith("__"):
                 continue
@@ -2746,6 +2762,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 size = signature[0] if isinstance(signature, tuple) and signature else 0
                 source = "本地"
                 if active and active.get("path") == key:
+                    continue
+                normalized_key = os.path.normcase(os.path.abspath(key))
+                if normalized_key in upload_queue_keys or normalized_key == upload_active_key:
                     continue
             eligible = not order[0]
             queued.append((order, {
