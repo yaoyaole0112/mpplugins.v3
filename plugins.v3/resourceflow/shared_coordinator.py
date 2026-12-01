@@ -27,6 +27,10 @@ from .shared_protocol import (
     MAX_PARTS, SharedError, canonical, decode, digest, encode, parse_part, policy,
 )
 
+RPC_RETENTION_SECONDS = 7 * 24 * 60 * 60
+RPC_CLEANUP_INTERVAL = 60
+RPC_CLEANUP_BATCH = 500
+
 
 class CoordinatorStore:
     def __init__(self, path, group, attributes, tolerance, rules=None,
@@ -35,12 +39,14 @@ class CoordinatorStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.group = group
         self.policy = policy(attributes, tolerance, rules, identity_aliases, movie_identity_aliases)
+        self._rpc_cleanup_at = 0
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS rpc (
                     sender INTEGER NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
                     response TEXT NOT NULL, created REAL NOT NULL,
                     PRIMARY KEY(sender, request_id));
+                CREATE INDEX IF NOT EXISTS rpc_created ON rpc(created);
                 CREATE TABLE IF NOT EXISTS owners (
                     instance TEXT PRIMARY KEY, sender INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS claims (
@@ -67,6 +73,9 @@ class CoordinatorStore:
                     revision TEXT NOT NULL, claim_id TEXT NOT NULL,
                     PRIMARY KEY(group_id, instance, evidence_id, revision));
             """)
+            rpc_columns = {row["name"] for row in db.execute("PRAGMA table_info(rpc)")}
+            if "op" not in rpc_columns:
+                db.execute("ALTER TABLE rpc ADD COLUMN op TEXT NOT NULL DEFAULT ''")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(claims)")}
             if "media_title" not in columns:
                 db.execute("ALTER TABLE claims ADD COLUMN media_title TEXT NOT NULL DEFAULT ''")
@@ -155,6 +164,7 @@ class CoordinatorStore:
         fingerprint = digest(body)
         with self.connect(timeout=timeout) as db:
             db.execute("BEGIN IMMEDIATE")
+            self._prune_rpc(db)
             old = db.execute("SELECT * FROM rpc WHERE sender=? AND request_id=?",
                              (sender, request_id)).fetchone()
             if old:
@@ -169,9 +179,21 @@ class CoordinatorStore:
                 response = {"ok": False, "error": str(error) if isinstance(error, SharedError)
                             else "申请字段无效", "policy": self.policy}
             db.execute("RELEASE application")
-            db.execute("INSERT INTO rpc VALUES (?,?,?,?,?)",
-                       (sender, request_id, fingerprint, canonical(response), time.time()))
+            db.execute("INSERT INTO rpc (sender,request_id,fingerprint,response,created,op) VALUES (?,?,?,?,?,?)",
+                       (sender, request_id, fingerprint, canonical(response), time.time(), body.get("op", "")))
             return response
+
+    def _prune_rpc(self, db):
+        now = time.monotonic()
+        if now < self._rpc_cleanup_at:
+            return
+        cursor = db.execute(
+            "DELETE FROM rpc WHERE rowid IN (SELECT rowid FROM rpc WHERE created<? ORDER BY created LIMIT ?)",
+            (time.time() - RPC_RETENTION_SECONDS, RPC_CLEANUP_BATCH),
+        )
+        if cursor.rowcount:
+            logger.info(f"清理过期共享审批幂等回执：{cursor.rowcount} 条（保留 {RPC_RETENTION_SECONDS // 86400} 天）")
+        self._rpc_cleanup_at = now + RPC_CLEANUP_INTERVAL
 
     def _handle(self, db, sender, request_id, body):
         if body.get("v") != 1 or body.get("group") != self.group:

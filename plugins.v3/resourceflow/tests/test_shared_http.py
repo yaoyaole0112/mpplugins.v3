@@ -168,6 +168,7 @@ class PrivateApprovalTest(TestCase):
             connection.return_value.getresponse.side_effect = TimeoutError
             with self.assertRaisesRegex(SharedError, "本机私网审批等待响应超时（policy）"):
                 self.call(0, "policy")
+            connection.assert_called_once_with(self.socket, timeout=60)
 
     def test_https_client_does_not_follow_redirects(self):
         with patch("resourceflow.shared_http.HTTPSConnection") as connection:
@@ -175,8 +176,22 @@ class PrivateApprovalTest(TestCase):
             with self.assertRaisesRegex(SharedError, "302"):
                 HTTPSApprovalRPC("approval.example.ts.net", self.tokens[0], self.authority).exchange(
                     uuid4().hex, self.body(0, "policy"))
-            connection.assert_called_once_with("approval.example.ts.net", port=443, timeout=10)
+            connection.assert_called_once_with("approval.example.ts.net", port=443, timeout=60)
             connection.return_value.request.assert_called_once()
+
+    def test_old_rpc_receipts_are_pruned_in_small_batches(self):
+        with self.store.connect() as db:
+            db.execute("INSERT INTO rpc (sender,request_id,fingerprint,response,created,op) VALUES (?,?,?,?,?,?)",
+                       (11, "f" * 32, "fingerprint", '{"ok":true,"user_id":11}', 1, ""))
+            db.execute("INSERT INTO rpc (sender,request_id,fingerprint,response,created,op) VALUES (?,?,?,?,?,?)",
+                       (11, "e" * 32, "fingerprint", '{"ok":true,"approved":[]}', 1, ""))
+        self.store._rpc_cleanup_at = 0
+
+        self.call(0, "policy")
+
+        with self.store.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM rpc WHERE request_id=?", ("f" * 32,)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM rpc WHERE request_id=?", ("e" * 32,)).fetchone())
 
 
 class PluginHTTPSMigrationTest(TestCase):

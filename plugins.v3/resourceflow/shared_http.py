@@ -26,7 +26,7 @@ HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-
 OPS = frozenset({"policy", "reserve", "records", "sync_records", "inspect", "update", "import_completed"})
 SOCKET_SUBDIRECTORY = "approval-private"
 SOCKET_NAME = "rpc.sock"
-CLIENT_TIMEOUT = 10
+CLIENT_TIMEOUT = 60
 LEDGER_WAIT = 3
 MAX_HANDLERS = 8
 BUSY_RESPONSE = b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -111,10 +111,18 @@ class ApprovalHandler(BaseHTTPRequestHandler):
         started = time.monotonic()
         op = body["op"]
         store = self.server.store
+        self._authority_elapsed = 0
+        self._handle_elapsed = 0
         try:
-            if authority_id != store.authority(timeout=LEDGER_WAIT)["authority_id"]:
+            phase_started = time.monotonic()
+            current_authority = store.authority(timeout=LEDGER_WAIT)["authority_id"]
+            self._authority_elapsed = time.monotonic() - phase_started
+            if authority_id != current_authority:
                 return self.reply(409)
-            return self.reply(200, store.handle(owner.sender, request_id, body, timeout=LEDGER_WAIT))
+            phase_started = time.monotonic()
+            result = store.handle(owner.sender, request_id, body, timeout=LEDGER_WAIT)
+            self._handle_elapsed = time.monotonic() - phase_started
+            return self.reply(200, result)
         except sqlite3.OperationalError as error:
             if (getattr(error, "sqlite_errorcode", 0) & 0xff) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
                 return self.reply(503)
@@ -128,7 +136,11 @@ class ApprovalHandler(BaseHTTPRequestHandler):
         finally:
             elapsed = time.monotonic() - started
             if elapsed >= 2:
-                logger.warning(f"私网审批请求耗时：{op} · {request_id} · {elapsed:.2f} 秒")
+                logger.warning(
+                    f"私网审批请求耗时：{op} · {request_id} · {elapsed:.2f} 秒"
+                    f"（账本校验 {getattr(self, '_authority_elapsed', 0):.2f} 秒，"
+                    f"账本事务 {getattr(self, '_handle_elapsed', 0):.2f} 秒）"
+                )
 
 
 class _PrivateServer(ThreadingMixIn, UnixStreamServer):
