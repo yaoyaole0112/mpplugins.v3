@@ -225,7 +225,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.25"
+    plugin_version = "1.22.26"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -1400,7 +1400,12 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     if old_state:
                         self._mark_batch_item_result(old_state, str(path))
                         completed_old = old_batch
-                self._pending[key] = (time.monotonic() + (max(1, self._min_age) if delay is None else delay), signature)
+                now = time.monotonic()
+                requested_due = now + (max(1, self._min_age) if delay is None else delay)
+                previous = self._pending.get(key)
+                if delay is None and previous and previous[1] == signature:
+                    requested_due = previous[0]
+                self._pending[key] = (requested_due, signature)
                 batch_id = self._register_batch_item(batch_id, key, path.name)
                 self._pending_batches[key] = batch_id
                 self._condition.notify()

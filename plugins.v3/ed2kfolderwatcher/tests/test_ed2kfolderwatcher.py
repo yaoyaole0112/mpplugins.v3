@@ -935,6 +935,24 @@ class Ed2kTests(unittest.TestCase):
         self.plugin._queue_event(path, delay=0)
         self.assertEqual(self.plugin._next_pending_key(), self.cloud_module.record_key(item))
 
+    def test_duplicate_file_events_do_not_reset_stability_deadline(self):
+        path = self.create("The.16th.Night.Kitchen.S01E08.mkv")
+        key = str(path.resolve())
+        with self.plugin._condition:
+            first_due = time.monotonic() - 10
+            first_signature = (path.stat().st_size, path.stat().st_mtime_ns, path.stat().st_ino)
+            self.plugin._pending[key] = (first_due, first_signature)
+            self.plugin._queue_event(path)
+            duplicate_due, duplicate_signature = self.plugin._pending[key]
+            self.assertEqual(duplicate_due, first_due)
+            self.assertEqual(duplicate_signature, first_signature)
+
+            path.write_bytes(b"changed")
+            self.plugin._queue_event(path)
+            changed_due, changed_signature = self.plugin._pending[key]
+        self.assertGreater(changed_due, duplicate_due)
+        self.assertNotEqual(changed_signature, duplicate_signature)
+
     def test_fifo_preserves_parallel_eligibility_and_result_scan_priority(self):
         self.plugin._pending = {
             "/Movies/earlier.mkv": (1, (5, 0, 1)),
