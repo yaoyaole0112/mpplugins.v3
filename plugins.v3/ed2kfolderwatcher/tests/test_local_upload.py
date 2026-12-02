@@ -356,8 +356,6 @@ class LocalUploadTests(unittest.TestCase):
             self.plugin._process_file(path)
             self.plugin._telegram_chat_id = "@first,@second"
             self.plugin.scan(upload_only=True)
-            self.assertIn(str(path), self.plugin._pending)
-            self.plugin._process_file(path)
         self.assertEqual(send.call_count, 2)
         self.storage.oper.upload.assert_called_once()
         self.assertTrue(self.records()[str(path)]["telegram_sent"])
@@ -368,8 +366,10 @@ class LocalUploadTests(unittest.TestCase):
         with patch.object(self.plugin, "_send_telegram", return_value=False):
             with self.assertRaises(self.cloud_module.CloudError):
                 self.plugin._process_file(path)
-        self.plugin.scan(upload_only=True)
-        self.assertIn(str(path), self.plugin._pending)
+        with patch.object(self.plugin, "_queue_local_upload") as queue:
+            self.plugin.scan(upload_only=True)
+        queue.assert_called_once()
+        self.assertNotIn(str(path), self.plugin._pending)
         self.assertTrue(self.records()[str(path)]["upload_verified"])
 
     def test_new_ordinary_forward_target_is_not_filtered_out(self):
@@ -381,8 +381,6 @@ class LocalUploadTests(unittest.TestCase):
             self.assertEqual(self.plugin._pending, {})
             self.plugin._ordinary_upload_telegram_targets = "@first,@second"
             self.plugin._queue_event(path)
-            self.assertIn(str(path), self.plugin._pending)
-            self.plugin._process_file(path)
         self.assertEqual(send.call_count, 2)
         self.storage.oper.upload.assert_called_once()
 
@@ -390,14 +388,13 @@ class LocalUploadTests(unittest.TestCase):
         self.configure()
         path = self.sample()
         self.plugin._process_file(path)
-        self.plugin._local_upload_delete_source = True
-        self.plugin._queue_event(path)
-        self.assertIn(str(path), self.plugin._pending)
-        self.plugin._pending.clear()
-        self.plugin._local_upload_delete_source = False
-        self.plugin._local_upload_delete_cloud_copy = True
-        self.plugin._queue_event(path)
-        self.assertIn(str(path), self.plugin._pending)
+        with patch.object(self.plugin, "_queue_local_upload") as queue:
+            self.plugin._local_upload_delete_source = True
+            self.plugin._queue_event(path)
+            self.plugin._local_upload_delete_source = False
+            self.plugin._local_upload_delete_cloud_copy = True
+            self.plugin._queue_event(path)
+        self.assertEqual(queue.call_count, 2)
 
     def test_mp_completed_receipt_is_not_replayed_but_changed_target_is_processed(self):
         self.configure(mode="mp")
@@ -946,6 +943,96 @@ class LocalUploadTests(unittest.TestCase):
         self.assertEqual(matching[0]["source"], "MP回执后处理")
         self.assertEqual(matching[0]["status"], "queued")
 
+    def test_verified_mp_receipt_waits_for_delivery_without_reentering_verification_queue(self):
+        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        output, cache = self.plugin._paths()[1:]
+        with patch.object(self.plugin, "_send_telegram", return_value=False):
+            with self.assertRaisesRegex(self.cloud_module.CloudError, "Telegram尚未全部投递成功"):
+                self.plugin._process_local_upload(path, path.stat(), output, cache, upload_worker=True)
+
+        key = str(path.resolve())
+        record = self.records()[key]
+        self.assertTrue(record["upload_verified"])
+        self.plugin._local_upload_queue[key] = {
+            "path": key, "identity": record["local_identity"],
+            "queued_at": time.time(), "retry_at": 0, "attempts": 0,
+        }
+        self.plugin._save_local_upload_queue()
+        self.plugin._load_local_upload_queue()
+        self.assertIn(key, self.plugin._local_upload_queue)
+
+        with patch.object(self.plugin, "_verify_uploaded", side_effect=AssertionError("already verified")), \
+                patch.object(self.plugin, "_queue_local_upload") as forward:
+            self.plugin._queue_event(path, delay=0)
+        self.assertEqual(self.plugin._pending, {})
+        forward.assert_called_once()
+        progress = self.plugin._progress_snapshot()["items"]
+        matching = [item for item in progress if item["name"] == path.name]
+        self.assertEqual(matching[0]["source"], "网盘已核验")
+        self.assertIn("等待投递", matching[0]["stage"])
+
+    def test_verified_upload_checks_remote_presence_before_rebroadcast(self):
+        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        output, cache = self.plugin._paths()[1:]
+        with patch.object(self.plugin, "_send_telegram", return_value=False):
+            with self.assertRaises(self.cloud_module.CloudError):
+                self.plugin._process_local_upload(path, path.stat(), output, cache, upload_worker=True)
+        self.storage.fresh.side_effect = self.cloud_module.CloudError("cloud disappeared")
+
+        with patch.object(self.plugin, "_send_telegram") as send:
+            with self.assertRaisesRegex(self.cloud_module.CloudError, "cloud disappeared"):
+                self.plugin._process_local_upload(path, path.stat(), output, cache, upload_worker=True)
+
+        send.assert_not_called()
+        self.storage.oper.upload.assert_not_called()
+
+    def test_exhausted_mp_verification_failure_is_not_requeued_by_scan(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        self.plugin._retry_limit = 0
+        key = str(path.resolve())
+        identity = self.upload_module.local_identity(path.stat())[:3]
+        self.plugin._retry_failure(key, "local_upload", identity, path.name, "verification failed")
+
+        self.plugin._queue_event(path, delay=0)
+
+        self.assertNotIn(key, self.plugin._pending)
+        self.assertNotIn(key, self.plugin._local_upload_queue)
+
+    def test_exhausted_verified_delivery_is_not_restored_to_upload_queue(self):
+        self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        output, cache = self.plugin._paths()[1:]
+        with patch.object(self.plugin, "_send_telegram", return_value=False):
+            with self.assertRaises(self.cloud_module.CloudError):
+                self.plugin._process_local_upload(path, path.stat(), output, cache, upload_worker=True)
+        key = str(path.resolve())
+        record = self.records()[key]
+        self.assertTrue(record["upload_verified"])
+        self.plugin._retry_limit = 0
+        self.plugin._retry_failure(
+            key, "local", self.upload_module.local_identity(path.stat())[:3],
+            path.name, "telegram failed",
+        )
+        self.plugin._local_upload_queue[key] = {
+            "path": key, "identity": record["local_identity"],
+            "queued_at": time.time(), "retry_at": 0, "attempts": 1,
+        }
+
+        self.plugin._load_local_upload_queue()
+
+        self.assertEqual(self.plugin._local_upload_queue, {})
+
     def test_mp_telegram_failure_is_reported_as_rebroadcast_not_upload_retry(self):
         self.configure(mode="mp", telegram_enabled=True, telegram_chat_id="@receiver")
         path = self.sample()
@@ -1315,6 +1402,23 @@ class LocalUploadTests(unittest.TestCase):
         self.assertTrue(path.exists())
         send.assert_not_called()
         self.storage.oper.upload.assert_called_once()
+
+    def test_live_remote_sha1_metadata_avoids_a_second_sha1_lookup(self):
+        self.configure()
+        path = self.sample()
+        item = {**self.remote, "sha1": self.sha1.upper()}
+        self.storage.fresh.return_value = item
+        record = {"upload_mode": "direct", "size": path.stat().st_size,
+                  "local_sha1": self.sha1, "upload_scope": self.plugin._upload_scope(self.storage)}
+        stages = []
+
+        verified = self.plugin._verify_uploaded(
+            self.storage, item, record, on_stage=stages.append,
+        )
+
+        self.assertEqual(verified["fileid"], item["fileid"])
+        self.storage.file_sha1.assert_not_called()
+        self.assertEqual(stages, [])
 
     def test_grouped_delete_failure_obeys_retry_limit(self):
         self.configure()

@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.30"
+    plugin_version = "1.22.32"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -1290,6 +1290,16 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     return target_batch_id
         return batch_id
 
+    def _discard_pending_event(self, key: str) -> None:
+        with self._condition:
+            self._pending.pop(key, None)
+            completed_batch = self._pending_batches.pop(key, None)
+            if completed_batch in self._batches:
+                self._mark_batch_item_result(self._batches[completed_batch], key)
+            self._condition.notify_all()
+        if completed_batch:
+            self._maybe_flush_batch(completed_batch)
+
     def _queue_event(self, path: Path, delay=None, batch_id=None, recovery=None) -> None:
         if self._stopping.is_set():
             return
@@ -1305,8 +1315,16 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 recovery = {"records": records}
             record = recovery["records"].get(str(path.resolve()))
             if self._upload_root_for(path):
+                key = str(path.resolve())
+                failure = self._retry_failures.get(key)
+                if failure:
+                    if failure.get("identity") != [stat.st_size, stat.st_mtime_ns, stat.st_ino]:
+                        self._clear_retry_failure(key)
+                    elif failure.get("attempts", 0) > self._retry_limit:
+                        self._discard_pending_event(key)
+                        self._remove_local_upload_queue(key)
+                        return
                 if self._local_upload_recovery_complete(path, stat, record, recovery):
-                    key = str(path.resolve())
                     with self._condition:
                         self._pending.pop(key, None)
                         completed_batch = self._pending_batches.pop(key, None)
@@ -1316,13 +1334,19 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     if completed_batch:
                         self._maybe_flush_batch(completed_batch)
                     return
-                key = str(path.resolve())
+                if self._local_upload_verification_complete(
+                    path, stat, record, recovery.get("upload_scope"),
+                ):
+                    self._discard_pending_event(key)
+                    self._queue_local_upload(path, record["local_identity"])
+                    return
                 if self._local_upload_enabled:
                     identity = local_identity(stat)
                     with self._local_upload_queue_lock:
                         queued_upload = self._local_upload_queue.get(key)
-                        if queued_upload and queued_upload.get("identity") == identity:
-                            return
+                    if queued_upload and queued_upload.get("identity") == identity:
+                        self._discard_pending_event(key)
+                        return
             elif self._local_recovery_complete(path, stat, record):
                 return
             signature = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
@@ -2707,10 +2731,21 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             items.append(movie_progress)
         if active and (not movie_job or active.get("path") != movie_job["key"] or uploading_movie):
             items.append({**active, "source": "本地", "status": "active"})
+        upload_records = {}
+        if upload_active or self._local_upload_queue:
+            try:
+                cache_path = self._paths()[2]
+                upload_records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+            except (OSError, ValueError):
+                upload_records = {}
         if upload_active:
+            active_record = upload_records.get(upload_active.get("path"), {})
+            verified = bool(active_record.get("upload_verified"))
             items.append({
                 **upload_active,
-                "source": "MP回执后处理" if self._local_upload_mode == "mp" else "本地上传",
+                "source": (
+                    "网盘已核验" if verified else "MP回执后处理"
+                ) if self._local_upload_mode == "mp" else "本地上传",
                 "status": "active",
             })
         with self._local_upload_queue_lock:
@@ -2721,11 +2756,18 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         for position, (key, entry) in enumerate(upload_queue, 1):
             if upload_active and upload_active.get("path") == key:
                 continue
+            record = upload_records.get(key, {})
+            verified = bool(record.get("upload_verified"))
             items.append({
                 "id": hashlib.sha256(key.encode()).hexdigest(), "name": Path(key).name,
                 "size": entry.get("identity", [None])[0], "bytes_read": 0,
-                "stage": "等待115内容核验／链接投递" if self._local_upload_mode == "mp" else f"等待独立{self._upload_label()}上传通道",
-                "source": "MP回执后处理" if self._local_upload_mode == "mp" else "本地上传",
+                "stage": (
+                    "网盘已核验，等待投递／删源处理"
+                    if verified else "等待网盘文件核验与链接投递"
+                ) if self._local_upload_mode == "mp" else f"等待独立{self._upload_label()}上传通道",
+                "source": (
+                    "网盘已核验" if verified else "MP回执后处理"
+                ) if self._local_upload_mode == "mp" else "本地上传",
                 "status": "queued", "queue_position": position, "can_cancel": False,
             })
         if cloud_status.get("file"):
@@ -2809,6 +2851,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             return
         if retry_failed:
             self._clear_retry_failures("local")
+            self._clear_retry_failures("local_upload")
         folder, output, cache_path = self._paths()
         with self._lock:
             records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}

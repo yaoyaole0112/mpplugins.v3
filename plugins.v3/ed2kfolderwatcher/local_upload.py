@@ -138,6 +138,25 @@ class LocalUploadMixin:
         return Path(self.get_data_path()) / "local_upload_queue.json"
 
     def _local_upload_complete(self, path, stat, record, scope):
+        if not self._local_upload_verification_complete(path, stat, record, scope):
+            return False
+        if self._telegram_enabled and (
+            not record.get("telegram_sent") or record.get("telegram_target") != self._telegram_target_key()
+        ):
+            return False
+        ordinary_required = self._orphan_delivery_enabled(record)
+        if ordinary_required and (
+            not record.get("ordinary_upload_telegram_sent")
+            or record.get("ordinary_upload_telegram_target") != self._ordinary_upload_telegram_target_key()
+        ):
+            return False
+        if self._local_upload_delete_cloud_copy and not record.get("upload_cloud_copy_deleted"):
+            return False
+        if self._local_upload_delete_source and (self._output_enabled or self._telegram_enabled or ordinary_required):
+            return False
+        return True
+
+    def _local_upload_verification_complete(self, path, stat, record, scope):
         from . import ED2K_PART_SIZE, record_problem
         if (
             not record or not record.get("upload_verified") or record_problem(record)
@@ -158,20 +177,6 @@ class LocalUploadMixin:
                 return False
             if receipt.get("upload_kind") in {"instant", "ordinary"} and receipt["upload_kind"] != record.get("upload_kind"):
                 return False
-        if self._telegram_enabled and (
-            not record.get("telegram_sent") or record.get("telegram_target") != self._telegram_target_key()
-        ):
-            return False
-        ordinary_required = self._orphan_delivery_enabled(record)
-        if ordinary_required and (
-            not record.get("ordinary_upload_telegram_sent")
-            or record.get("ordinary_upload_telegram_target") != self._ordinary_upload_telegram_target_key()
-        ):
-            return False
-        if self._local_upload_delete_cloud_copy and not record.get("upload_cloud_copy_deleted"):
-            return False
-        if self._local_upload_delete_source and (self._output_enabled or self._telegram_enabled or ordinary_required):
-            return False
         return True
 
     def _local_upload_recovery_complete(self, path, stat, record, recovery):
@@ -243,6 +248,25 @@ class LocalUploadMixin:
             record = records.get(key)
             if self._local_upload_recovery_complete(path, stat, record, recovery):
                 changed = self._settle_local_upload_record(record) or changed
+                continue
+            failure = self._retry_failures.get(key)
+            if (
+                failure and failure.get("source") in {"local", "local_upload"}
+                and failure.get("identity") == local_identity(stat)[:3]
+                and failure.get("attempts", 0) > self._retry_limit
+            ):
+                continue
+            if self._local_upload_verification_complete(
+                path, stat, record, recovery.get("upload_scope"),
+            ):
+                if record.get("upload_state") != "verified":
+                    record.update(
+                        upload_state="verified",
+                        upload_note="网盘校验已完成，等待链接投递或删源处理",
+                    )
+                    changed = True
+                if not self._local_upload_complete(path, stat, record, recovery.get("upload_scope")):
+                    restored[key] = item
                 continue
             restored[key] = item
         if changed:
@@ -345,30 +369,63 @@ class LocalUploadMixin:
                 self._remove_local_upload_queue(key)
             except Exception as failure:
                 try:
-                    self._record_upload_error(path, failure)
+                    records_path = self._paths()[2]
+                    records = {}
+                    try:
+                        records = json.loads(records_path.read_text(encoding="utf-8")) if records_path.exists() else {}
+                    except (OSError, ValueError):
+                        logger.warning(f"自动生成ED2K链接：读取任务状态失败，仍记录重试上限：{path.name}")
+                    record = records.get(key)
+                    if record and record.get("upload_verified"):
+                        record.update(
+                            upload_state="verified",
+                            upload_note="网盘校验已完成，等待链接投递或删源处理",
+                        )
+                        output = self._paths()[1] if self._output_enabled else None
+                        _, cache_path = self._paths()[1:]
+                        self._queue_uploaded_forward(path, record, output, cache_path)
+                        self._write_results(output, cache_path, records)
+                        self._remove_local_upload_queue(key)
+                        continue
+                    try:
+                        identity = local_identity(path.stat())[:3]
+                    except OSError:
+                        identity = list(item.get("identity", []))[:3]
+                    attempts, exhausted = self._retry_failure(
+                        key, "local_upload", identity, path.name, str(failure),
+                    )
                     with self._local_upload_queue_lock:
                         current = self._local_upload_queue.get(key)
                         if current:
-                            attempts = int(current.get("attempts", 0)) + 1
-                            if attempts <= self._retry_limit:
+                            if not exhausted:
                                 delay = min(3600, 60 * 2 ** min(attempts - 1, 5))
                                 current.update(attempts=attempts, retry_at=time.time() + delay)
-                                records_path = self._paths()[2]
-                                records = json.loads(records_path.read_text(encoding="utf-8")) if records_path.exists() else {}
-                                record = records.get(key)
-                                if record:
-                                    retry_note = (
-                                        f"{failure}；{delay}秒后重试Telegram投递，不会重新上传"
-                                        if self._local_upload_mode == "mp"
-                                        else f"{failure}；{delay}秒后在独立上传队列重试"
-                                    )
-                                    record.update(upload_state="queued", upload_note=retry_note)
-                                    self._write_results(None, records_path, records)
-                                self._save_local_upload_queue()
-                                self._local_upload_queue_wake.set()
                             else:
                                 self._local_upload_queue.pop(key, None)
-                                self._save_local_upload_queue()
+                            self._save_local_upload_queue()
+                            if not exhausted:
+                                self._local_upload_queue_wake.set()
+                    try:
+                        self._record_upload_error(path, failure)
+                        records = json.loads(records_path.read_text(encoding="utf-8")) if records_path.exists() else {}
+                        record = records.get(key)
+                        if record:
+                            if exhausted:
+                                record.update(
+                                    upload_state="failed",
+                                    upload_note=f"{failure}；已达到自动重试上限（{attempts - 1}次重试），等待手动补扫",
+                                )
+                            else:
+                                delay = min(3600, 60 * 2 ** min(attempts - 1, 5))
+                                retry_note = (
+                                    f"{failure}；{delay}秒后重试网盘核验/投递，不会重新上传"
+                                    if self._local_upload_mode == "mp"
+                                    else f"{failure}；{delay}秒后在独立上传队列重试"
+                                )
+                                record.update(upload_state="queued", upload_note=retry_note)
+                            self._write_results(None, records_path, records)
+                    except (OSError, ValueError):
+                        logger.warning(f"自动生成ED2K链接：保存失败状态暂不可用，但重试次数已记录：{path.name}")
                 except Exception:
                     logger.exception("自动生成ED2K链接：更新独立115上传队列失败")
             finally:
@@ -559,7 +616,7 @@ class LocalUploadMixin:
         destination = PurePosixPath(self._local_upload_target) / PurePosixPath(relative.as_posix())
         return cloud_path(destination.as_posix())
 
-    def _verify_uploaded(self, storage, item, record):
+    def _verify_uploaded(self, storage, item, record, on_stage=None):
         try:
             item = storage.fresh(item)
             expected_storage = "CloudDrive储存" if record.get("upload_mode") == "clouddrive" else "115网盘Plus"
@@ -567,15 +624,37 @@ class LocalUploadMixin:
                 raise CloudError("上传后文件身份或大小不一致，保留本地文件，不转发")
             if expected_storage == "CloudDrive储存" and record.get("upload_scope") != self._upload_scope(storage):
                 raise CloudError("CloudDrive账号或上传范围已变化，保留本地文件，不转发")
-            checksum = (clouddrive_upload.uploaded_sha1(storage.oper, item)
-                        if expected_storage == "CloudDrive储存" else storage.file_sha1(item))
-            if checksum != record["local_sha1"]:
+            checksum = item.get("sha1")
+            if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", checksum):
+                if on_stage:
+                    on_stage(
+                        "查询CloudDrive云端SHA1元数据"
+                        if expected_storage == "CloudDrive储存"
+                        else "查询115云端SHA1元数据（不读取文件内容）"
+                    )
+                checksum = (clouddrive_upload.uploaded_sha1(storage.oper, item)
+                            if expected_storage == "CloudDrive储存" else storage.file_sha1(item))
+            if checksum.lower() != record["local_sha1"].lower():
                 raise CloudError("上传后SHA1与本地不一致，保留本地文件，不转发")
             return saved_item(item)
         except CloudError:
             raise
         except Exception as failure:
             raise CloudError(f"网盘上传内容核验暂时失败（{type(failure).__name__}），保留本地文件") from None
+
+    def _confirm_verified_target(self, storage, record):
+        expected = record.get("upload_cloud_item")
+        if not isinstance(expected, dict):
+            raise CloudError("缺少已核验的网盘文件身份，暂不转发")
+        current = storage.fresh(expected)
+        fields = ("storage", "fileid", "type", "path", "name", "size")
+        if any(str(current.get(field) or "") != str(expected.get(field) or "") for field in fields):
+            raise CloudError("已核验网盘文件的ID、路径、名称或大小已变化，暂不转发")
+        checksum = current.get("sha1")
+        if isinstance(checksum, str) and re.fullmatch(r"[0-9a-fA-F]{40}", checksum):
+            if checksum.lower() != record.get("local_sha1"):
+                raise CloudError("已核验网盘文件SHA1已变化，暂不转发")
+        return saved_item(current)
 
     def _upload_clouddrive(self, storage, path, record, output, cache_path, records):
         destination = self._upload_destination(path)
@@ -742,6 +821,14 @@ class LocalUploadMixin:
                 self._write_results(output, cache_path, records)
             self._clear_retry_failure(key)
             return
+        if self._local_upload_verification_complete(path, stat, record, scope):
+            with self._cloud_request_lock:
+                record["upload_cloud_item"] = self._confirm_verified_target(storage, record)
+            record.update(
+                upload_state="verified",
+                upload_note="网盘文件身份已复核，等待链接投递或删源处理",
+            )
+            self._write_results(output, cache_path, records)
         if not upload_worker:
             if self._local_upload_mode == "direct" and not record.get("upload_verified") and not record.get("upload_attempted"):
                 self._try_local_instant_upload(path, record, output, cache_path, records)
@@ -879,9 +966,12 @@ class LocalUploadMixin:
                     raise CloudError("115上传回执路径与目标不一致，保留本地文件")
             record.update(upload_state="verifying", upload_note=f"校验{self._upload_label()}云端文件大小与SHA1")
             self._write_results(output, cache_path, records)
-            self._upload_stage(path, f"校验{self._upload_label()}云端文件大小与SHA1")
+            self._upload_stage(path, f"查询{self._upload_label()}文件身份、路径与大小")
             with self._cloud_request_lock:
-                item = self._verify_uploaded(storage, item, record)
+                item = self._verify_uploaded(
+                    storage, item, record,
+                    on_stage=lambda stage: self._upload_stage(path, stage),
+                )
             if self._local_upload_mode in {"direct", "clouddrive"}:
                 record.update(upload_cloud_item=item, upload_note="云端大小与SHA1已匹配，正在独立回读首／中／尾内容")
                 self._write_results(output, cache_path, records)
