@@ -19,7 +19,7 @@ class MediaInfoRenameEnhancer(_PluginBase):
 
     plugin_name = "MediaInfo命名增强"
     plugin_desc = "为整理模板补充媒体参数和全部内封字幕语言，支持中文字幕标签"
-    plugin_version = "1.1.0"
+    plugin_version = "1.1.1"
     plugin_author = "annanygy"
     plugin_config_prefix = "mediainforenameenhancer_"
     plugin_order = 20
@@ -44,6 +44,21 @@ class MediaInfoRenameEnhancer(_PluginBase):
         "TH": "泰语字幕",
         "VI": "越南语字幕",
         "ID": "印尼语字幕",
+        "CS": "捷克语字幕",
+        "DA": "丹麦语字幕",
+        "EL": "希腊语字幕",
+        "FI": "芬兰语字幕",
+        "HE": "希伯来语字幕",
+        "HR": "克罗地亚语字幕",
+        "HU": "匈牙利语字幕",
+        "MS": "马来语字幕",
+        "NL": "荷兰语字幕",
+        "NO": "挪威语字幕",
+        "PL": "波兰语字幕",
+        "RO": "罗马尼亚语字幕",
+        "SK": "斯洛伐克语字幕",
+        "SV": "瑞典语字幕",
+        "TR": "土耳其语字幕",
     }
 
     def init_plugin(self, config: dict = None) -> None:

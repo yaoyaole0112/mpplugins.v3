@@ -69,7 +69,21 @@ class SubtitleFieldsTest(unittest.TestCase):
     def test_no_two_language_limit_without_chinese_or_english(self):
         result = parse("hin", "ita", "fr", "nl")
         self.assertEqual(result["miSubtitle"], "FR-HI-IT-NL")
-        self.assertEqual(result["miSubtitleZh"], "法语字幕-印地语字幕-意大利语字幕-NL")
+        self.assertEqual(
+            result["miSubtitleZh"],
+            "法语字幕-印地语字幕-意大利语字幕-荷兰语字幕",
+        )
+
+    def test_translates_languages_reported_in_user_example(self):
+        codes = ["CS", "DA", "EL", "FI", "HE", "HR", "HU", "MS", "NL", "NO",
+                 "PL", "RO", "SK", "SV", "TR"]
+        expected = [
+            "捷克语字幕", "丹麦语字幕", "希腊语字幕", "芬兰语字幕", "希伯来语字幕",
+            "克罗地亚语字幕", "匈牙利语字幕", "马来语字幕", "荷兰语字幕", "挪威语字幕",
+            "波兰语字幕", "罗马尼亚语字幕", "斯洛伐克语字幕", "瑞典语字幕",
+            "土耳其语字幕",
+        ]
+        self.assertEqual(Plugin._subtitle_labels_zh(codes), "-".join(expected))
 
     def test_unknown_or_missing_languages_omit_both_fields(self):
         for result in (parse(), parse(None, "und", "mul", "zxx", "n/a")):
