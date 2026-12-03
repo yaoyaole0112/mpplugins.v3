@@ -103,9 +103,12 @@ class SharedResourceMixin:
             if shared and not shared.host_coordinator:
                 fingerprints = getattr(self, "_shared_priority_fingerprints", None)
                 if fingerprints is None:
-                    fingerprints = self.get_data("shared_priority_fingerprints") or {}
+                    fingerprints = (
+                        self.get_data("shared_priority_fingerprints") or {}
+                        if priority_groups else {}
+                    )
             else:
-                fingerprints = selected_fingerprints(priority_groups)
+                fingerprints = selected_fingerprints(priority_groups) if priority_groups else {}
         except Exception as error:
             raise SharedError(f"本机 MoviePilot 优先级规则组不可用：{type(error).__name__}") from None
         return policy(
@@ -598,7 +601,8 @@ class SharedResourceMixin:
                 self._shared_rules(), getattr(self, "_channel_dedup_identity_aliases", {}),
                 getattr(self, "_channel_dedup_movie_identity_aliases", {}),
                 getattr(self, "_channel_dedup_priority_groups", {}),
-                selected_fingerprints(getattr(self, "_channel_dedup_priority_groups", {})),
+                selected_fingerprints(getattr(self, "_channel_dedup_priority_groups", {}))
+                if getattr(self, "_channel_dedup_priority_groups", {}) else {},
             )
             self._sync_shared_history(store=self._shared_store)
         except Exception as error:
@@ -699,7 +703,7 @@ class SharedResourceMixin:
             "file_count": len(files), "completed": len(row.get("done") or []),
             "files": [{**{key: item.get(key) for key in
                          ("id", "path", "media_type", "tmdb_id", "media_source", "media_id",
-                          "season", "episodes", "priority_group", "priority_order",
+                          "season", "episodes", "media_category", "priority_group", "priority_order",
                           "priority_level", "priority_fingerprint")},
                        "media_title": record_display_title(item, titles or {}, row["title"]),
                        "specs": normalize_specs(item.get("specs") or {}),
@@ -1166,6 +1170,7 @@ class SharedResourceMixin:
                         "library_category": str(getattr(media, "library_category", "") or "")[:200],
                         "metadata_category": str(getattr(media, "metadata_category", "") or "")[:200],
                     }
+                    candidate["media_category"] = str(getattr(media, "category", "") or "")[:200]
             if getattr(self, "_channel_dedup_priority_groups", {}) and not candidate.get("priority_context"):
                 reason = reason or "MoviePilot 未提供协调端优先级评估所需的媒体上下文"
             if (not reason and candidate.get("media_source") == "douban"
@@ -1461,7 +1466,8 @@ class SharedResourceMixin:
                         "priority_torrent": priority_torrent,
                         "files": [{**{key: row.get(key) for key in
                                    ("id", "title", "media_type", "tmdb_id", "media_source", "media_id", "media_title",
-                                    "season", "episodes", "priority_context", "priority_title")},
+                                    "season", "episodes", "priority_context", "priority_title",
+                                    "media_category")},
                                    "specs": {
                                        **{key: row["specs"].get(key) for key in current_policy["attributes"]},
                                        "resolution": row["specs"].get("resolution"),
@@ -1571,7 +1577,9 @@ class SharedResourceMixin:
             files_by_id[row["id"]].update({
                 key: row[key] for key in (
                     "priority_group", "priority_order", "priority_level", "priority_fingerprint",
+                    "media_category",
                 )
+                if key in row
             })
         entry["approved"] = pairs
         entry["rejected"] = rejected

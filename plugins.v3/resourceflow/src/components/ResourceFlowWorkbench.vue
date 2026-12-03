@@ -65,7 +65,7 @@ const channelDedup = ref({ enabled: false, channels: [], attributes: [], records
 const channelDedupDraft = ref({
   enabled: false, channels: '', attributes: [], size_tolerance_pct: 5,
   unknown_policy: 'exclude', identity_aliases: '', cancel_downloading: false,
-  movie_identity_aliases: '', priority_groups: {},
+  movie_identity_aliases: '', priority_groups: [],
 })
 const channelUnknownPolicies = [
   { value: 'exclude', title: '排除过滤' },
@@ -83,22 +83,7 @@ const channelDedupAttributes = [
   { value: 'fps', title: '帧率' },
   { value: 'size', title: '大小' },
 ]
-const priorityGroupOptions = computed(() => {
-  const groups = status.value.options?.priority_rule_groups || []
-  const byScope = new Map()
-  for (const group of groups) {
-    const key = `${group.media_type || ''}|${group.category || ''}`
-    if (!byScope.has(key)) {
-      byScope.set(key, {
-        key,
-        title: [group.media_type || '全部媒体', group.category || '全部类别'].join(' / '),
-        groups: [],
-      })
-    }
-    byScope.get(key).groups.push(group.name)
-  }
-  return [...byScope.values()].sort((left, right) => left.title.localeCompare(right.title, 'zh-CN'))
-})
+const priorityGroupOptions = computed(() => status.value.options?.priority_rule_groups || [])
 const settingsDraft = ref({
   enabled: false,
   show_sidebar_nav: true,
@@ -108,7 +93,6 @@ const settingsDraft = ref({
   global_maxdlspeed: null,
   global_proxy_delete: false,
   global_torrent_blacklist_enabled: false,
-  domestic_drama_4k_only: false,
   global_delete_size_range: null,
   shared_slow_download_minutes: 15,
   shared_min_download_kib_s: 100,
@@ -196,7 +180,6 @@ async function loadStatus({ preserveSelection = true, loadDetail = true, resetDr
       global_maxdlspeed: status.value.global_maxdlspeed ?? null,
       global_proxy_delete: Boolean(status.value.global_proxy_delete),
       global_torrent_blacklist_enabled: Boolean(status.value.global_torrent_blacklist_enabled),
-      domestic_drama_4k_only: Boolean(status.value.domestic_drama_4k_only),
       global_delete_size_range: status.value.global_delete_size_range ?? null,
       shared_slow_download_minutes: Number(status.value.shared_slow_download_minutes ?? 15),
       shared_min_download_kib_s: Number(status.value.shared_min_download_kib_s ?? 100),
@@ -367,7 +350,7 @@ async function loadChannelDedup({ resetDraft = true } = {}) {
         unknown_policy: data?.unknown_policy || 'exclude',
         identity_aliases: Object.entries(data?.identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         movie_identity_aliases: Object.entries(data?.movie_identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
-        priority_groups: { ...(data?.priority_groups || {}) },
+        priority_groups: [...new Set(Object.values(data?.priority_groups || {}))],
       }
     }
     return true
@@ -399,7 +382,9 @@ async function saveChannelDedup(shared) {
     cancel_downloading: false,
     ...(shared.host_coordinator ? {
       attributes: [],
-      priority_groups: channelDedupDraft.value.priority_groups,
+      priority_groups: Object.fromEntries(
+        channelDedupDraft.value.priority_groups.map(name => [name, name]),
+      ),
       size_tolerance_pct: channelDedupDraft.value.size_tolerance_pct,
       unknown_policy: channelDedupDraft.value.unknown_policy,
     } : {}),
@@ -1044,8 +1029,6 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
               <VSwitch v-model="settingsDraft.global_torrent_blacklist_enabled" label="种子黑名单"
                 hint="开启共享下载审批的任务站点之间，按完整种子名称排重"
                 persistent-hint color="primary" density="compact" inset />
-              <VSwitch v-model="settingsDraft.domestic_drama_4k_only" label="国产剧仅下载 4K 及以上"
-                color="primary" density="compact" hide-details inset />
               <VSelect v-model="settingsDraft.douban_only_action" :items="doubanOnlyActions"
                 class="global-settings__selection-policy" label="当仅豆瓣可识别时"
                 density="comfortable" hide-details />
@@ -1053,12 +1036,13 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
             <template v-if="sharedHost">
               <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
               <p class="text-body-2 text-medium-emphasis">
-                每个媒体类型/类别由协调端选择规则组并执行评估；朋友设备无需复制 MoviePilot 规则组。
+                勾选规则组即可；协调端会按 MoviePilot 识别出的媒体类型和类别自动应用适用规则。
               </p>
-              <div v-if="priorityGroupOptions.length" class="global-settings__spec-row">
-                <VSelect v-for="option in priorityGroupOptions" :key="option.key"
-                  v-model="channelDedupDraft.priority_groups[option.key]" :items="option.groups"
-                  :label="option.title" clearable density="comfortable" hide-details />
+              <div v-if="priorityGroupOptions.length" class="global-settings__priority-list">
+                <VCheckbox v-for="option in priorityGroupOptions" :key="option.name"
+                  v-model="channelDedupDraft.priority_groups" :value="option.name"
+                  :label="option.name" :hint="[option.media_type, option.category].filter(Boolean).join(' / ') || '全部媒体类别'"
+                  persistent-hint color="primary" density="compact" hide-details="auto" />
               </div>
               <VAlert v-else type="warning" variant="tonal">
                 MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。
@@ -1394,6 +1378,13 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 22px;
+  min-inline-size: 0;
+}
+
+.global-settings__priority-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 4px 20px;
   min-inline-size: 0;
 }
 

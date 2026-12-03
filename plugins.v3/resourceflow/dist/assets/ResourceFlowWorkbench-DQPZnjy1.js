@@ -1249,6 +1249,8 @@ function episodeLabel(row) {
 
 function releaseDetails(row) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认'];
+  if (row.media_category) identity.push(row.media_category);
+  if (Number.isInteger(row.priority_level)) identity.push(`命中 P${row.priority_level}`);
   const specs = Object.entries(specLabels).flatMap(([key, label]) => {
     const value = row.specs?.[key];
     if (value === undefined || value === null || value === '') return []
@@ -1262,6 +1264,7 @@ function requestMediaSummaries(row) {
   for (const [index, file] of (row.files || []).entries()) {
     const key = JSON.stringify([
       file.media_type, file.tmdb_id || `unknown-${index}`, file.season,
+      file.media_category, file.priority_level,
       ...qualityKeys.map(field => file.specs?.[field] === '' ? null : file.specs?.[field] ?? null),
     ]);
     if (!groups.has(key)) groups.set(key, { file, episodes: new Set(), sizes: new Map() });
@@ -1929,7 +1932,6 @@ return (_ctx, _cache) => {
                       : _createCommentVNode$1("", true),
                     _createElementVNode$1("div", _hoisted_17$1, [
                       _createElementVNode$1("span", null, "申请时间：" + _toDisplayString$1(timestamp(row.created)), 1),
-                      _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                       (row.download_started_at)
                         ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_18$1, "下载开始：" + _toDisplayString$1(timestamp(row.download_started_at)), 1))
                         : _createCommentVNode$1("", true),
@@ -2029,7 +2031,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-7d31e36e"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5995b35f"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 
@@ -2124,7 +2126,7 @@ const _hoisted_60 = { class: "global-settings__section" };
 const _hoisted_61 = { class: "global-settings__grid global-settings__selection" };
 const _hoisted_62 = {
   key: 0,
-  class: "global-settings__spec-row"
+  class: "global-settings__priority-list"
 };
 const _hoisted_63 = { class: "global-settings__section" };
 const _hoisted_64 = { class: "global-settings__section" };
@@ -2196,28 +2198,13 @@ const channelDedup = ref({ enabled: false, channels: [], attributes: [], records
 const channelDedupDraft = ref({
   enabled: false, channels: '', attributes: [], size_tolerance_pct: 5,
   unknown_policy: 'exclude', identity_aliases: '', cancel_downloading: false,
-  movie_identity_aliases: '', priority_groups: {},
+  movie_identity_aliases: '', priority_groups: [],
 });
 const doubanOnlyActions = [
   { value: 'exclude', title: '排除过滤' },
   { value: 'download', title: '执行下载' },
 ];
-const priorityGroupOptions = computed(() => {
-  const groups = status.value.options?.priority_rule_groups || [];
-  const byScope = new Map();
-  for (const group of groups) {
-    const key = `${group.media_type || ''}|${group.category || ''}`;
-    if (!byScope.has(key)) {
-      byScope.set(key, {
-        key,
-        title: [group.media_type || '全部媒体', group.category || '全部类别'].join(' / '),
-        groups: [],
-      });
-    }
-    byScope.get(key).groups.push(group.name);
-  }
-  return [...byScope.values()].sort((left, right) => left.title.localeCompare(right.title, 'zh-CN'))
-});
+const priorityGroupOptions = computed(() => status.value.options?.priority_rule_groups || []);
 const settingsDraft = ref({
   enabled: false,
   show_sidebar_nav: true,
@@ -2227,7 +2214,6 @@ const settingsDraft = ref({
   global_maxdlspeed: null,
   global_proxy_delete: false,
   global_torrent_blacklist_enabled: false,
-  domestic_drama_4k_only: false,
   global_delete_size_range: null,
   shared_slow_download_minutes: 15,
   shared_min_download_kib_s: 100,
@@ -2314,7 +2300,6 @@ async function loadStatus({ preserveSelection = true, loadDetail = true, resetDr
       global_maxdlspeed: status.value.global_maxdlspeed ?? null,
       global_proxy_delete: Boolean(status.value.global_proxy_delete),
       global_torrent_blacklist_enabled: Boolean(status.value.global_torrent_blacklist_enabled),
-      domestic_drama_4k_only: Boolean(status.value.domestic_drama_4k_only),
       global_delete_size_range: status.value.global_delete_size_range ?? null,
       shared_slow_download_minutes: Number(status.value.shared_slow_download_minutes ?? 15),
       shared_min_download_kib_s: Number(status.value.shared_min_download_kib_s ?? 100),
@@ -2485,7 +2470,7 @@ async function loadChannelDedup({ resetDraft = true } = {}) {
         unknown_policy: data?.unknown_policy || 'exclude',
         identity_aliases: Object.entries(data?.identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         movie_identity_aliases: Object.entries(data?.movie_identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
-        priority_groups: { ...(data?.priority_groups || {}) },
+        priority_groups: [...new Set(Object.values(data?.priority_groups || {}))],
       };
     }
     return true
@@ -2517,7 +2502,9 @@ async function saveChannelDedup(shared) {
     cancel_downloading: false,
     ...(shared.host_coordinator ? {
       attributes: [],
-      priority_groups: channelDedupDraft.value.priority_groups,
+      priority_groups: Object.fromEntries(
+        channelDedupDraft.value.priority_groups.map(name => [name, name]),
+      ),
       size_tolerance_pct: channelDedupDraft.value.size_tolerance_pct,
       unknown_policy: channelDedupDraft.value.unknown_policy,
     } : {}),
@@ -3833,18 +3820,9 @@ return (_ctx, _cache) => {
                       density: "compact",
                       inset: ""
                     }, null, 8, ["modelValue"]),
-                    _createVNode(_component_VSwitch, {
-                      modelValue: settingsDraft.value.domestic_drama_4k_only,
-                      "onUpdate:modelValue": _cache[28] || (_cache[28] = $event => ((settingsDraft.value.domestic_drama_4k_only) = $event)),
-                      label: "国产剧仅下载 4K 及以上",
-                      color: "primary",
-                      density: "compact",
-                      "hide-details": "",
-                      inset: ""
-                    }, null, 8, ["modelValue"]),
                     _createVNode(_component_VSelect, {
                       modelValue: settingsDraft.value.douban_only_action,
-                      "onUpdate:modelValue": _cache[29] || (_cache[29] = $event => ((settingsDraft.value.douban_only_action) = $event)),
+                      "onUpdate:modelValue": _cache[28] || (_cache[28] = $event => ((settingsDraft.value.douban_only_action) = $event)),
                       items: doubanOnlyActions,
                       class: "global-settings__selection-policy",
                       label: "当仅豆瓣可识别时",
@@ -3855,20 +3833,22 @@ return (_ctx, _cache) => {
                   (sharedHost.value)
                     ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
                         _cache[113] || (_cache[113] = _createElementVNode("h4", { class: "text-subtitle-2" }, "MoviePilot 优先级规则组", -1)),
-                        _cache[114] || (_cache[114] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 每个媒体类型/类别由协调端选择规则组并执行评估；朋友设备无需复制 MoviePilot 规则组。 ", -1)),
+                        _cache[114] || (_cache[114] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 勾选规则组即可；协调端会按 MoviePilot 识别出的媒体类型和类别自动应用适用规则。 ", -1)),
                         (priorityGroupOptions.value.length)
                           ? (_openBlock(), _createElementBlock("div", _hoisted_62, [
                               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value, (option) => {
-                                return (_openBlock(), _createBlock(_component_VSelect, {
-                                  key: option.key,
-                                  modelValue: channelDedupDraft.value.priority_groups[option.key],
-                                  "onUpdate:modelValue": $event => ((channelDedupDraft.value.priority_groups[option.key]) = $event),
-                                  items: option.groups,
-                                  label: option.title,
-                                  clearable: "",
-                                  density: "comfortable",
-                                  "hide-details": ""
-                                }, null, 8, ["modelValue", "onUpdate:modelValue", "items", "label"]))
+                                return (_openBlock(), _createBlock(_component_VCheckbox, {
+                                  key: option.name,
+                                  modelValue: channelDedupDraft.value.priority_groups,
+                                  "onUpdate:modelValue": _cache[29] || (_cache[29] = $event => ((channelDedupDraft.value.priority_groups) = $event)),
+                                  value: option.name,
+                                  label: option.name,
+                                  hint: [option.media_type, option.category].filter(Boolean).join(' / ') || '全部媒体类别',
+                                  "persistent-hint": "",
+                                  color: "primary",
+                                  density: "compact",
+                                  "hide-details": "auto"
+                                }, null, 8, ["modelValue", "value", "label", "hint"]))
                               }), 128))
                             ]))
                           : (_openBlock(), _createBlock(_component_VAlert, {
@@ -4264,6 +4244,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-36f9444c"]]);
+const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-c00a24b2"]]);
 
 export { ResourceFlowWorkbench as R };

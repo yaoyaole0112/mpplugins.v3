@@ -10,7 +10,7 @@ import zlib
 
 
 VERSION = 1
-POLICY_VERSION = 5
+POLICY_VERSION = 6
 MAX_BYTES = 192 * 1024
 MAX_PARTS = 96
 PART_SIZE = 2700
@@ -200,16 +200,26 @@ def _priority_group_bindings(value):
         if (not isinstance(key, str) or not 1 <= len(key) <= 160
                 or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100):
             raise SharedError("优先级规则组配置无效")
-        result[key] = name.strip()
+        selected_name = name.strip()
+        result[selected_name] = selected_name
     return result
 
 
 def _priority_fingerprint_bindings(groups, value):
     if value is None:
         value = {}
-    if not isinstance(value, dict) or set(value) != set(groups or {}):
+    if not isinstance(value, dict):
         raise SharedError("优先级规则组指纹与选择列表不一致")
     if any(not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", str(item))
            for key, item in value.items()):
         raise SharedError("优先级规则组指纹无效")
-    return dict(value)
+    result = {}
+    for key, name in (groups or {}).items():
+        selected_name = str(name).strip()
+        fingerprint = value.get(selected_name) or value.get(key)
+        if not isinstance(fingerprint, str):
+            raise SharedError("优先级规则组指纹与选择列表不一致")
+        if selected_name in result:
+            raise SharedError("优先级规则组名称重复")
+        result[selected_name] = fingerprint
+    return result

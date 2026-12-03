@@ -112,6 +112,16 @@ def fake_requests_context(requests_module):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_priority_groups_are_canonicalized_by_name_and_keep_legacy_fingerprints(self):
+        fingerprint = "c" * 64
+        configured = policy(
+            [], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"tv|国产剧": fingerprint},
+        )
+        self.assertEqual(configured["priority_groups"], {"📺国产剧": "📺国产剧"})
+        self.assertEqual(configured["priority_group_fingerprints"], {"📺国产剧": fingerprint})
+
     def test_round_trip_multipart_and_out_of_order_assembly(self):
         body = {"random": [uuid.uuid4().hex for _ in range(500)]}
         parts = encode(body, "a" * 32)
@@ -200,7 +210,8 @@ class StoreTests(unittest.TestCase):
         }
         result = {
             "matched": True, "group": "📺国产剧", "fingerprint": fingerprint,
-            "media_type": "tv", "order": 99, "priority": 2,
+            "media_type": "tv", "category": "国产剧",
+            "order": 99, "priority": 2,
         }
         with patch("resourceflow.shared_coordinator.evaluate_priority_context", return_value=result) as evaluate:
             response = self.send(
@@ -214,6 +225,7 @@ class StoreTests(unittest.TestCase):
         stored = self.store.recent()[0]
         self.assertEqual((stored["priority_group"], stored["priority_order"]), ("📺国产剧", 99))
         self.assertEqual(stored["priority_fingerprint"], fingerprint)
+        self.assertEqual(stored["media_category"], "国产剧")
 
     def test_priority_evaluation_failure_does_not_create_a_claim(self):
         self.store = CoordinatorStore(

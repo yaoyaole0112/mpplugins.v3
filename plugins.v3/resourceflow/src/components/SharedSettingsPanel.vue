@@ -303,7 +303,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         </div>
         <strong v-if="row.mediaSummaries.length" class="shared-settings__torrent-title">{{ row.title }}</strong>
         <div class="shared-settings__meta text-caption">
-          <span>申请时间：{{ timestamp(row.created) }}</span><span>最近更新：{{ timestamp(row.updated) }}</span>
+          <span>申请时间：{{ timestamp(row.created) }}</span>
           <span v-if="row.download_started_at">下载开始：{{ timestamp(row.download_started_at) }}</span>
           <span v-if="row.slow_cancel_at">低速处理：{{ timestamp(row.slow_cancel_at) }}</span>
           <span v-if="row.timeout_at">超时处理：{{ timestamp(row.timeout_at) }}</span>

@@ -74,7 +74,7 @@ from .active_dedup import download_complete, download_files, download_state, pat
 from .channel_dedup import (
     candidate_file_specs, filename_title_aliases, is_year_season, long_title_prefix_matches, normalize_title,
     normalize_specs, parse_candidate_file, parse_channel_messages, parse_episode, parse_specs, parse_torrent_files,
-    repair_record_frame_rates, resolution_labels, same_release, specs_match,
+    repair_record_frame_rates, same_release, specs_match,
 )
 from .priority_rules import evaluate as evaluate_priority, groups_payload
 from .shared_cache import find_resource_conflict, same_media_file
@@ -292,7 +292,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.83"
+    plugin_version = "1.0.84"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -464,12 +464,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             ).douban_only_action
         except ValueError:
             self._douban_only_action = "exclude"
-        try:
-            self._domestic_drama_4k_only = ResourceFlowSettingsPayload.model_validate(
-                {"domestic_drama_4k_only": raw_config.get("domestic_drama_4k_only", False)}
-            ).domestic_drama_4k_only
-        except ValueError:
-            self._domestic_drama_4k_only = False
         for field, default in SHARED_SLOW_DOWNLOAD_DEFAULTS.items():
             try:
                 value = ResourceFlowSettingsPayload.model_validate(
@@ -833,12 +827,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 known_groups = groups_payload()
             except Exception:
                 return schemas.Response(success=False, message="无法读取 MoviePilot 优先级规则组")
-            known = {
-                f"{row['media_type']}|{row['category']}": row["name"]
-                for row in known_groups
-            }
-            if any(known.get(scope) != name for scope, name in payload.priority_groups.items()):
-                return schemas.Response(success=False, message="所选优先级规则组不存在或媒体类型/类别已变化，请重新选择")
+            known = {row["name"] for row in known_groups}
+            if any(name not in known for name in payload.priority_groups.values()):
+                return schemas.Response(success=False, message="所选 MoviePilot 优先级规则组不存在，请重新选择")
         if shared and any(row["phase"] not in {"released", "completed", "rejected"}
                           for row in self._shared_claims.values()) and (
             set(payload.attributes) != set(self._channel_dedup_attributes)
@@ -1064,8 +1055,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._show_sidebar_nav = payload.show_sidebar_nav
         if "global_torrent_blacklist_enabled" in payload.model_fields_set:
             self._global_torrent_blacklist_enabled = payload.global_torrent_blacklist_enabled
-        if "domestic_drama_4k_only" in payload.model_fields_set:
-            self._domestic_drama_4k_only = payload.domestic_drama_4k_only
         for field in GLOBAL_LIMIT_FIELDS:
             setattr(self, f"_{field}", getattr(payload, field))
         for field in GLOBAL_DYNAMIC_DELETE_FIELDS:
@@ -1223,7 +1212,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "enabled": bool(getattr(self, "_enabled", False)),
             "show_sidebar_nav": bool(getattr(self, "_show_sidebar_nav", True)),
             "global_torrent_blacklist_enabled": bool(getattr(self, "_global_torrent_blacklist_enabled", False)),
-            "domestic_drama_4k_only": bool(getattr(self, "_domestic_drama_4k_only", False)),
             "channel_dedup_enabled": bool(getattr(self, "_channel_dedup_enabled", False)),
             "channel_dedup_cancel_downloading": bool(getattr(self, "_channel_dedup_cancel_downloading", False)),
             "channel_dedup_inflight_enabled": True,
@@ -1754,7 +1742,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "enabled": self.get_state(),
             "show_sidebar_nav": self._show_sidebar_nav,
             "global_torrent_blacklist_enabled": bool(getattr(self, "_global_torrent_blacklist_enabled", False)),
-            "domestic_drama_4k_only": bool(getattr(self, "_domestic_drama_4k_only", False)),
             "channel_dedup": self._channel_dedup_payload(include_records=False),
             **{field: getattr(self, f"_{field}", None) for field in GLOBAL_LIMIT_FIELDS},
             **{field: getattr(self, f"_{field}", None) for field in GLOBAL_DYNAMIC_DELETE_FIELDS},
@@ -2148,8 +2135,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if category_reason:
                 logger.info(f"刷流任务 [{task.name}] {category_reason}：{torrent.title}")
             download_options = {"transfer_patterns": transfer_patterns}
-            if getattr(self, "_domestic_drama_4k_only", False):
-                download_options["category_cache"] = type_cache
             hash_string = self.__download(torrent, **download_options)
             if not hash_string:
                 report["reason_counts"]["下载预检未通过或下载器添加失败"] += 1
@@ -2257,11 +2242,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             except Exception as err:
                 logger.warning(f"MoviePilot 整理分类识别失败 {title}：{type(err).__name__}")
         return None
-
-    @staticmethod
-    def _is_domestic_drama(category: Optional[str]) -> bool:
-        kind, _, path = (category or "").partition(":")
-        return kind == "tv" and "国产剧" in path.split("/")
 
     @staticmethod
     def _explicit_download_type(values: list) -> Optional[str]:
@@ -3574,20 +3554,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             for item in files
         ):
             raise ValueError("核验文件不是暂存种子中的视频")
-        quality_selection = None
-        if getattr(self, "_domestic_drama_4k_only", False):
-            category = self._mp_download_category(torrent, category_cache if category_cache is not None else {})
-            if self._is_domestic_drama(category) or (not category and files):
-                quality_selection = self._domestic_drama_file_selection(
-                    files, torrent.title, task, description=torrent.description or "",
-                    classify_files=not category,
-                )
-                if not quality_selection:
-                    return None
-                if manual_path and manual_path not in quality_selection["accepted"]:
-                    return None
-                if quality_selection["accepted"] == quality_selection["videos"]:
-                    quality_selection = None
         identity_preselection = None
         if not task.recent_episodes_only and not manual_path and not deferred:
             audio_extensions = set(getattr(settings, "RMT_AUDIOEXT", ()) or ())
@@ -3595,16 +3561,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                           and any(Path(item["path"]).suffix.lower() in audio_extensions for item in files))
             if not audio_only:
                 identity_preselection = self._mp_identity_file_selection(
-                    files if quality_selection is None else [
-                        item for item in files if item["path"] in quality_selection["accepted"]
-                    ], torrent.title, task, torrent.description or "",
+                    files, torrent.title, task, torrent.description or "",
                 )
                 if not identity_preselection:
                     return None
-                if quality_selection:
-                    identity_preselection["videos"] = quality_selection["videos"]
-                if identity_preselection["accepted"] == identity_preselection["videos"]:
-                    identity_preselection = None
         pending_source = {
             "content": torrent_content, "task_id": task.id, "hash": expected_hash,
             "title": torrent.title, "torrent": self._pending_torrent_snapshot(torrent),
@@ -3613,9 +3573,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：无法读取共享审批所需的种子文件清单")
             return None
         recent_selection = identity_preselection
-        if (deferred and quality_selection
-                and quality_selection["accepted"] != quality_selection["videos"]):
-            recent_selection = quality_selection
         if task.recent_episodes_only and not (manual_path and manual_recent_screened):
             recent_selection = self._recent_episode_file_selection(
                 torrent_content,
@@ -3626,12 +3583,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 pending_source,
                 only_path=manual_path,
                 title_description=torrent.description or "",
-                eligible_paths=quality_selection["accepted"] if quality_selection else None,
+                eligible_paths=None,
             )
-            if recent_selection and quality_selection:
-                recent_selection["accepted"] = set(recent_selection["accepted"]) & quality_selection["accepted"]
-                if not recent_selection["accepted"]:
-                    return None
             if recent_selection and prevalidated_recent_paths is not None:
                 recent_selection = {
                     **recent_selection,
@@ -3646,8 +3599,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if (getattr(self, "_channel_dedup_priority_groups", {})
                 and not self._shared_participates(task)):
             eligible_paths = (
-                recent_selection.get("accepted") if recent_selection
-                else quality_selection.get("accepted") if quality_selection else None
+                recent_selection.get("accepted") if recent_selection else None
             )
             priority_selection = self._priority_rule_file_selection(
                 files, torrent, task,
@@ -4990,6 +4942,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     "priority_order": priority["order"],
                     "priority_level": priority["priority"],
                     "priority_fingerprint": priority["fingerprint"],
+                    "media_category": priority.get("category", ""),
                 })
             if (candidate and (
                 not getattr(MetaInfo(item["path"].rsplit("/", 1)[-1]), "episode_group", None)
@@ -5140,7 +5093,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 if previous.get("priority_group") and same_media_file(
                     candidate, previous, identity_rules=rules,
                 ):
-                    for key in ("priority_group", "priority_order", "priority_level", "priority_fingerprint"):
+                    for key in ("priority_group", "priority_order", "priority_level", "priority_fingerprint",
+                                "media_category"):
                         if key in previous:
                             candidate[key] = previous[key]
                     return
@@ -6083,40 +6037,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             )
             return None
         return {"accepted": accepted, "priority_by_path": priorities}
-
-    def _domestic_drama_file_selection(
-        self, files: list, title: str, task, *, description: str = "", classify_files: bool = False,
-    ) -> Optional[dict]:
-        """Filter by file resolution first; a mixed pack cannot establish unknown file quality."""
-        per_file = {
-            path: set(resolution_labels(path.replace("\\", "/").rsplit("/", 1)[-1]))
-            for item in files if self._video_file(path := item["path"])
-        }
-        title_labels = set(resolution_labels(title))
-        conflicting_pack = any(int(label[:-1]) < 2160 for labels in per_file.values() for label in labels)
-        accepted = set()
-        title_cache = {}
-        for path, labels in per_file.items():
-            specs = labels or (title_labels if not conflicting_pack else set())
-            if specs and all(int(label[:-1]) >= 2160 for label in specs):
-                accepted.add(path)
-                continue
-            if classify_files:
-                _, media, _, _, _ = self._mp_file_recognition(
-                    path, standard_only=False, title_hint=title,
-                    title_hint_description=description, title_cache=title_cache,
-                )
-                if not self._is_domestic_drama(self._mp_media_category(media, path)):
-                    accepted.add(path)
-                    continue
-            detail = " / ".join(sorted(specs)) or "分辨率未确认"
-            logger.info(f"刷流任务 [{task.name}] 国产剧清晰度过滤 {path}：{detail}，仅下载 2160p 及以上")
-        if classify_files and not per_file:
-            return {"accepted": set(), "videos": set()}
-        if not accepted:
-            logger.info(f"刷流任务 [{task.name}] 排除种子 {title}：没有确认达到 2160p 的视频文件")
-            return None
-        return {"accepted": accepted, "videos": set(per_file)}
 
     def _recent_episode_file_selection(
         self, torrent_content: Union[str, bytes], title: str, days: int = 3,

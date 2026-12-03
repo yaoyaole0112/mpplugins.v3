@@ -59,25 +59,18 @@ def rule_fingerprint(group, filter_module: FilterModule) -> str:
 
 
 def selected_fingerprints(selected_groups: dict[str, str]) -> dict[str, str]:
-    """Fingerprint every explicitly selected group for shared-policy compatibility."""
+    """Fingerprint every explicitly selected group by its stable display name."""
     if not selected_groups:
         return {}
     filter_module = FilterModule()
     filter_module.init_module()
     groups = RuleHelper.get_rule_groups()
     result = {}
-    for scope, name in selected_groups.items():
+    for name in set(selected_groups.values()):
         matches = [group for group in groups if getattr(group, "name", None) == name]
         if len(matches) != 1:
             raise ValueError(f"MoviePilot 优先级规则组不存在或名称重复：{name}")
-        group = matches[0]
-        group_scope = group_key(
-            str(getattr(group, "media_type", None) or ""),
-            str(getattr(group, "category", None) or ""),
-        )
-        if group_scope != scope:
-            raise ValueError(f"MoviePilot 优先级规则组媒体类别已变化：{name}")
-        result[scope] = rule_fingerprint(group, filter_module)
+        result[name] = rule_fingerprint(matches[0], filter_module)
     return result
 
 
@@ -100,58 +93,53 @@ def evaluate(
                                  getattr(classified_media, "type", "")) or "")
         category = str(getattr(classified_media, "category", "") or "")
         media_kind = {"电视剧": "tv", "tv": "tv", "电影": "movie", "movie": "movie"}.get(media_type.lower())
-        selected_name = (
-            selected_groups.get(group_key(media_type, category))
-            or selected_groups.get(group_key(media_type, ""))
-            or selected_groups.get(group_key("", ""))
-        )
-        if not selected_name:
+        selected_names = sorted(set(selected_groups.values()))
+        if not selected_names:
             return None
 
         cache = group_cache if group_cache is not None else {}
-        if selected_name in cache:
-            group, filter_module, fingerprint = cache[selected_name]
-        else:
-            groups = [
-                group for group in RuleHelper.get_rule_groups()
-                if getattr(group, "name", None) == selected_name
-            ]
-            group = groups[0] if len(groups) == 1 else None
-            if not group:
-                return None
-            filter_module = FilterModule()
-            filter_module.init_module()
-            # An explicitly selected group must actually apply to this media.
-            applicable = filter_module.rulehelper.get_rule_group_by_media(
-                media=classified_media, group_names=[selected_name],
-            )
-            if not applicable:
-                return None
-            fingerprint = rule_fingerprint(group, filter_module)
-            cache[selected_name] = (group, filter_module, fingerprint)
-
-        torrent = TorrentInfo(**torrent_fields)
-        matched = filter_module.filter_torrents([selected_name], [torrent], classified_media)
-        if not matched:
+        filter_module_for_lookup = FilterModule()
+        filter_module_for_lookup.init_module()
+        groups = [
+            group for group in RuleHelper.get_rule_groups()
+            if getattr(group, "name", None) in selected_names
+        ]
+        applicable = filter_module_for_lookup.rulehelper.get_rule_group_by_media(
+            media=classified_media, group_names=selected_names,
+        )
+        applicable_names = {
+            str(getattr(group, "name", "") or "") for group in (applicable or [])
+        }
+        evaluations = []
+        for group in groups:
+            selected_name = str(getattr(group, "name", "") or "")
+            if selected_name not in applicable_names:
+                continue
+            if selected_name in cache:
+                _, filter_module, fingerprint = cache[selected_name]
+            else:
+                filter_module = FilterModule()
+                filter_module.init_module()
+                fingerprint = rule_fingerprint(group, filter_module)
+                cache[selected_name] = (group, filter_module, fingerprint)
+            torrent = TorrentInfo(**torrent_fields)
+            matched = filter_module.filter_torrents([selected_name], [torrent], classified_media)
+            if not matched:
+                continue
+            raw_order = getattr(matched[0], "pri_order", None)
+            if type(raw_order) is int and 1 <= raw_order <= 100:
+                evaluations.append((raw_order, selected_name, fingerprint))
+        if not evaluations:
             return {
                 "matched": False,
-                "group": selected_name,
-                "fingerprint": fingerprint,
+                "group": "",
+                "fingerprint": "",
                 "media_type": media_kind,
                 "category": category,
-                "reason": "未命中所选 MoviePilot 优先级规则组",
+                "reason": "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
             }
         # MoviePilot uses 100 for P1, 99 for P2, etc.; higher values are better.
-        raw_order = getattr(matched[0], "pri_order", None)
-        if type(raw_order) is not int or not 1 <= raw_order <= 100:
-            return {
-                "matched": False,
-                "group": selected_name,
-                "fingerprint": fingerprint,
-                "media_type": media_kind,
-                "category": category,
-                "reason": "MoviePilot 未返回有效优先级",
-            }
+        raw_order, selected_name, fingerprint = max(evaluations, key=lambda item: (item[0], item[1]))
         return {
             "matched": True,
             "group": selected_name,

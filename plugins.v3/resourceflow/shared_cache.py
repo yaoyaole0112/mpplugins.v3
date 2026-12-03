@@ -14,7 +14,7 @@ from .record_search import (
 from .shared_protocol import ID_PATTERN, SharedError, canonical
 
 
-SYNC_VERSION = 3
+SYNC_VERSION = 4
 SYNC_BATCH = 100
 SYNC_MAX_PARTS = 4
 ACTIVE_MAX_AGE = 120
@@ -26,7 +26,8 @@ HIGH_RESOLUTION_PACK_WAIT = "整包暂缓：等待包内其他文件的2160p/4K�
 RECORD_COLUMNS = (
     "id", "label", "title", "media_title", "site_name", "media_type", "tmdb_id",
     "media_source", "media_id", "season", "episodes", "specs", "state", "created",
-    "updated", "request_id", "file_id", "priority_group", "priority_order", "priority_fingerprint",
+    "updated", "request_id", "file_id", "media_category", "priority_group", "priority_order",
+    "priority_fingerprint",
 )
 
 

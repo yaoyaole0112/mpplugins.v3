@@ -121,7 +121,7 @@ class DownloadTypeTest(unittest.TestCase):
     def test_domestic_drama_requires_moviepilot_tv_category_and_reuses_recognition(self):
         torrent = SimpleNamespace(title="Example S01E01", category="国产剧", description="")
         task = BrushTaskConfig({"download_categories": ["tv:剧集/国产剧/古装"]})
-        self.assertFalse(ResourceFlowSettingsPayload().domestic_drama_4k_only)
+        self.assertNotIn("domestic_drama_4k_only", ResourceFlowSettingsPayload().model_dump())
         for kind, path, expected in [
             (MediaType.TV, ["剧集", "国产剧", "古装"], True),
             (MediaType.TV, ["国产动画"], False),

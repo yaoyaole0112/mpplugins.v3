@@ -180,8 +180,9 @@ class SharedRecordCacheTests(unittest.TestCase):
         old, new = [row["claim"] for row in self.reserve(dict(file_row(), media_title="剧集中文名"),
                                                           dict(file_row(2, 2), media_title=""))["approved"]]
         with self.store.connect() as db:
-            db.execute("UPDATE claims SET created=10,updated=90 WHERE id=?", (old,))
-            db.execute("UPDATE claims SET created=20,updated=30 WHERE id=?", (new,))
+            now = time.time()
+            db.execute("UPDATE claims SET created=?,updated=? WHERE id=?", (now - 60, now - 30, old))
+            db.execute("UPDATE claims SET created=?,updated=? WHERE id=?", (now - 40, now - 20, new))
         self.sync()
         first = self.cache.search(self.scope, "剧集中文名", "", 1, 1, "tv")["items"][0]
         second = self.cache.search(self.scope, "剧集中文名", "", 2, 1, "tv")["items"][0]
@@ -320,6 +321,11 @@ class SharedRecordCacheTests(unittest.TestCase):
         plugin._shared_cache = self.cache
         plugin._shared_probe = {**self.store.authority(), "policy": self.store.policy}
         plugin._shared_cache_activity = time.time()
+        plugin._channel_state_lock = threading.RLock()
+        plugin._channel_identity_cache = {}
+        plugin._channel_generation = 0
+        plugin._inflight_task_snapshot = (0, [])
+        plugin._save_config = Mock()
         plugin._channel_dedup_pack_policy = self.store.policy["rules"]["pack_policy"]
         for candidate in plugin._shared_candidates.return_value[0]:
             candidate["media_title"] = "测试剧集"

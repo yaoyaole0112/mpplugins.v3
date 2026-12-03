@@ -60,6 +60,7 @@ class CoordinatorStore:
                     media_source TEXT NOT NULL DEFAULT 'themoviedb', media_id TEXT NOT NULL DEFAULT '',
                     season INTEGER, episodes TEXT NOT NULL, specs TEXT NOT NULL,
                     title TEXT NOT NULL, media_title TEXT NOT NULL DEFAULT '', site_name TEXT NOT NULL DEFAULT '',
+                    media_category TEXT NOT NULL DEFAULT '',
                     priority_group TEXT NOT NULL DEFAULT '', priority_order INTEGER,
                     priority_fingerprint TEXT NOT NULL DEFAULT '',
                     state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
@@ -87,6 +88,8 @@ class CoordinatorStore:
                 db.execute("ALTER TABLE claims ADD COLUMN media_title TEXT NOT NULL DEFAULT ''")
             if "site_name" not in columns:
                 db.execute("ALTER TABLE claims ADD COLUMN site_name TEXT NOT NULL DEFAULT ''")
+            if "media_category" not in columns:
+                db.execute("ALTER TABLE claims ADD COLUMN media_category TEXT NOT NULL DEFAULT ''")
             if "media_source" not in columns:
                 db.execute("ALTER TABLE claims ADD COLUMN media_source TEXT NOT NULL DEFAULT 'themoviedb'")
             if "media_id" not in columns:
@@ -112,7 +115,7 @@ class CoordinatorStore:
                 END;
                 DROP TRIGGER IF EXISTS claim_changes_update;
                 CREATE TRIGGER claim_changes_update AFTER UPDATE OF
-                    id,group_id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,
+                    id,group_id,label,title,media_title,site_name,media_category,media_type,tmdb_id,media_source,media_id,
                     season,episodes,specs,priority_group,priority_order,priority_fingerprint,
                     state,created,updated,request_id,file_id ON claims BEGIN
                     INSERT OR REPLACE INTO claim_changes(group_id,claim_id)
@@ -281,11 +284,7 @@ class CoordinatorStore:
                         "reason": "协调端 MoviePilot 媒体类型与候选身份不一致",
                     })
                     continue
-                expected_fingerprint = next((
-                    self.policy["priority_group_fingerprints"].get(scope)
-                    for scope, name in self.policy["priority_groups"].items()
-                    if name == result.get("group")
-                ), None)
+                expected_fingerprint = self.policy["priority_group_fingerprints"].get(result.get("group"))
                 if (type(result.get("order")) is not int or not 1 <= result["order"] <= 100
                         or result.get("priority") != 101 - result["order"]
                         or result.get("fingerprint") != expected_fingerprint):
@@ -299,6 +298,7 @@ class CoordinatorStore:
                     priority_order=result["order"],
                     priority_fingerprint=result["fingerprint"],
                     priority_level=result["priority"],
+                    media_category=result.get("category", ""),
                 )
             scope = (item["media_type"], item["season"])
             if scope not in rows_by_scope:
@@ -325,6 +325,7 @@ class CoordinatorStore:
                 media_source=item["media_source"], media_id=item["media_id"],
                 season=item["season"], episodes=canonical(item["episodes"]), specs=canonical(item["specs"]),
                 title=item["title"], media_title=item["media_title"], site_name=site_name,
+                media_category=item.get("media_category", ""),
                 priority_group=item.get("priority_group", ""),
                 priority_order=item.get("priority_order"),
                 priority_fingerprint=item.get("priority_fingerprint", ""),
@@ -338,6 +339,7 @@ class CoordinatorStore:
                     priority_order=item["priority_order"],
                     priority_level=item["priority_level"],
                     priority_fingerprint=item["priority_fingerprint"],
+                    media_category=item.get("media_category", ""),
                 )
             approved.append(approved_row)
         if wait_for_2160p:
@@ -352,13 +354,13 @@ class CoordinatorStore:
             db.execute(
                 "INSERT INTO claims "
                 "(id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,media_source,media_id,"
-                "season,episodes,specs,title,media_title,site_name,priority_group,priority_order,"
+                "season,episodes,specs,title,media_title,site_name,media_category,priority_group,priority_order,"
                 "priority_fingerprint,state,created,updated) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 tuple(row[key] for key in (
                     "id", "group_id", "sender", "instance", "label", "request_id", "file_id", "media_type",
                     "tmdb_id", "media_source", "media_id", "season", "episodes", "specs", "title",
-                    "media_title", "site_name", "priority_group", "priority_order",
+                    "media_title", "site_name", "media_category", "priority_group", "priority_order",
                     "priority_fingerprint", "state", "created", "updated",
                 )),
             )
@@ -526,15 +528,16 @@ class CoordinatorStore:
                     db.execute(
                         "INSERT INTO claims "
                         "(id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,media_source,media_id,"
-                        "season,episodes,specs,title,media_title,site_name,priority_group,priority_order,"
+                        "season,episodes,specs,title,media_title,site_name,media_category,priority_group,priority_order,"
                         "priority_fingerprint,state,created,updated) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (claim, self.group, sender, instance, str(body.get("label") or instance[:8])[:80],
                          source.get("original_request") or request_id, source.get("original_file") or item["id"],
                          item["media_type"], item["tmdb_id"] or 0, item["media_source"], item["media_id"],
                          item["season"], canonical(item["episodes"]),
                          canonical(item["specs"]), item["title"], item["media_title"],
-                         site_label(source.get("site_name")), item.get("priority_group", ""),
+                         site_label(source.get("site_name")), item.get("media_category", ""),
+                         item.get("priority_group", ""),
                          item.get("priority_order"), item.get("priority_fingerprint", ""), "completed",
                          completed_at, time.time()))
             if name := site_label(source.get("site_name")):
@@ -651,6 +654,10 @@ class CoordinatorStore:
         media_title = row.get("media_title", "")
         if not isinstance(media_title, str):
             raise SharedError("媒体显示名称无效")
+        media_category = row.get("media_category", "")
+        if not isinstance(media_category, str):
+            media_category = ""
+        media_category = media_category[:120]
         priority_context = row.get("priority_context")
         if priority_context is not None:
             allowed_context = {
@@ -672,7 +679,8 @@ class CoordinatorStore:
         return {"id": row["id"], "media_type": media_type, "tmdb_id": tmdb_id,
                 "media_source": media_source, "media_id": media_id, "season": season,
                 "episodes": episodes, "specs": specs, "title": str(row.get("title", ""))[:160],
-                "media_title": media_title[:120], "priority_context": priority_context,
+                "media_title": media_title[:120], "media_category": media_category,
+                "priority_context": priority_context,
                 "priority_title": priority_title}
 
     def _update(self, db, sender, instance, body):
@@ -714,7 +722,7 @@ class CoordinatorStore:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,"
-                "season,episodes,specs,state,created,updated,priority_group,priority_order,priority_fingerprint "
+                "season,episodes,specs,state,created,updated,media_category,priority_group,priority_order,priority_fingerprint "
                 "FROM claims WHERE group_id=? AND created>=? "
                 "ORDER BY updated DESC LIMIT ?",
                 (self.group, cutoff, min(int(limit), 100)),

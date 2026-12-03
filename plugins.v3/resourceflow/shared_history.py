@@ -79,6 +79,7 @@ def completion_rows(records, attributes, *, allow_missing_linked=False):
                 "specs": stored_specs,
                 "title": str(record.get("title") or record.get("path") or record.get("file_key") or "")[-160:],
                 "media_title": str(record.get("media_title") or "")[:120],
+                "media_category": str(record.get("media_category") or "")[:120],
                 "completed_at": timestamp,
             }
             priority_group = record.get("priority_group")
