@@ -228,6 +228,7 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin._local_upload_target = "/another-target"
         self.remote["path"] = f"/another-target/{path.name}"
         self.storage.oper.get_item_strict.return_value = dict(self.remote)
+        calls_before = self.storage.oper.get_item_strict.call_count
         with patch.object(self.plugin, "_send_telegram", return_value=True) as normal, \
                 patch.object(self.plugin, "_send_telegram_user", return_value=True) as ordinary:
             self.plugin._process_file(path)
@@ -236,8 +237,10 @@ class LocalUploadTests(unittest.TestCase):
         self.assertTrue(self.records()[str(path)]["upload_verified"])
         self.assertTrue(self.records()[str(path)]["telegram_sent"])
         self.assertTrue(self.records()[str(path)]["ordinary_upload_telegram_sent"])
+        self.assertTrue(self.records()[str(path)]["upload_terminal"])
+        self.assertEqual(self.storage.oper.get_item_strict.call_count, calls_before)
 
-    def test_cloud_rename_changes_link_and_requires_new_delivery(self):
+    def test_settings_mode_change_does_not_reprocess_delivered_link(self):
         self.configure(telegram_enabled=True, telegram_chat_id="@target")
         path = self.sample()
         with patch.object(self.plugin, "_send_telegram", return_value=True):
@@ -252,8 +255,7 @@ class LocalUploadTests(unittest.TestCase):
         )
         with patch.object(self.plugin, "_send_telegram", return_value=True) as sender:
             self.plugin._process_file(path)
-        sender.assert_called_once()
-        self.assertIn("|renamed.mkv|", sender.call_args.args[1])
+        sender.assert_not_called()
         self.assertTrue(self.records()[str(path)]["telegram_sent"])
 
     def test_mp_receipt_target_change_replaces_stale_verified_target(self):
@@ -322,24 +324,74 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin.scan(upload_only=True)
         self.assertIn(str(path), self.plugin._pending)
 
-    def test_new_destination_account_or_mode_still_queues_completed_source(self):
-        self.configure()
+    def test_completed_upload_is_not_reopened_by_destination_account_or_mode_changes(self):
+        self.configure(telegram_enabled=True, telegram_chat_id="@target")
         path = self.sample()
-        self.plugin._process_file(path)
+        with patch.object(self.plugin, "_send_telegram", return_value=True):
+            self.plugin._process_file(path)
         self.plugin._local_upload_target = "/another"
         self.plugin._queue_event(path)
-        self.assertIn(str(path), self.plugin._pending)
-        self.plugin._pending.clear()
+        self.assertNotIn(str(path), self.plugin._pending)
         self.plugin._local_upload_target = "/upload"
         self.storage.oper.client.user_id = 456
         self.plugin._queue_event(path)
-        self.assertIn(str(path), self.plugin._pending)
-        self.plugin._pending.clear()
+        self.assertNotIn(str(path), self.plugin._pending)
         self.storage.oper.client.user_id = 123
         self.plugin._local_upload_mode = "clouddrive"
         with patch.object(self.plugin, "_upload_scope", return_value=self.records()[str(path)]["upload_scope"]):
             self.plugin._queue_event(path)
-        self.assertIn(str(path), self.plugin._pending)
+        self.assertNotIn(str(path), self.plugin._pending)
+        self.storage.oper.upload.assert_called_once()
+
+    def test_completed_upload_is_not_reopened_after_upload_directory_changes(self):
+        self.configure(telegram_enabled=True, telegram_chat_id="@target")
+        path = self.sample()
+        with patch.object(self.plugin, "_send_telegram", return_value=True) as send:
+            self.plugin._process_file(path)
+
+        self.plugin._local_upload_folder = str(self.root / "different-directory")
+        queued = {
+            str(path): {
+                "path": str(path),
+                "identity": self.upload_module.local_identity(path.stat()),
+                "queued_at": time.time(), "retry_at": 0, "attempts": 0,
+            }
+        }
+        self.plugin._local_upload_queue = queued
+        self.plugin._save_local_upload_queue()
+
+        with patch.object(self.plugin, "_verify_uploaded", side_effect=AssertionError("must not reverify")), \
+                patch.object(self.module, "ed2k_hash", side_effect=AssertionError("must not recompute")):
+            self.plugin._queue_event(path)
+            self.plugin._process_file(path)
+            self.plugin._load_local_upload_queue()
+
+        self.assertEqual(self.plugin._pending, {})
+        self.assertEqual(self.plugin._local_upload_queue, {})
+        self.assertEqual(json.loads(self.plugin._local_upload_queue_path().read_text()), {})
+        self.assertTrue(self.records()[str(path)]["upload_terminal"])
+        send.assert_called_once()
+        self.storage.oper.upload.assert_called_once()
+
+    def test_legacy_delivered_record_without_terminal_marker_stays_closed(self):
+        self.configure(telegram_enabled=True, telegram_chat_id="@target")
+        path = self.sample()
+        with patch.object(self.plugin, "_send_telegram", return_value=True):
+            self.plugin._process_file(path)
+        records = self.records()
+        records[str(path)].pop("upload_terminal", None)
+        self.plugin._write_results(None, self.plugin._paths()[2], records)
+        self.plugin._telegram_chat_id = "@new-target"
+        self.plugin._local_upload_folder = str(self.root / "different-directory")
+
+        with patch.object(self.plugin, "_verify_uploaded", side_effect=AssertionError("must not reverify")), \
+                patch.object(self.plugin, "_send_telegram", side_effect=AssertionError("must not resend")):
+            self.plugin._queue_event(path)
+            self.plugin._process_file(path)
+
+        self.assertEqual(self.plugin._pending, {})
+        self.assertTrue(self.records()[str(path)]["telegram_sent"])
+        self.storage.oper.upload.assert_called_once()
 
     def test_unavailable_account_does_not_drop_pending_upload(self):
         self.configure()
@@ -349,14 +401,14 @@ class LocalUploadTests(unittest.TestCase):
             self.plugin._queue_event(path)
         self.assertIn(str(path), self.plugin._pending)
 
-    def test_new_telegram_target_keeps_completed_upload_eligible_for_delivery(self):
+    def test_new_telegram_target_does_not_redeliver_completed_upload(self):
         self.configure(telegram_enabled=True, telegram_chat_id="@first")
         path = self.sample()
         with patch.object(self.plugin, "_send_telegram", return_value=True) as send:
             self.plugin._process_file(path)
             self.plugin._telegram_chat_id = "@first,@second"
             self.plugin.scan(upload_only=True)
-        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_count, 1)
         self.storage.oper.upload.assert_called_once()
         self.assertTrue(self.records()[str(path)]["telegram_sent"])
 
@@ -372,7 +424,7 @@ class LocalUploadTests(unittest.TestCase):
         self.assertNotIn(str(path), self.plugin._pending)
         self.assertTrue(self.records()[str(path)]["upload_verified"])
 
-    def test_new_ordinary_forward_target_is_not_filtered_out(self):
+    def test_new_ordinary_forward_target_does_not_redeliver_completed_link(self):
         self.configure(ordinary_upload_telegram_enabled=True, ordinary_upload_telegram_targets="@first")
         path = self.sample()
         with patch.object(self.plugin, "_send_telegram_user", return_value=True) as send:
@@ -381,7 +433,7 @@ class LocalUploadTests(unittest.TestCase):
             self.assertEqual(self.plugin._pending, {})
             self.plugin._ordinary_upload_telegram_targets = "@first,@second"
             self.plugin._queue_event(path)
-        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_count, 1)
         self.storage.oper.upload.assert_called_once()
 
     def test_new_local_or_cloud_delete_setting_is_not_filtered_out(self):

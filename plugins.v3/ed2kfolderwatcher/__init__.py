@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.32"
+    plugin_version = "1.22.33"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -853,30 +853,20 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         eligible = [(key, context, records.get(key)) for key, context in entries]
         eligible = [(key, context, record) for key, context, record in eligible if record
                     and (not context.get("link") or context["link"] == record.get("link"))
-                    and (not record.get("upload_mode") or record.get("upload_verified"))]
+                    and (not record.get("upload_mode") or record.get("upload_verified"))
+                    and not (
+                        record.get("upload_mode")
+                        and record.get("upload_terminal") is True
+                    )]
         now = time.time()
         link_due = []
         orphan_due = []
         waiting = []
-        try:
-            normal_target_key = self._telegram_target_key() if self._telegram_enabled else ""
-        except ValueError:
-            normal_target_key = ""
-        try:
-            orphan_target_key = (
-                self._ordinary_upload_telegram_target_key()
-                if self._ordinary_upload_telegram_enabled or self._instant_upload_telegram_enabled else ""
-            )
-        except ValueError:
-            orphan_target_key = ""
         now_monotonic = time.monotonic()
         for key, context, record in eligible:
-            normal_pending = self._telegram_enabled and (
-                not record.get("telegram_sent") or record.get("telegram_target") != normal_target_key
-            )
+            normal_pending = self._telegram_enabled and not record.get("telegram_sent")
             orphan_pending = self._orphan_delivery_enabled(record) and (
                 not record.get("ordinary_upload_telegram_sent")
-                or record.get("ordinary_upload_telegram_target") != orphan_target_key
             )
             if normal_pending:
                 if now_monotonic >= context.get("link_due_at", 0):
@@ -928,6 +918,12 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         and not record.get("ordinary_upload_telegram_sent")):
                     failed.append(context)
                     continue
+                if not self._telegram_enabled and record.get("ordinary_upload_telegram_sent"):
+                    record.update(
+                        upload_terminal=True,
+                        upload_state="verified",
+                        upload_note="ED2K链接已成功投递；任务已终态，后续配置变更不会重新处理",
+                    )
                 if self._local_upload_delete_cloud_copy and not record.get("upload_cloud_copy_deleted"):
                     self._delete_uploaded_cloud_copy(record, output, cache_path, records)
                 if self._local_upload_delete_source and (
@@ -1314,6 +1310,13 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
                 recovery = {"records": records}
             record = recovery["records"].get(str(path.resolve()))
+            if self._local_upload_terminal(record, path, stat):
+                if record.get("upload_terminal") is not True:
+                    record["upload_terminal"] = True
+                    self._write_results(None, self._paths()[2], recovery["records"])
+                self._discard_pending_event(str(path.resolve()))
+                self._remove_local_upload_queue(str(path.resolve()))
+                return
             if self._upload_root_for(path):
                 key = str(path.resolve())
                 failure = self._retry_failures.get(key)
@@ -2563,6 +2566,15 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             folder, output, cache_path = self._paths()
             output = output if self._output_enabled else None
             stat = path.stat()
+            records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+            key = str(path.resolve())
+            record = records.get(key)
+            if self._local_upload_terminal(record, path, stat):
+                if record.get("upload_terminal") is not True:
+                    record["upload_terminal"] = True
+                    self._write_results(output, cache_path, records)
+                self._remove_local_upload_queue(key)
+                return
             if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
                 return
             if self._task_cancelled(str(path), (stat.st_size, stat.st_mtime_ns, stat.st_ino)):
@@ -2593,9 +2605,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if self._upload_root_for(path):
                 self._process_local_upload(path, stat, output, cache_path)
                 return
-            records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
-            key = str(path.resolve())
-            record = records.get(key)
             if record and record.get("upload_mode") and not record.get("upload_verified"):
                 return
             signature = (stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_dev)

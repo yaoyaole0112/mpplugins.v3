@@ -137,7 +137,27 @@ class LocalUploadMixin:
     def _local_upload_queue_path(self):
         return Path(self.get_data_path()) / "local_upload_queue.json"
 
+    def _local_upload_terminal(self, record, path=None, stat=None):
+        if not record or not (
+            record.get("upload_terminal") is True or record.get("telegram_sent") is True
+        ):
+            return False
+        if path is not None and stat is not None:
+            if not self._local_upload_identity_matches(path, stat, record.get("local_identity")):
+                return False
+            if record.get("upload_mode") == "mp" and self._local_upload_mode == "mp":
+                receipt = self._mp_upload_receipt(path, stat)
+                uploaded = record.get("upload_cloud_item") or {}
+                if receipt and any(
+                    str(receipt["item"].get(field)) != str(uploaded.get(field))
+                    for field in ("storage", "fileid", "path", "name", "size")
+                ):
+                    return False
+        return True
+
     def _local_upload_complete(self, path, stat, record, scope):
+        if self._local_upload_terminal(record):
+            return True
         if not self._local_upload_verification_complete(path, stat, record, scope):
             return False
         if self._telegram_enabled and (
@@ -234,6 +254,13 @@ class LocalUploadMixin:
             except OSError:
                 restored[key] = item
                 continue
+            record = records.get(key)
+            if self._local_upload_terminal(record, path, stat):
+                if not record.get("upload_terminal"):
+                    record["upload_terminal"] = True
+                    changed = True
+                changed = self._settle_local_upload_record(record) or changed
+                continue
             if (
                 key != str(path.resolve())
                 or not self._local_upload_identity_matches(path, stat, item["identity"])
@@ -245,7 +272,6 @@ class LocalUploadMixin:
             if item["identity"] != local_identity(stat):
                 item["identity"] = local_identity(stat)
                 changed = True
-            record = records.get(key)
             if self._local_upload_recovery_complete(path, stat, record, recovery):
                 changed = self._settle_local_upload_record(record) or changed
                 continue
@@ -758,6 +784,7 @@ class LocalUploadMixin:
             upload_state="verifying",
             upload_note="MP最新上传回执目标已变化，重新核验网盘副本",
         )
+        record.pop("upload_terminal", None)
         if receipt_kind in {"instant", "ordinary"}:
             record["upload_kind"] = receipt_kind
         link = record.get("link")
@@ -789,12 +816,19 @@ class LocalUploadMixin:
     def _process_local_upload(self, path, stat, output, cache_path, upload_worker=False):
         from . import ed2k_link
         key = str(path.resolve())
+        records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+        record = records.get(key)
+        if self._local_upload_terminal(record, path, stat):
+            if not record.get("upload_terminal"):
+                record["upload_terminal"] = True
+                self._write_results(output, cache_path, records)
+            self._remove_local_upload_queue(key)
+            return
         receipt = None
         if self._local_upload_mode == "mp":
             receipt = self._mp_upload_receipt(path, stat)
             if receipt is None:
                 return
-        records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
         record, records = self._prepare_local_upload(path, stat, records, key, output, cache_path)
         storage = self._upload_storage()
         scope = self._upload_scope(storage)
@@ -1039,6 +1073,15 @@ class LocalUploadMixin:
             if self._local_upload_mode == "mp":
                 raise CloudError("MP整理上传及网盘内容校验已确认，Telegram尚未全部投递成功；重试仅补发，不重新上传")
             raise CloudError(f"{self._upload_label()}上传已确认，Telegram尚未全部投递成功；重试仅补发，不重复上传")
+        if record.get("telegram_sent") or (
+            not self._telegram_enabled and record.get("ordinary_upload_telegram_sent")
+        ):
+            record.update(
+                upload_terminal=True,
+                upload_state="verified",
+                upload_note="ED2K链接已成功投递；任务已终态，后续配置变更不会重新处理",
+            )
+            self._write_results(output, cache_path, records)
         if self._local_upload_delete_cloud_copy and not record.get("upload_cloud_copy_deleted"):
             self._delete_uploaded_cloud_copy(record, output, cache_path, records)
         if self._local_upload_delete_source and (
