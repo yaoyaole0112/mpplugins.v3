@@ -1,4 +1,19 @@
 {
+  "MediaInfoRenameEnhancer": {
+    "name": "MediaInfo命名增强",
+    "description": "为整理模板补充媒体参数和全部内封字幕语言，支持中文字幕标签",
+    "labels": "文件整理,重命名,MediaInfo",
+    "version": "1.1.0",
+    "author": "annanygy",
+    "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
+    "release": false,
+    "system_version": ">=3.0.0",
+    "level": 1,
+    "history": {
+      "v1.1.0": "修复内封字幕仅保留中英文或前两种的问题，miSubtitle 输出全部去重后的语言码，新增 miSubtitleZh 中文标签。",
+      "v1.0.0": "上游初版：在重命名模板渲染前读取 MediaInfo 并注入技术字段。"
+    }
+  },
   "DirectoryRename": {
     "name": "目标目录重命名",
     "description": "按目标存储和目录为电影、电视剧选择独立模板，保留原生整理计划及媒体库文件反查。",
