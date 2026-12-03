@@ -95,8 +95,17 @@ class SharedResourceMixin:
 
     def _local_shared_policy(self):
         priority_groups = getattr(self, "_channel_dedup_priority_groups", {})
+        shared = getattr(self, "_shared_settings", None)
+        probe_policy = (getattr(self, "_shared_probe", None) or {}).get("policy")
+        if shared and not shared.host_coordinator and isinstance(probe_policy, dict):
+            return probe_policy
         try:
-            fingerprints = selected_fingerprints(priority_groups)
+            if shared and not shared.host_coordinator:
+                fingerprints = getattr(self, "_shared_priority_fingerprints", None)
+                if fingerprints is None:
+                    fingerprints = self.get_data("shared_priority_fingerprints") or {}
+            else:
+                fingerprints = selected_fingerprints(priority_groups)
         except Exception as error:
             raise SharedError(f"本机 MoviePilot 优先级规则组不可用：{type(error).__name__}") from None
         return policy(
@@ -110,18 +119,13 @@ class SharedResourceMixin:
         if not isinstance(value, dict) or "rules" not in value:
             raise SharedError("协调端尚不支持统一资源规则，请将协调端更新至 1.0.3 或以上")
         priority_groups = value.get("priority_groups", {})
-        try:
-            local_fingerprints = selected_fingerprints(priority_groups)
-        except Exception as error:
-            raise SharedError(
-                f"本机缺少协调端指定的 MoviePilot 优先级规则组：{type(error).__name__}"
-            ) from None
-        if local_fingerprints != value.get("priority_group_fingerprints", {}):
-            raise SharedError("本机 MoviePilot 优先级规则组与协调端不一致，请同步规则后重试")
+        if value.get("priority_authority") != "coordinator":
+            raise SharedError("协调端尚未启用集中式优先级评估，请先更新协调端插件")
+        coordinator_fingerprints = value.get("priority_group_fingerprints", {})
         expected = policy(
             value.get("attributes", []), value.get("size_tolerance_pct", 5), value["rules"],
             value.get("identity_aliases", {}), value.get("movie_identity_aliases", {}),
-            priority_groups, local_fingerprints,
+            priority_groups, coordinator_fingerprints,
         )
         if expected != value:
             raise SharedError("协调端规则版本或内容无效，请更新双方插件")
@@ -129,12 +133,24 @@ class SharedResourceMixin:
                if key != "unknown_policy"):
             raise SharedError("协调端仍使用可配置资源规则，请先更新协调端")
         current = self._local_shared_policy() if (
-            self._channel_dedup_attributes or getattr(self, "_channel_dedup_priority_groups", {})
+            self._shared_settings.host_coordinator
+            and (self._channel_dedup_attributes or getattr(self, "_channel_dedup_priority_groups", {}))
         ) else None
         if self._shared_settings.host_coordinator:
-            if expected != current:
+            try:
+                local_fingerprints = selected_fingerprints(priority_groups)
+            except Exception as error:
+                raise SharedError(f"协调端 MoviePilot 优先级规则组不可用：{type(error).__name__}") from None
+            local_policy = policy(
+                value.get("attributes", []), value.get("size_tolerance_pct", 5), value["rules"],
+                value.get("identity_aliases", {}), value.get("movie_identity_aliases", {}),
+                priority_groups, local_fingerprints,
+            )
+            if local_policy != expected or current and current != expected:
                 raise SharedError("协调端规则与本机设置不一致")
             return
+        self._shared_priority_fingerprints = coordinator_fingerprints
+        self.save_data("shared_priority_fingerprints", coordinator_fingerprints)
         if expected == current:
             return
         with self._channel_state_lock:
@@ -219,6 +235,8 @@ class SharedResourceMixin:
 
     def _filter_shared_record_cache(self, candidates, title):
         if not candidates:
+            return candidates, []
+        if getattr(self, "_channel_dedup_priority_groups", {}):
             return candidates, []
         self._shared_cache_activity = time.time()
         store = getattr(self, "_shared_store", None)
@@ -681,7 +699,8 @@ class SharedResourceMixin:
             "file_count": len(files), "completed": len(row.get("done") or []),
             "files": [{**{key: item.get(key) for key in
                          ("id", "path", "media_type", "tmdb_id", "media_source", "media_id",
-                          "season", "episodes")},
+                          "season", "episodes", "priority_group", "priority_order",
+                          "priority_level", "priority_fingerprint")},
                        "media_title": record_display_title(item, titles or {}, row["title"]),
                        "specs": normalize_specs(item.get("specs") or {}),
                        "decision": "approved" if item.get("id") in approved else
@@ -716,8 +735,7 @@ class SharedResourceMixin:
             "requests": [self._shared_request_status(row, sites=sites)
                          for row in sorted(
                              (row for row in claims
-                              if (row.get("created") or 0) >= time.time() - 30 * 24 * 60 * 60
-                              or row.get("phase") in self._shared_active_phases()),
+                              if (row.get("created") or 0) >= time.time() - 5 * 24 * 60 * 60),
                              key=lambda row: row.get("updated", 0), reverse=True,
                          )[:100]],
             "records": self._shared_store.recent() if self._shared_store else [],
@@ -768,13 +786,12 @@ class SharedResourceMixin:
                 rows = [self._shared_request_status(row, titles, sites) for row in self._shared_claims.values()]
             owners = set()
             filtered = []
-            history_cutoff = time.time() - 30 * 24 * 60 * 60
+            history_cutoff = time.time() - 5 * 24 * 60 * 60
             for row in rows:
                 owners.update(record_owners(row))
-                phase = row.get("phase")
-                if ((row.get("created") or 0) < history_cutoff
-                        and phase not in self._shared_active_phases()):
+                if (row.get("created") or 0) < history_cutoff:
                     continue
+                phase = row.get("phase")
                 matches_status = (not status or phase == status
                                   or status == "queued" and phase == "awaiting_start")
                 if (matches_status and matches_media_type(row, media_type)
@@ -1132,13 +1149,33 @@ class SharedResourceMixin:
                     "priority_level": priority["priority"],
                     "priority_fingerprint": priority["fingerprint"],
                 })
+            if candidate and media:
+                media_kind = self._mp_media_type(media)
+                media_type_name = {"tv": "电视剧", "movie": "电影"}.get(media_kind)
+                if media_type_name:
+                    media_source = getattr(media, "media_source", None)
+                    candidate["priority_context"] = {
+                        "type": media_type_name,
+                        "title": str(getattr(media, "title", "") or "")[:200],
+                        "en_title": str(getattr(media, "en_title", "") or "")[:200],
+                        "year": str(getattr(media, "year", "") or "")[:20],
+                        "tmdb_id": self._mp_tmdb_id(media),
+                        "media_id": str(getattr(media, "media_id", "") or "")[:64],
+                        "media_source": str(getattr(media_source, "value", media_source) or "")[:40],
+                        "category": str(getattr(media, "category", "") or "")[:200],
+                        "library_category": str(getattr(media, "library_category", "") or "")[:200],
+                        "metadata_category": str(getattr(media, "metadata_category", "") or "")[:200],
+                    }
+            if getattr(self, "_channel_dedup_priority_groups", {}) and not candidate.get("priority_context"):
+                reason = reason or "MoviePilot 未提供协调端优先级评估所需的媒体上下文"
             if (not reason and candidate.get("media_source") == "douban"
                     and getattr(self, "_douban_only_action", "exclude") != "download"):
                 reason = "仅豆瓣可识别，按全局策略排除过滤"
             if not reason:
                 missing_specs = [
                     field for field in self._channel_dedup_attributes if not candidate["specs"].get(field)
-                ] if not candidate.get("priority_group") else []
+                ] if not (candidate.get("priority_group")
+                          or getattr(self, "_channel_dedup_priority_groups", {})) else []
                 if missing_specs and getattr(self, "_channel_dedup_unknown_policy", "exclude") == "exclude":
                     reason = f"缺少勾选规格：{', '.join(missing_specs)}"
                 elif missing_specs:
@@ -1152,6 +1189,7 @@ class SharedResourceMixin:
                 continue
             candidate["id"] = hashlib.sha256(item["path"].encode()).hexdigest()[:24]
             candidate["title"] = title[:160]
+            candidate["priority_title"] = f"{title} {Path(item['path']).name}"[:500]
             if not candidate.get("manual_identity"):
                 candidate["media_title"] = (
                     self._shared_media_title(candidate, display_titles, media=media)
@@ -1185,6 +1223,8 @@ class SharedResourceMixin:
         It is only a local optimization; every non-hit still goes through the
         coordinator for the cross-device atomic decision.
         """
+        if getattr(self, "_channel_dedup_priority_groups", {}):
+            return None
         identity_rules = self._local_shared_policy()
         attributes = identity_rules["attributes"]
         tolerance = identity_rules["size_tolerance_pct"]
@@ -1403,12 +1443,25 @@ class SharedResourceMixin:
                 current_policy = self._local_shared_policy()
                 request_id = uuid.uuid4().hex
                 site_name = self._shared_request_site({"site_name": site_name}, {}, task=task)
+                priority_torrent = {
+                    key: value for key, value in ((pending_source or {}).get("torrent") or {}).items()
+                    if key in {
+                        "site", "site_name", "title", "description", "size", "seeders", "peers",
+                        "grabs", "pubdate", "freedate", "uploadvolumefactor",
+                        "downloadvolumefactor", "labels", "category",
+                    }
+                }
+                priority_torrent["title"] = str(priority_torrent.get("title") or title)[:500]
+                priority_torrent["description"] = str(priority_torrent.get("description") or "")[:1000]
+                priority_torrent["labels"] = [
+                    str(label)[:120] for label in (priority_torrent.get("labels") or [])[:50]
+                ]
                 body = {"op": "reserve", "revision": current_policy["revision"],
                         "pack_policy": self._channel_dedup_pack_policy,
+                        "priority_torrent": priority_torrent,
                         "files": [{**{key: row.get(key) for key in
                                    ("id", "title", "media_type", "tmdb_id", "media_source", "media_id", "media_title",
-                                    "season", "episodes", "priority_group", "priority_order", "priority_level",
-                                    "priority_fingerprint")},
+                                    "season", "episodes", "priority_context", "priority_title")},
                                    "specs": {
                                        **{key: row["specs"].get(key) for key in current_policy["attributes"]},
                                        "resolution": row["specs"].get("resolution"),
@@ -1505,6 +1558,21 @@ class SharedResourceMixin:
             raise SharedError("协调端文件清单不完整或整包策略不一致")
         if reply.get("policy", {}).get("revision") != entry["body"]["revision"]:
             raise SharedError("协调端回复规则版本不一致")
+        files_by_id = {row["id"]: row for row in entry["files"]}
+        for row in approved:
+            if "priority_group" not in row:
+                continue
+            if (not isinstance(row.get("priority_group"), str)
+                    or type(row.get("priority_order")) is not int
+                    or type(row.get("priority_level")) is not int
+                    or row["priority_level"] != 101 - row["priority_order"]
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(row.get("priority_fingerprint", "")))):
+                raise SharedError("协调端优先级裁决信息无效")
+            files_by_id[row["id"]].update({
+                key: row[key] for key in (
+                    "priority_group", "priority_order", "priority_level", "priority_fingerprint",
+                )
+            })
         entry["approved"] = pairs
         entry["rejected"] = rejected
         entry["done"] = []

@@ -10,7 +10,7 @@ import zlib
 
 
 VERSION = 1
-POLICY_VERSION = 4
+POLICY_VERSION = 5
 MAX_BYTES = 192 * 1024
 MAX_PARTS = 96
 PART_SIZE = 2700
@@ -166,6 +166,7 @@ def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_ident
         raise SharedError("文件大小容差必须在 0 至 20 之间")
     value = {
         "version": POLICY_VERSION, "attributes": fields, "size_tolerance_pct": tolerance,
+        "priority_authority": "coordinator",
         "identity_aliases": _identity_bindings(identity_aliases),
         "movie_identity_aliases": _identity_bindings(movie_identity_aliases),
         "priority_groups": selected_groups,

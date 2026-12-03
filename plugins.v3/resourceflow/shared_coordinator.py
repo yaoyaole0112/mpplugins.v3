@@ -26,11 +26,12 @@ from .shared_history import AUTHORITY_VERSION, SITE_METADATA_VERSION, site_label
 from .shared_protocol import (
     MAX_PARTS, SharedError, canonical, decode, digest, encode, parse_part, policy,
 )
+from .priority_rules import evaluate_context as evaluate_priority_context
 
 RPC_RETENTION_SECONDS = 7 * 24 * 60 * 60
 RPC_CLEANUP_INTERVAL = 60
 RPC_CLEANUP_BATCH = 500
-HISTORY_DISPLAY_DAYS = 30
+HISTORY_DISPLAY_DAYS = 5
 
 
 class CoordinatorStore:
@@ -248,11 +249,57 @@ class CoordinatorStore:
         if self.policy.get("rules") and body["pack_policy"] != self.policy["rules"]["pack_policy"]:
             raise SharedError("整包处理策略与协调端不一致")
         site_name = site_label(body.get("site_name"))
+        priority_torrent = body.get("priority_torrent")
+        if self.policy.get("priority_groups"):
+            priority_torrent = self._priority_torrent(priority_torrent)
         approved, rejected, pending = [], [], []
         now = time.time()
         wait_for_2160p = False
         rows_by_scope = {}
+        priority_group_cache = {}
         for item in validated:
+            if self.policy.get("priority_groups"):
+                result = evaluate_priority_context(
+                    selected_groups=self.policy["priority_groups"],
+                    media_context=item.get("priority_context"),
+                    torrent_fields={
+                        **priority_torrent,
+                        "title": item.get("priority_title") or priority_torrent["title"],
+                        "size": item["specs"].get("size") or priority_torrent["size"],
+                    },
+                    group_cache=priority_group_cache,
+                )
+                if not result or not result.get("matched"):
+                    rejected.append({
+                        "id": item["id"],
+                        "reason": (result or {}).get("reason", "协调端未能评估 MoviePilot 优先级"),
+                    })
+                    continue
+                if result.get("media_type") != item["media_type"]:
+                    rejected.append({
+                        "id": item["id"],
+                        "reason": "协调端 MoviePilot 媒体类型与候选身份不一致",
+                    })
+                    continue
+                expected_fingerprint = next((
+                    self.policy["priority_group_fingerprints"].get(scope)
+                    for scope, name in self.policy["priority_groups"].items()
+                    if name == result.get("group")
+                ), None)
+                if (type(result.get("order")) is not int or not 1 <= result["order"] <= 100
+                        or result.get("priority") != 101 - result["order"]
+                        or result.get("fingerprint") != expected_fingerprint):
+                    rejected.append({
+                        "id": item["id"],
+                        "reason": "协调端返回的 MoviePilot 优先级证据无效",
+                    })
+                    continue
+                item.update(
+                    priority_group=result["group"],
+                    priority_order=result["order"],
+                    priority_fingerprint=result["fingerprint"],
+                    priority_level=result["priority"],
+                )
             scope = (item["media_type"], item["season"])
             if scope not in rows_by_scope:
                 rows_by_scope[scope] = db.execute(
@@ -284,7 +331,15 @@ class CoordinatorStore:
                 state="reserved", created=now, updated=now,
             )
             pending.append(row)
-            approved.append({"id": item["id"], "claim": claim})
+            approved_row = {"id": item["id"], "claim": claim}
+            if item.get("priority_group"):
+                approved_row.update(
+                    priority_group=item["priority_group"],
+                    priority_order=item["priority_order"],
+                    priority_level=item["priority_level"],
+                    priority_fingerprint=item["priority_fingerprint"],
+                )
+            approved.append(approved_row)
         if wait_for_2160p:
             # A partial add would prevent a later retry of the same torrent hash.
             rejected.extend({"id": item["id"], "reason": HIGH_RESOLUTION_PACK_WAIT} for item in approved)
@@ -309,6 +364,40 @@ class CoordinatorStore:
             )
         return {"ok": True, "approved": approved, "rejected": rejected,
                 "pack_rejected": False, "policy": self.policy, **self.authority(db=db)}
+
+    @staticmethod
+    def _priority_torrent(value):
+        if not isinstance(value, dict):
+            raise SharedError("缺少协调端优先级评估所需的种子元数据")
+        fields = {
+            "site", "site_name", "title", "description", "size", "seeders", "peers", "grabs",
+            "pubdate", "freedate", "uploadvolumefactor", "downloadvolumefactor", "labels", "category",
+        }
+        result = {key: value.get(key) for key in fields}
+        for field in ("title", "description", "site_name", "category", "pubdate", "freedate"):
+            item = result.get(field)
+            if item is not None and (not isinstance(item, str) or len(item) > (1000 if field == "description" else 500)):
+                raise SharedError("优先级评估文本字段无效")
+        for field in ("size", "uploadvolumefactor", "downloadvolumefactor"):
+            item = result.get(field)
+            if item is not None and (
+                isinstance(item, bool) or not isinstance(item, (int, float))
+                or not math.isfinite(item) or item < 0
+            ):
+                raise SharedError("优先级评估数值字段无效")
+        for field in ("site", "seeders", "peers", "grabs"):
+            item = result.get(field)
+            if item is not None and (type(item) is not int or item < 0):
+                raise SharedError("优先级评估计数字段无效")
+        labels = result.get("labels") or []
+        if not isinstance(labels, list) or len(labels) > 50 or any(
+            not isinstance(item, str) or len(item) > 120 for item in labels
+        ):
+            raise SharedError("优先级评估标签无效")
+        result["labels"] = labels
+        if not result.get("title"):
+            raise SharedError("优先级评估缺少种子标题")
+        return result
 
     def verify_peer_owners(self, peers):
         with self.connect() as db:
@@ -534,7 +623,10 @@ class CoordinatorStore:
         # Unknown, unselected parser fields must not block an otherwise valid claim.
         specs = {key: specs.get(key) for key in self.policy["attributes"]}
         if allow_missing is None:
-            allow_missing = self.policy.get("rules", {}).get("unknown_policy") == "allow"
+            allow_missing = (
+                bool(self.policy.get("priority_groups"))
+                or self.policy.get("rules", {}).get("unknown_policy") == "allow"
+            )
         for key, value in specs.items():
             if value is None or value == "":
                 continue
@@ -559,26 +651,29 @@ class CoordinatorStore:
         media_title = row.get("media_title", "")
         if not isinstance(media_title, str):
             raise SharedError("媒体显示名称无效")
-        priority_order = row.get("priority_order")
-        priority_fingerprint = row.get("priority_fingerprint", "")
-        if priority_group or priority_order is not None or priority_fingerprint:
-            selected_fingerprints = self.policy.get("priority_group_fingerprints") or {}
-            valid_pairs = {
-                (group_name, selected_fingerprints.get(scope))
-                for scope, group_name in (self.policy.get("priority_groups") or {}).items()
+        priority_context = row.get("priority_context")
+        if priority_context is not None:
+            allowed_context = {
+                "type", "title", "en_title", "year", "tmdb_id", "media_id", "media_source",
+                "category", "library_category", "metadata_category",
             }
-            if (not isinstance(priority_group, str) or not 1 <= len(priority_group) <= 100
-                    or type(priority_order) is not int or not 1 <= priority_order <= 100
-                    or not re.fullmatch(r"[a-f0-9]{64}", str(priority_fingerprint))
-                    or (priority_group, priority_fingerprint) not in valid_pairs
-                    or row.get("priority_level") != 101 - priority_order):
-                raise SharedError("候选 MoviePilot 优先级证据无效或与协调端设置不一致")
+            if not isinstance(priority_context, dict) or set(priority_context) - allowed_context:
+                raise SharedError("优先级媒体上下文无效")
+            if any(value is not None and (not isinstance(value, (str, int)) or len(str(value)) > 300)
+                   for value in priority_context.values()):
+                raise SharedError("优先级媒体上下文字段无效")
+        if self.policy.get("priority_groups") and not isinstance(priority_context, dict):
+            raise SharedError("候选缺少协调端优先级评估所需的媒体上下文")
+        priority_title = row.get("priority_title")
+        if priority_title is not None and (
+            not isinstance(priority_title, str) or not 1 <= len(priority_title) <= 500
+        ):
+            raise SharedError("优先级文件标题无效")
         return {"id": row["id"], "media_type": media_type, "tmdb_id": tmdb_id,
                 "media_source": media_source, "media_id": media_id, "season": season,
                 "episodes": episodes, "specs": specs, "title": str(row.get("title", ""))[:160],
-                "media_title": media_title[:120], "priority_group": priority_group,
-                "priority_order": priority_order, "priority_fingerprint": priority_fingerprint,
-                "priority_level": row.get("priority_level")}
+                "media_title": media_title[:120], "priority_context": priority_context,
+                "priority_title": priority_title}
 
     def _update(self, db, sender, instance, body):
         updates = body.get("updates")
@@ -620,7 +715,7 @@ class CoordinatorStore:
             rows = db.execute(
                 "SELECT id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,"
                 "season,episodes,specs,state,created,updated,priority_group,priority_order,priority_fingerprint "
-                "FROM claims WHERE group_id=? AND (created>=? OR state IN ('reserved','queued')) "
+                "FROM claims WHERE group_id=? AND created>=? "
                 "ORDER BY updated DESC LIMIT ?",
                 (self.group, cutoff, min(int(limit), 100)),
             ).fetchall()
@@ -643,11 +738,12 @@ class CoordinatorStore:
             db.execute("BEGIN")
             titles = self._media_titles(db)
             owners = {row[0] for row in db.execute(
-                "SELECT DISTINCT label FROM claims WHERE group_id=? AND label<>''", (self.group,))}
+                "SELECT DISTINCT label FROM claims WHERE group_id=? AND label<>'' AND created>=?",
+                (self.group, time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60))}
             rows = db.execute(
                 f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
                 "WHERE group_id=? AND (?='' OR state=?) "
-                "AND (created>=? OR state IN ('reserved','queued')) ORDER BY created DESC, id",
+                "AND created>=? ORDER BY created DESC, id",
                 (self.group, status, status, cutoff))
             items = []
             for row in rows:
@@ -666,7 +762,8 @@ class CoordinatorStore:
     def _media_titles(self, db):
         rows = db.execute(
             "SELECT media_type,tmdb_id,media_source,media_id,media_title FROM claims "
-            "WHERE group_id=? AND media_title<>'' ORDER BY updated, id", (self.group,))
+            "WHERE group_id=? AND media_title<>'' AND created>=? ORDER BY updated, id",
+            (self.group, time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60))
         return localized_record_titles(map(dict, rows))
 
 

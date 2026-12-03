@@ -186,6 +186,54 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(rejected["ok"])
         self.assertIn("缺少共享规则勾选的规格", rejected["error"])
 
+    def test_coordinator_evaluates_priority_and_persists_its_result(self):
+        fingerprint = "a" * 64
+        self.store = CoordinatorStore(
+            self.path, "resources", ["effects"], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"tv|国产剧": fingerprint},
+        )
+        row = {
+            **file_row(effects="HDR"),
+            "priority_context": {"type": "电视剧", "title": "测试剧", "category": "国产剧"},
+            "priority_title": "测试剧 S01E01 2160p.mkv",
+        }
+        result = {
+            "matched": True, "group": "📺国产剧", "fingerprint": fingerprint,
+            "media_type": "tv", "order": 99, "priority": 2,
+        }
+        with patch("resourceflow.shared_coordinator.evaluate_priority_context", return_value=result) as evaluate:
+            response = self.send(
+                self.request([row], priority_torrent={
+                    "title": "测试剧 S01 2160p", "description": "release metadata", "size": 1000,
+                    "seeders": 5, "peers": 2, "grabs": 3, "labels": ["国产剧"], "site_name": "站点A",
+                })
+            )
+        self.assertEqual(len(response["approved"]), 1)
+        evaluate.assert_called_once()
+        stored = self.store.recent()[0]
+        self.assertEqual((stored["priority_group"], stored["priority_order"]), ("📺国产剧", 99))
+        self.assertEqual(stored["priority_fingerprint"], fingerprint)
+
+    def test_priority_evaluation_failure_does_not_create_a_claim(self):
+        self.store = CoordinatorStore(
+            self.path, "resources", ["effects"], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"tv|国产剧": "a" * 64},
+        )
+        row = {
+            **file_row(effects="HDR"),
+            "priority_context": {"type": "电视剧", "title": "测试剧", "category": "国产剧"},
+        }
+        with patch(
+            "resourceflow.shared_coordinator.evaluate_priority_context",
+            return_value={"matched": False, "reason": "未命中所选 MoviePilot 优先级规则组"},
+        ):
+            response = self.send(self.request([row], priority_torrent={"title": "测试剧"}))
+        self.assertEqual(response["approved"], [])
+        self.assertIn("未命中所选", response["rejected"][0]["reason"])
+        self.assertEqual(self.store.recent(), [])
+
     def test_concurrent_clients_only_one_wins_and_reopen_preserves_claim(self):
         barrier = threading.Barrier(2)
 

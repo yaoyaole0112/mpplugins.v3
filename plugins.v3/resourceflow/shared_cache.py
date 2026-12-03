@@ -19,6 +19,7 @@ SYNC_BATCH = 100
 SYNC_MAX_PARTS = 4
 ACTIVE_MAX_AGE = 120
 COMPLETED_MAX_AGE = 600
+HISTORY_DISPLAY_DAYS = 5
 HIGH_RESOLUTION_WAIT = "同集2160p/4K已占位或正在下载，低分辨率暂缓"
 HIGH_RESOLUTION_DONE = "已有2160p/4K高分辨率资源"
 HIGH_RESOLUTION_PACK_WAIT = "整包暂缓：等待包内其他文件的2160p/4K占位结果"
@@ -343,7 +344,7 @@ class SharedRecordCache:
             return filter_records(db, candidates, rules, mirror=True, completed_only=age >= ACTIVE_MAX_AGE)
 
     def search(self, scope, query, status, page, page_size, media_type, owner=""):
-        cutoff = time.time() - 30 * 24 * 60 * 60
+        cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
         with self.connect() as db:
             db.execute("BEGIN")
             if self.progress(scope, db)["more"]:
@@ -351,10 +352,12 @@ class SharedRecordCache:
             titles = self._media_titles(db)
             owners = {row[0] for row in db.execute(
                 "SELECT DISTINCT json_extract(data, '$.label') FROM mirror "
-                "WHERE COALESCE(json_extract(data, '$.label'), '') <> ''")}
+                "WHERE COALESCE(json_extract(data, '$.label'), '') <> '' "
+                "AND json_extract(data, '$.created')>=?",
+                (cutoff,))}
             rows = db.execute(
                 "SELECT data FROM mirror WHERE (?='' OR state=?) AND (?='' OR media_type=?) "
-                "AND (json_extract(data, '$.created')>=? OR state IN ('reserved','queued')) "
+                "AND json_extract(data, '$.created')>=? "
                 "ORDER BY json_extract(data, '$.created') DESC, id",
                 (status, status, media_type, media_type, cutoff),
             )
@@ -376,7 +379,9 @@ class SharedRecordCache:
     def _media_titles(db):
         rows = db.execute("SELECT media_type, tmdb_id, media_source, media_id, "
                           "json_extract(data, '$.media_title') AS media_title "
-                          "FROM mirror WHERE media_title <> '' ORDER BY updated, id")
+                          "FROM mirror WHERE media_title <> '' AND json_extract(data, '$.created')>=? "
+                          "ORDER BY updated, id",
+                          (time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60,))
         return localized_record_titles(map(dict, rows))
 
 

@@ -3855,7 +3855,7 @@ return (_ctx, _cache) => {
                   (sharedHost.value)
                     ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
                         _cache[113] || (_cache[113] = _createElementVNode("h4", { class: "text-subtitle-2" }, "MoviePilot 优先级规则组", -1)),
-                        _cache[114] || (_cache[114] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 每个媒体类型/类别由你指定规则组。跨设备审批会同步组名；朋友设备需配置同名且规则一致的 MP 规则组。 ", -1)),
+                        _cache[114] || (_cache[114] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 每个媒体类型/类别由协调端选择规则组并执行评估；朋友设备无需复制 MoviePilot 规则组。 ", -1)),
                         (priorityGroupOptions.value.length)
                           ? (_openBlock(), _createElementBlock("div", _hoisted_62, [
                               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value, (option) => {
@@ -4264,6 +4264,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-4b6fed11"]]);
+const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-36f9444c"]]);
 
 export { ResourceFlowWorkbench as R };

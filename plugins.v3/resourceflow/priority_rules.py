@@ -8,7 +8,7 @@ from typing import Any
 
 from app.application.rules import RuleHelper
 from app.modules.filter import FilterModule
-from app.schemas import TorrentInfo
+from app.schemas import MediaInfo, TorrentInfo
 
 
 def _dump(value: Any) -> dict:
@@ -99,6 +99,7 @@ def evaluate(
         media_type = str(getattr(getattr(classified_media, "type", None), "value",
                                  getattr(classified_media, "type", "")) or "")
         category = str(getattr(classified_media, "category", "") or "")
+        media_kind = {"电视剧": "tv", "tv": "tv", "电影": "movie", "movie": "movie"}.get(media_type.lower())
         selected_name = (
             selected_groups.get(group_key(media_type, category))
             or selected_groups.get(group_key(media_type, ""))
@@ -136,6 +137,8 @@ def evaluate(
                 "matched": False,
                 "group": selected_name,
                 "fingerprint": fingerprint,
+                "media_type": media_kind,
+                "category": category,
                 "reason": "未命中所选 MoviePilot 优先级规则组",
             }
         # MoviePilot uses 100 for P1, 99 for P2, etc.; higher values are better.
@@ -145,12 +148,16 @@ def evaluate(
                 "matched": False,
                 "group": selected_name,
                 "fingerprint": fingerprint,
+                "media_type": media_kind,
+                "category": category,
                 "reason": "MoviePilot 未返回有效优先级",
             }
         return {
             "matched": True,
             "group": selected_name,
             "fingerprint": fingerprint,
+            "media_type": media_kind,
+            "category": category,
             "order": raw_order,
             "priority": 101 - raw_order,
         }
@@ -161,6 +168,27 @@ def evaluate(
             "fingerprint": "",
             "reason": f"MoviePilot 优先级规则评估失败（{type(error).__name__}）",
         }
+
+
+def evaluate_context(*, selected_groups, media_context, torrent_fields, group_cache=None):
+    """Evaluate a bounded RPC snapshot using the coordinator's active MP classification."""
+    if not isinstance(media_context, dict):
+        return {"matched": False, "reason": "缺少媒体分类上下文"}
+    allowed = {
+        "type", "title", "en_title", "year", "tmdb_id", "media_id", "media_source",
+        "category", "library_category", "metadata_category",
+    }
+    values = {key: value for key, value in media_context.items() if key in allowed}
+    try:
+        media = MediaInfo(**values)
+    except Exception as error:
+        return {"matched": False, "reason": f"媒体分类上下文无效（{type(error).__name__}）"}
+    return evaluate(
+        selected_groups=selected_groups,
+        media=media,
+        torrent_fields=torrent_fields,
+        group_cache=group_cache,
+    )
 
 
 def is_upgrade(candidate: dict, previous: dict) -> bool:

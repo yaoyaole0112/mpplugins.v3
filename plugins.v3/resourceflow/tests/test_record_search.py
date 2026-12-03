@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -260,6 +261,7 @@ class StoreSearchTests(unittest.TestCase):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = CoordinatorStore(Path(self.temp.name) / "store.sqlite3", "resources", ["resolution"], 5)
+        now = time.time()
         with self.store.connect() as db:
             db.executemany(
                 """INSERT INTO claims (
@@ -269,7 +271,7 @@ class StoreSearchTests(unittest.TestCase):
                 [(str(index), "resources" if index < 125 else "other", 11, "instance-secret", "边城旧事",
                   "request-secret", "file", "tv", 123, 1, f"[{index + 1}]",
                   '{"resolution":"1080p","effects":"HDR Vivid"}', f"Show {index}", "玫瑰战争",
-                  "queued" if index else "completed", index, index)
+                  "queued" if index else "completed", now - index, now - index)
                  for index in range(126)])
 
     def test_store_search_beyond_recent_100_and_private_projection(self):
@@ -301,6 +303,14 @@ class StoreSearchTests(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["id"], "1")
         self.assertEqual(result["owners"], ["设备A", "设备B", "边城旧事"])
+
+    def test_old_claims_are_hidden_from_display_but_retained_in_ledger(self):
+        expired = time.time() - 6 * 24 * 60 * 60
+        with self.store.connect() as db:
+            db.execute("UPDATE claims SET created=?,updated=? WHERE id='124'", (expired, expired))
+        self.assertEqual(self.store.search_records()["total"], 124)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM claims WHERE id='124'").fetchone()[0], 1)
 
     def test_media_titles_are_group_scoped_and_latest_wins(self):
         with self.store.connect() as db:

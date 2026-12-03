@@ -292,7 +292,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.81"
+    plugin_version = "1.0.82"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -3643,7 +3643,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 return None
             if self._shared_participates(task):
                 recent_selection = {**recent_selection, "recent_screened": True}
-        if getattr(self, "_channel_dedup_priority_groups", {}):
+        if (getattr(self, "_channel_dedup_priority_groups", {})
+                and not self._shared_participates(task)):
             eligible_paths = (
                 recent_selection.get("accepted") if recent_selection
                 else quality_selection.get("accepted") if quality_selection else None

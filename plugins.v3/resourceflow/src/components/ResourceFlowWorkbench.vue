@@ -1053,7 +1053,7 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
             <template v-if="sharedHost">
               <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
               <p class="text-body-2 text-medium-emphasis">
-                每个媒体类型/类别由你指定规则组。跨设备审批会同步组名；朋友设备需配置同名且规则一致的 MP 规则组。
+                每个媒体类型/类别由协调端选择规则组并执行评估；朋友设备无需复制 MoviePilot 规则组。
               </p>
               <div v-if="priorityGroupOptions.length" class="global-settings__spec-row">
                 <VSelect v-for="option in priorityGroupOptions" :key="option.key"
