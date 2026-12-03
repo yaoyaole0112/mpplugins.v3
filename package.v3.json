@@ -1,15 +1,16 @@
 {
   "MediaInfoRenameEnhancer": {
     "name": "MediaInfo命名增强",
-    "description": "为整理模板补充媒体参数和多语种内封字幕中文标签",
+    "description": "为整理模板补充媒体参数和原语种、中英字幕信息",
     "labels": "文件整理,重命名,MediaInfo",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "author": "annanygy",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
     "release": false,
     "system_version": ">=3.0.0",
     "level": 1,
     "history": {
+      "v1.2.0": "字幕命名仅保留首选音轨语种、中文和英文；原语种由首选音轨语言推断，缺失时只保留中英文。",
       "v1.1.1": "补齐捷克语、丹麦语、希腊语、芬兰语、希伯来语、克罗地亚语、匈牙利语、马来语、荷兰语、挪威语、波兰语、罗马尼亚语、斯洛伐克语、瑞典语和土耳其语字幕中文标签。",
       "v1.1.0": "修复内封字幕仅保留中英文或前两种的问题，miSubtitle 输出全部去重后的语言码，新增 miSubtitleZh 中文标签。",
       "v1.0.0": "上游初版：在重命名模板渲染前读取 MediaInfo 并注入技术字段。"

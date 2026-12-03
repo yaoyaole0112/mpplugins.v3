@@ -18,8 +18,8 @@ class MediaInfoRenameEnhancer(_PluginBase):
     """在整理文件名渲染前读取 MediaInfo 技术元数据并注入模板变量。"""
 
     plugin_name = "MediaInfo命名增强"
-    plugin_desc = "为整理模板补充媒体参数和全部内封字幕语言，支持中文字幕标签"
-    plugin_version = "1.1.1"
+    plugin_desc = "为整理模板补充媒体参数和原语种、中英字幕信息"
+    plugin_version = "1.2.0"
     plugin_author = "annanygy"
     plugin_config_prefix = "mediainforenameenhancer_"
     plugin_order = 20
@@ -118,7 +118,8 @@ class MediaInfoRenameEnhancer(_PluginBase):
                             "text": (
                                 "注入 miVideoFormat、miHdrFormat、miVideoCodec、"
                                 "miVideoBit、miAudioCodec、miAtmos、miReleaseGroup。"
-                                "miSubtitle 输出全部字幕语言码，miSubtitleZh 输出中文标签。"
+                                "字幕仅保留首选音轨语种、中文和英文；"
+                                "miSubtitle 输出语言码，miSubtitleZh 输出中文标签。"
                                 "只读取媒体头信息，不修改源文件。"
                             ),
                         },
@@ -190,7 +191,8 @@ class MediaInfoRenameEnhancer(_PluginBase):
         video = video_tracks[0] if video_tracks else {}
         audio = cls._preferred_audio_track(audio_tracks)
         audio_codec, atmos = cls._audio_summary(audio)
-        subtitle_languages = cls._subtitle_languages(text_tracks)
+        original_language = cls._normalize_language(audio.get("Language"))
+        subtitle_languages = cls._subtitle_languages(text_tracks, original_language)
         fields = {
             "miVideoFormat": cls._resolution(video),
             "miHdrFormat": cls._hdr_format(video),
@@ -292,7 +294,11 @@ class MediaInfoRenameEnhancer(_PluginBase):
         return summary, "ATMOS" in upper
 
     @classmethod
-    def _subtitle_languages(cls, text_tracks: List[Dict[str, Any]]) -> List[str]:
+    def _subtitle_languages(
+        cls,
+        text_tracks: List[Dict[str, Any]],
+        original_language: Optional[str] = None,
+    ) -> List[str]:
         languages = set()
         for track in text_tracks:
             language = cls._normalize_language(track.get("Language"))
@@ -302,6 +308,10 @@ class MediaInfoRenameEnhancer(_PluginBase):
             if re.search(r"中英|简英|繁英", title):
                 languages.update({"ZH", "EN"})
 
+        allowed_languages = {"ZH", "EN"}
+        if original_language:
+            allowed_languages.add(original_language)
+        languages.intersection_update(allowed_languages)
         return sorted(
             languages, key=lambda code: (cls._SUBTITLE_PRIORITY.get(code, 99), code)
         )
