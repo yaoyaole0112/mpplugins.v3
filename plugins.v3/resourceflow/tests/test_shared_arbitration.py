@@ -17,7 +17,9 @@ import zlib
 from zoneinfo import ZoneInfo
 
 from app.sdk.media import MetaInfo
-from resourceflow.shared_cache import HIGH_RESOLUTION_PACK_WAIT, HIGH_RESOLUTION_WAIT
+from resourceflow.shared_cache import (
+    HIGH_RESOLUTION_PACK_WAIT, HIGH_RESOLUTION_WAIT, find_resource_conflict,
+)
 from resourceflow.shared_coordinator import BotWorker, CoordinatorStore
 from resourceflow.channel_dedup import parse_candidate_file
 from resourceflow.shared_models import SharedSettingsPayload
@@ -55,6 +57,48 @@ class FakeRequestsExceptions:
     class ConnectionError(RequestException):
         pass
 
+
+class PriorityUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        self.fingerprint = "a" * 64
+        self.rules = policy(
+            [], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"tv|国产剧": self.fingerprint},
+        )
+        self.record = {
+            **file_row(),
+            "state": "completed",
+            "priority_group": "📺国产剧",
+            "priority_order": 98,
+            "priority_fingerprint": self.fingerprint,
+        }
+
+    def candidate(self, order):
+        return {
+            **file_row(number=2),
+            "priority_group": "📺国产剧",
+            "priority_order": order,
+            "priority_level": 101 - order,
+            "priority_fingerprint": self.fingerprint,
+        }
+
+    def test_higher_mp_priority_upgrades_completed_episode(self):
+        self.assertIsNone(find_resource_conflict(self.candidate(99), [self.record], self.rules))
+
+    def test_same_or_lower_mp_priority_is_blocked(self):
+        conflict = find_resource_conflict(self.candidate(98), [self.record], self.rules)
+        self.assertIsNotNone(conflict)
+        self.assertIn("未达到更高优先级", conflict["_match_reason"])
+        self.assertIsNotNone(find_resource_conflict(self.candidate(97), [self.record], self.rules))
+
+    def test_inflight_episode_is_always_blocked(self):
+        active = {**self.record, "state": "queued"}
+        self.assertIsNotNone(find_resource_conflict(self.candidate(100), [active], self.rules))
+
+    def test_changed_or_missing_rule_fingerprint_fails_closed(self):
+        previous = {**self.record, "priority_fingerprint": "b" * 64}
+        self.assertIsNotNone(find_resource_conflict(self.candidate(100), [previous], self.rules))
 
 class FakeRequests:
     exceptions = FakeRequestsExceptions

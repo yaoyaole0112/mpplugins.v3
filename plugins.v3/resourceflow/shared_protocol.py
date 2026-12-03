@@ -10,7 +10,7 @@ import zlib
 
 
 VERSION = 1
-POLICY_VERSION = 3
+POLICY_VERSION = 4
 MAX_BYTES = 192 * 1024
 MAX_PARTS = 96
 PART_SIZE = 2700
@@ -152,11 +152,15 @@ def _identity_bindings(value):
     return result
 
 
-def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_identity_aliases=None):
+def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_identity_aliases=None,
+           priority_groups=None, priority_group_fingerprints=None):
     fields = sorted(set(attributes))
-    if not fields or any(field not in {"resolution", "effects", "codec", "source", "fps", "size"}
-                         for field in fields):
-        raise SharedError("共享去重必须选择有效规格字段")
+    selected_groups = _priority_group_bindings(priority_groups)
+    if not fields and not selected_groups:
+        raise SharedError("共享去重必须选择规格字段或 MoviePilot 优先级规则组")
+    if any(field not in {"resolution", "effects", "codec", "source", "fps", "size"}
+           for field in fields):
+        raise SharedError("共享去重包含无效规格字段")
     tolerance = float(tolerance)
     if not 0 <= tolerance <= 20:
         raise SharedError("文件大小容差必须在 0 至 20 之间")
@@ -164,6 +168,10 @@ def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_ident
         "version": POLICY_VERSION, "attributes": fields, "size_tolerance_pct": tolerance,
         "identity_aliases": _identity_bindings(identity_aliases),
         "movie_identity_aliases": _identity_bindings(movie_identity_aliases),
+        "priority_groups": selected_groups,
+        "priority_group_fingerprints": _priority_fingerprint_bindings(
+            priority_groups, priority_group_fingerprints,
+        ),
     }
     if rules is not None:
         if not isinstance(rules, dict) or set(rules) != set(RULE_DEFAULTS):
@@ -179,3 +187,28 @@ def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_ident
                 raise SharedError("协调端资源规则无效")
         value["rules"] = dict(rules)
     return {**value, "revision": digest(value)}
+
+
+def _priority_group_bindings(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > 100:
+        raise SharedError("优先级规则组配置无效")
+    result = {}
+    for key, name in value.items():
+        if (not isinstance(key, str) or not 1 <= len(key) <= 160
+                or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100):
+            raise SharedError("优先级规则组配置无效")
+        result[key] = name.strip()
+    return result
+
+
+def _priority_fingerprint_bindings(groups, value):
+    if value is None:
+        value = {}
+    if not isinstance(value, dict) or set(value) != set(groups or {}):
+        raise SharedError("优先级规则组指纹与选择列表不一致")
+    if any(not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", str(item))
+           for key, item in value.items()):
+        raise SharedError("优先级规则组指纹无效")
+    return dict(value)

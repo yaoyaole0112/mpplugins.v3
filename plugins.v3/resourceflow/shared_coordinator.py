@@ -30,15 +30,18 @@ from .shared_protocol import (
 RPC_RETENTION_SECONDS = 7 * 24 * 60 * 60
 RPC_CLEANUP_INTERVAL = 60
 RPC_CLEANUP_BATCH = 500
+HISTORY_DISPLAY_DAYS = 30
 
 
 class CoordinatorStore:
     def __init__(self, path, group, attributes, tolerance, rules=None,
-                 identity_aliases=None, movie_identity_aliases=None):
+                 identity_aliases=None, movie_identity_aliases=None, priority_groups=None,
+                 priority_group_fingerprints=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.group = group
-        self.policy = policy(attributes, tolerance, rules, identity_aliases, movie_identity_aliases)
+        self.policy = policy(attributes, tolerance, rules, identity_aliases, movie_identity_aliases,
+                             priority_groups, priority_group_fingerprints)
         self._rpc_cleanup_at = 0
         with self.connect() as db:
             db.executescript("""
@@ -56,6 +59,8 @@ class CoordinatorStore:
                     media_source TEXT NOT NULL DEFAULT 'themoviedb', media_id TEXT NOT NULL DEFAULT '',
                     season INTEGER, episodes TEXT NOT NULL, specs TEXT NOT NULL,
                     title TEXT NOT NULL, media_title TEXT NOT NULL DEFAULT '', site_name TEXT NOT NULL DEFAULT '',
+                    priority_group TEXT NOT NULL DEFAULT '', priority_order INTEGER,
+                    priority_fingerprint TEXT NOT NULL DEFAULT '',
                     state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS claims_identity
                     ON claims(group_id, media_type, tmdb_id, season, state);
@@ -85,6 +90,12 @@ class CoordinatorStore:
                 db.execute("ALTER TABLE claims ADD COLUMN media_source TEXT NOT NULL DEFAULT 'themoviedb'")
             if "media_id" not in columns:
                 db.execute("ALTER TABLE claims ADD COLUMN media_id TEXT NOT NULL DEFAULT ''")
+            if "priority_group" not in columns:
+                db.execute("ALTER TABLE claims ADD COLUMN priority_group TEXT NOT NULL DEFAULT ''")
+            if "priority_order" not in columns:
+                db.execute("ALTER TABLE claims ADD COLUMN priority_order INTEGER")
+            if "priority_fingerprint" not in columns:
+                db.execute("ALTER TABLE claims ADD COLUMN priority_fingerprint TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE claims SET media_id=CAST(tmdb_id AS TEXT) WHERE media_id=''")
             db.execute("CREATE INDEX IF NOT EXISTS claims_media_identity "
                        "ON claims(group_id,media_type,media_source,media_id,season,state)")
@@ -101,7 +112,7 @@ class CoordinatorStore:
                 DROP TRIGGER IF EXISTS claim_changes_update;
                 CREATE TRIGGER claim_changes_update AFTER UPDATE OF
                     id,group_id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,
-                    season,episodes,specs,
+                    season,episodes,specs,priority_group,priority_order,priority_fingerprint,
                     state,created,updated,request_id,file_id ON claims BEGIN
                     INSERT OR REPLACE INTO claim_changes(group_id,claim_id)
                         SELECT OLD.group_id,OLD.id WHERE OLD.group_id!=NEW.group_id OR OLD.id!=NEW.id;
@@ -267,6 +278,9 @@ class CoordinatorStore:
                 media_source=item["media_source"], media_id=item["media_id"],
                 season=item["season"], episodes=canonical(item["episodes"]), specs=canonical(item["specs"]),
                 title=item["title"], media_title=item["media_title"], site_name=site_name,
+                priority_group=item.get("priority_group", ""),
+                priority_order=item.get("priority_order"),
+                priority_fingerprint=item.get("priority_fingerprint", ""),
                 state="reserved", created=now, updated=now,
             )
             pending.append(row)
@@ -283,12 +297,14 @@ class CoordinatorStore:
             db.execute(
                 "INSERT INTO claims "
                 "(id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,media_source,media_id,"
-                "season,episodes,specs,title,media_title,site_name,state,created,updated) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "season,episodes,specs,title,media_title,site_name,priority_group,priority_order,"
+                "priority_fingerprint,state,created,updated) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 tuple(row[key] for key in (
                     "id", "group_id", "sender", "instance", "label", "request_id", "file_id", "media_type",
                     "tmdb_id", "media_source", "media_id", "season", "episodes", "specs", "title",
-                    "media_title", "site_name", "state", "created", "updated",
+                    "media_title", "site_name", "priority_group", "priority_order",
+                    "priority_fingerprint", "state", "created", "updated",
                 )),
             )
         return {"ok": True, "approved": approved, "rejected": rejected,
@@ -366,7 +382,10 @@ class CoordinatorStore:
         imported = []
         for source in files:
             original = source.get("original_claim") if isinstance(source, dict) else None
-            allow_missing = bool(original and self.policy.get("rules", {}).get("unknown_policy") == "allow")
+            allow_missing = bool(
+                original and self.policy.get("rules", {}).get("unknown_policy") == "allow"
+                or isinstance(source, dict) and source.get("priority_group")
+            )
             item = self._file(source, allow_missing=allow_missing)
             completed_at = source.get("completed_at")
             if (type(completed_at) not in {int, float} or not math.isfinite(completed_at)
@@ -418,14 +437,16 @@ class CoordinatorStore:
                     db.execute(
                         "INSERT INTO claims "
                         "(id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,media_source,media_id,"
-                        "season,episodes,specs,title,media_title,site_name,state,created,updated) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "season,episodes,specs,title,media_title,site_name,priority_group,priority_order,"
+                        "priority_fingerprint,state,created,updated) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (claim, self.group, sender, instance, str(body.get("label") or instance[:8])[:80],
                          source.get("original_request") or request_id, source.get("original_file") or item["id"],
                          item["media_type"], item["tmdb_id"] or 0, item["media_source"], item["media_id"],
                          item["season"], canonical(item["episodes"]),
                          canonical(item["specs"]), item["title"], item["media_title"],
-                         site_label(source.get("site_name")), "completed",
+                         site_label(source.get("site_name")), item.get("priority_group", ""),
+                         item.get("priority_order"), item.get("priority_fingerprint", ""), "completed",
                          completed_at, time.time()))
             if name := site_label(source.get("site_name")):
                 db.execute("UPDATE claims SET site_name=? WHERE id=? AND group_id=? "
@@ -507,6 +528,9 @@ class CoordinatorStore:
         specs = row.get("specs")
         if not isinstance(specs, dict):
             raise SharedError("规格字段无效")
+        priority_group = row.get("priority_group", "")
+        if priority_group:
+            allow_missing = True
         # Unknown, unselected parser fields must not block an otherwise valid claim.
         specs = {key: specs.get(key) for key in self.policy["attributes"]}
         if allow_missing is None:
@@ -535,10 +559,26 @@ class CoordinatorStore:
         media_title = row.get("media_title", "")
         if not isinstance(media_title, str):
             raise SharedError("媒体显示名称无效")
+        priority_order = row.get("priority_order")
+        priority_fingerprint = row.get("priority_fingerprint", "")
+        if priority_group or priority_order is not None or priority_fingerprint:
+            selected_fingerprints = self.policy.get("priority_group_fingerprints") or {}
+            valid_pairs = {
+                (group_name, selected_fingerprints.get(scope))
+                for scope, group_name in (self.policy.get("priority_groups") or {}).items()
+            }
+            if (not isinstance(priority_group, str) or not 1 <= len(priority_group) <= 100
+                    or type(priority_order) is not int or not 1 <= priority_order <= 100
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(priority_fingerprint))
+                    or (priority_group, priority_fingerprint) not in valid_pairs
+                    or row.get("priority_level") != 101 - priority_order):
+                raise SharedError("候选 MoviePilot 优先级证据无效或与协调端设置不一致")
         return {"id": row["id"], "media_type": media_type, "tmdb_id": tmdb_id,
                 "media_source": media_source, "media_id": media_id, "season": season,
                 "episodes": episodes, "specs": specs, "title": str(row.get("title", ""))[:160],
-                "media_title": media_title[:120]}
+                "media_title": media_title[:120], "priority_group": priority_group,
+                "priority_order": priority_order, "priority_fingerprint": priority_fingerprint,
+                "priority_level": row.get("priority_level")}
 
     def _update(self, db, sender, instance, body):
         updates = body.get("updates")
@@ -564,8 +604,10 @@ class CoordinatorStore:
                     "SELECT * FROM claims WHERE group_id=? AND media_type=? "
                     "AND season IS ? AND state='completed' AND id!=?",
                     (self.group, row["media_type"], row["season"], row["id"])).fetchall()
-                candidate = {**dict(row), "episodes": json.loads(row["episodes"]), "specs": json.loads(row["specs"])}
-                if any(self._same_identity_file(candidate, other, overlap=True) for other in completed):
+                candidate = {**dict(row), "episodes": json.loads(row["episodes"]),
+                             "specs": json.loads(row["specs"])}
+                conflict = find_resource_conflict(candidate, map(display_record, completed), self.policy)
+                if conflict:
                     raise SharedError("启动前核验发现同规格资源已完成，保持暂停，不重复下载")
             changes.append((target, time.time(), name, row["id"]))
         db.executemany("UPDATE claims SET state=?, updated=?, "
@@ -573,15 +615,18 @@ class CoordinatorStore:
         return {"ok": True, "updated": len(changes), **self.authority(db=db)}
 
     def recent(self, limit=100):
+        cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
         with self.connect() as db:
-            rows = db.execute("SELECT id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,"
-                              "season,episodes,specs,state,created,updated "
-                              "FROM claims WHERE group_id=? ORDER BY updated DESC LIMIT ?",
-                              (self.group, min(int(limit), 100))).fetchall()
+            rows = db.execute(
+                "SELECT id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,"
+                "season,episodes,specs,state,created,updated,priority_group,priority_order,priority_fingerprint "
+                "FROM claims WHERE group_id=? AND (created>=? OR state IN ('reserved','queued')) "
+                "ORDER BY updated DESC LIMIT ?",
+                (self.group, cutoff, min(int(limit), 100)),
+            ).fetchall()
         result = []
         for row in rows:
-            item = dict(row)
-            item["episodes"], item["specs"] = json.loads(row["episodes"]), normalize_specs(json.loads(row["specs"]))
+            item = display_record(row)
             if item["media_source"] == "douban" and item["tmdb_id"] == 0:
                 item["tmdb_id"] = None
             result.append(item)
@@ -593,6 +638,7 @@ class CoordinatorStore:
                                    (self.group,)).fetchone())
 
     def search_records(self, query="", status="", page=1, page_size=20, media_type="", owner=""):
+        cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
         with self.connect() as db:
             db.execute("BEGIN")
             titles = self._media_titles(db)
@@ -600,8 +646,9 @@ class CoordinatorStore:
                 "SELECT DISTINCT label FROM claims WHERE group_id=? AND label<>''", (self.group,))}
             rows = db.execute(
                 f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
-                "WHERE group_id=? AND (?='' OR state=?) ORDER BY created DESC, id",
-                (self.group, status, status))
+                "WHERE group_id=? AND (?='' OR state=?) "
+                "AND (created>=? OR state IN ('reserved','queued')) ORDER BY created DESC, id",
+                (self.group, status, status, cutoff))
             items = []
             for row in rows:
                 if media_type and row["media_type"] != media_type:

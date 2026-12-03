@@ -76,6 +76,8 @@ from .channel_dedup import (
     normalize_specs, parse_candidate_file, parse_channel_messages, parse_episode, parse_specs, parse_torrent_files,
     repair_record_frame_rates, resolution_labels, same_release, specs_match,
 )
+from .priority_rules import evaluate as evaluate_priority, groups_payload
+from .shared_cache import find_resource_conflict, same_media_file
 
 
 TASK_CONFIG_FIELDS = (
@@ -290,7 +292,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.80"
+    plugin_version = "1.0.81"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -367,6 +369,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 "attributes": raw_config.get(
                     "channel_dedup_attributes", ["resolution", "effects", "codec", "source", "fps"]
                 ),
+                "priority_groups": raw_config.get("channel_dedup_priority_groups", {}),
                 "size_tolerance_pct": raw_config.get("channel_dedup_size_tolerance_pct", 5),
                 "unknown_policy": raw_config.get("channel_dedup_unknown_policy", "exclude"),
                 "identity_aliases": raw_config.get("channel_dedup_identity_aliases", {}),
@@ -384,6 +387,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._channel_dedup_identity_policy = "defer"
         self._channel_dedup_channels = []
         self._channel_dedup_attributes = channel_config.attributes
+        self._channel_dedup_priority_groups = channel_config.priority_groups
         self._channel_dedup_size_tolerance_pct = channel_config.size_tolerance_pct
         self._channel_dedup_unknown_policy = channel_config.unknown_policy
         self._channel_dedup_identity_aliases = channel_config.identity_aliases
@@ -819,17 +823,33 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
 
     def _update_resource_dedup_settings(self, payload: ChannelDedupSettingsPayload) -> schemas.Response:
         shared = getattr(self, "_shared_settings", None)
-        if shared and (shared.enabled or shared.host_coordinator) and not payload.attributes:
-            return schemas.Response(success=False, message="共享审批开启时必须选择至少一个去重规格")
+        if (shared and (shared.enabled or shared.host_coordinator)
+                and not payload.attributes and not payload.priority_groups):
+            return schemas.Response(
+                success=False, message="共享审批开启时必须选择规格字段或 MoviePilot 优先级规则组"
+            )
+        if payload.priority_groups:
+            try:
+                known_groups = groups_payload()
+            except Exception:
+                return schemas.Response(success=False, message="无法读取 MoviePilot 优先级规则组")
+            known = {
+                f"{row['media_type']}|{row['category']}": row["name"]
+                for row in known_groups
+            }
+            if any(known.get(scope) != name for scope, name in payload.priority_groups.items()):
+                return schemas.Response(success=False, message="所选优先级规则组不存在或媒体类型/类别已变化，请重新选择")
         if shared and any(row["phase"] not in {"released", "completed", "rejected"}
                           for row in self._shared_claims.values()) and (
             set(payload.attributes) != set(self._channel_dedup_attributes)
+            or payload.priority_groups != getattr(self, "_channel_dedup_priority_groups", {})
             or payload.size_tolerance_pct != self._channel_dedup_size_tolerance_pct
         ):
             return schemas.Response(success=False, message="仍有未完成共享申请，暂不变更共享匹配字段或容差")
         store = getattr(self, "_shared_store", None)
         if store and store.has_unfinished() and (
             set(payload.attributes) != set(self._channel_dedup_attributes)
+            or payload.priority_groups != getattr(self, "_channel_dedup_priority_groups", {})
             or payload.size_tolerance_pct != self._channel_dedup_size_tolerance_pct
         ):
             return schemas.Response(success=False, message="协调端仍有未完成共享占位，暂不变更匹配字段或容差")
@@ -851,6 +871,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             self._channel_dedup_identity_policy = "defer"
             self._channel_dedup_channels = payload.channels
             self._channel_dedup_attributes = payload.attributes
+            self._channel_dedup_priority_groups = payload.priority_groups
             self._channel_dedup_size_tolerance_pct = payload.size_tolerance_pct
             self._channel_dedup_unknown_policy = payload.unknown_policy
             self._channel_dedup_identity_aliases = payload.identity_aliases
@@ -1212,6 +1233,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "channel_dedup_identity_policy": "defer",
             "channel_dedup_channels": list(getattr(self, "_channel_dedup_channels", [])),
             "channel_dedup_attributes": list(getattr(self, "_channel_dedup_attributes", [])),
+            "channel_dedup_priority_groups": dict(getattr(self, "_channel_dedup_priority_groups", {})),
             "channel_dedup_size_tolerance_pct": getattr(self, "_channel_dedup_size_tolerance_pct", 5),
             "channel_dedup_unknown_policy": getattr(self, "_channel_dedup_unknown_policy", "exclude"),
             "channel_dedup_identity_aliases": dict(getattr(self, "_channel_dedup_identity_aliases", {})),
@@ -1274,6 +1296,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 "identity_policy": "defer",
                 "channels": list(self._channel_dedup_channels),
                 "attributes": list(self._channel_dedup_attributes),
+                "priority_groups": dict(getattr(self, "_channel_dedup_priority_groups", {})),
                 "size_tolerance_pct": self._channel_dedup_size_tolerance_pct,
                 "unknown_policy": getattr(self, "_channel_dedup_unknown_policy", "exclude"),
                 "identity_aliases": dict(getattr(self, "_channel_dedup_identity_aliases", {})),
@@ -1722,6 +1745,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             {"title": item.name, "value": item.name}
             for item in DownloaderHelper().get_configs().values()
         ]
+        try:
+            priority_groups = groups_payload()
+        except Exception as err:
+            logger.warning(f"读取 MoviePilot 优先级规则组失败：{type(err).__name__}")
+            priority_groups = []
         return {
             "enabled": self.get_state(),
             "show_sidebar_nav": self._show_sidebar_nav,
@@ -1741,6 +1769,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "options": {
                 "sites": site_options, "downloaders": downloader_options,
                 "download_categories": self._mp_download_category_options(),
+                "priority_rule_groups": priority_groups,
             },
         }
 
@@ -3614,12 +3643,31 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 return None
             if self._shared_participates(task):
                 recent_selection = {**recent_selection, "recent_screened": True}
+        if getattr(self, "_channel_dedup_priority_groups", {}):
+            eligible_paths = (
+                recent_selection.get("accepted") if recent_selection
+                else quality_selection.get("accepted") if quality_selection else None
+            )
+            priority_selection = self._priority_rule_file_selection(
+                files, torrent, task,
+                accepted_paths=eligible_paths,
+                recognized_files=(recent_selection or {}).get("mp_files"),
+                title_description=torrent.description or "",
+            )
+            if not priority_selection or not priority_selection["accepted"]:
+                return None
+            recent_selection = {
+                **(recent_selection or {}),
+                "accepted": priority_selection["accepted"],
+                "priority_by_path": priority_selection["priority_by_path"],
+            }
         if manual_path:
             if recent_selection and manual_path not in recent_selection.get("accepted", set()):
                 reason = (recent_selection.get("rejections") or {}).get(manual_path)
                 raise ValueError(reason or "该文件未通过近期播出日期规则；详情见对应集号的核验日志")
             recent_selection = {**(recent_selection or {}), "accepted": {manual_path}}
-        if self._resource_mode(task) != "off" and not self._shared_participates(task):
+        if (self._resource_mode(task) != "off" and not self._shared_participates(task)
+                and not getattr(self, "_channel_dedup_priority_groups", {})):
             dedup_selection = self._channel_dedup_file_selection(
                 torrent_content,
                 torrent.title,
@@ -3762,8 +3810,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             task = self._get_task_config()
         if task and not task.spec_dedup_enabled:
             return "off"
-        return "specs" if ((task or getattr(self, "_channel_dedup_enabled", False))
-                           and getattr(self, "_channel_dedup_attributes", [])) else "off"
+        enabled = task or getattr(self, "_channel_dedup_enabled", False)
+        has_rules = (getattr(self, "_channel_dedup_attributes", [])
+                     or getattr(self, "_channel_dedup_priority_groups", {}))
+        return "specs" if enabled and has_rules else "off"
 
     def _resource_identity_deferred(self, task) -> bool:
         if task and self._shared_participates(task):
@@ -4349,6 +4399,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         if reason:
                             self._pending_identity(candidate, row.get("title") or "", task, f"已完成文件：{reason}")
                         else:
+                            self._attach_priority_evidence(candidate)
                             records.append(candidate)
                             self._resolve_pending_identity(candidate, task, automatic=True)
                         continue
@@ -4358,6 +4409,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         if self._verify_resource_identity(
                             candidate, row.get("title", ""), task, row.get("description") or "",
                         ):
+                            self._attach_priority_evidence(candidate)
                             records.append(candidate)
                             self._resolve_pending_identity(candidate, task)
                         else:
@@ -4921,6 +4973,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         spec_hint = " ".join([torrent.description or "", *(torrent.labels or [])])
         accepted = selection.get("accepted") if selection else None
         candidates = []
+        priority_by_path = (selection or {}).get("priority_by_path", {})
         for item in files:
             if accepted is not None and item["path"] not in accepted:
                 continue
@@ -4929,6 +4982,14 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             candidate = self._apply_pending_candidate_override(
                 candidate, item["path"], item.get("size"), candidate_overrides
             )
+            priority = priority_by_path.get(item["path"])
+            if candidate and priority:
+                candidate.update({
+                    "priority_group": priority["group"],
+                    "priority_order": priority["order"],
+                    "priority_level": priority["priority"],
+                    "priority_fingerprint": priority["fingerprint"],
+                })
             if (candidate and (
                 not getattr(MetaInfo(item["path"].rsplit("/", 1)[-1]), "episode_group", None)
                 or candidate.get("manual_identity")
@@ -4964,11 +5025,14 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     self._prune_channel_dedup_records()
                     records += [{**row, "dedup_origin": "频道重复"}
                                 for row in self._channel_dedup_state.get("records") or []]
-            duplicate = self._channel_dedup_file_selection(
-                content, torrent.title, accepted_paths=accepted, spec_hint=spec_hint,
-                records_override=records, match_source="已入队同规格去重",
-                task=task,
-                candidate_overrides=candidate_overrides,
+            duplicate = (
+                self._priority_duplicate_selection(candidates, records)
+                if getattr(self, "_channel_dedup_priority_groups", {})
+                else self._channel_dedup_file_selection(
+                    content, torrent.title, accepted_paths=accepted, spec_hint=spec_hint,
+                    records_override=records, match_source="已入队同规格去重",
+                    task=task, candidate_overrides=candidate_overrides,
+                )
             ) if not outcome["blocked"] else None
             if duplicate:
                 remaining = (set(accepted) - duplicate["excluded"]) if accepted is not None else duplicate["remaining_paths"]
@@ -5025,6 +5089,60 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             hashes = hashes if isinstance(hashes, (list, tuple)) else []
             return success is True, [str(value).lower() for value in hashes if value]
         return result is True, []
+
+    def _priority_duplicate_selection(self, candidates: list, records: list) -> Optional[dict]:
+        """Compare MP priority levels with active and completed local evidence."""
+        if not candidates:
+            return None
+        rules = self._local_shared_policy()
+        previous = []
+        for row in records:
+            if not isinstance(row, dict):
+                continue
+            state = row.get("state")
+            if state not in {"reserved", "queued", "completed"}:
+                state = "queued" if row.get("dedup_origin") == "在队重复" else "completed"
+            previous.append({**row, "state": state})
+        excluded = set()
+        for candidate in candidates:
+            if not candidate.get("priority_group"):
+                excluded.add(candidate.get("path"))
+                continue
+            conflict = find_resource_conflict(candidate, previous, rules)
+            if conflict:
+                excluded.add(candidate.get("path"))
+                logger.info(
+                    f"MoviePilot 优先级去重排除文件 {candidate.get('path')}："
+                    f"{conflict.get('_match_reason', '同集资源未达到升级条件')}"
+                )
+        if not excluded:
+            return None
+        return {
+            "excluded": excluded,
+            "remaining_paths": {
+                row.get("path") for row in candidates if row.get("path") not in excluded
+            },
+            "video_count": len(candidates),
+            "matched_video_count": len(excluded),
+            "missing_spec_count": 0,
+            "identity_filtered_count": 0,
+            "reject_torrent": getattr(self, "_channel_dedup_pack_policy", "partial") == "exclude",
+        }
+
+    def _attach_priority_evidence(self, candidate: dict) -> None:
+        """Carry admission-time priority metadata into the local completion ledger."""
+        if not getattr(self, "_channel_dedup_priority_groups", {}):
+            return
+        rules = self._local_shared_policy()
+        for entry in getattr(self, "_inflight_entries", {}).values():
+            for previous in entry.get("records") or []:
+                if previous.get("priority_group") and same_media_file(
+                    candidate, previous, identity_rules=rules,
+                ):
+                    for key in ("priority_group", "priority_order", "priority_level", "priority_fingerprint"):
+                        if key in previous:
+                            candidate[key] = previous[key]
+                    return
 
     @staticmethod
     def _video_file(path: str) -> bool:
@@ -5887,6 +6005,83 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             logger.info(f"刷流任务 [{task.name}] 排除种子 {title}：没有文件通过 MoviePilot 身份核验")
             return None
         return {"accepted": accepted, "videos": videos}
+
+    def _priority_rule_file_selection(
+        self,
+        files: list,
+        torrent: TorrentInfo,
+        task,
+        *,
+        accepted_paths: Optional[Set[str]] = None,
+        recognized_files: Optional[dict] = None,
+        title_description: str = "",
+    ) -> Optional[dict]:
+        """Apply the user-selected MoviePilot priority group to each eligible video file."""
+        selected = getattr(self, "_channel_dedup_priority_groups", {})
+        if not selected:
+            return None
+        allowed = {path.replace("\\", "/") for path in accepted_paths or []}
+        constrained = accepted_paths is not None
+        accepted, priorities = set(), {}
+        title_cache, group_cache = {}, {}
+        for item in files:
+            path = str(item.get("path") or "").replace("\\", "/")
+            if not self._video_file(path) or constrained and path not in allowed:
+                continue
+            recognition = (recognized_files or {}).get(path)
+            if not recognition:
+                recognition = self._mp_file_recognition(
+                    path, standard_only=self._shared_participates(task),
+                    title_hint=torrent.title or "",
+                    title_hint_description=title_description,
+                    title_cache=title_cache,
+                )
+            _meta, media, _season, _episodes, reason = recognition
+            if reason or not media:
+                logger.info(
+                    f"MoviePilot 优先级规则排除文件 {path}："
+                    f"{reason or '未能识别媒体类别'}"
+                )
+                continue
+            file_title = f"{torrent.title or ''} {Path(path).name}".strip()
+            result = evaluate_priority(
+                selected_groups=selected,
+                media=media,
+                torrent_fields={
+                    "site": getattr(torrent, "site", None),
+                    "site_name": getattr(torrent, "site_name", None),
+                    "title": file_title[:500],
+                    "description": title_description[:1000],
+                    "size": item.get("size") or getattr(torrent, "size", 0),
+                    "seeders": getattr(torrent, "seeders", 0),
+                    "peers": getattr(torrent, "peers", 0),
+                    "grabs": getattr(torrent, "grabs", 0),
+                    "pubdate": getattr(torrent, "pubdate", None),
+                    "freedate": getattr(torrent, "freedate", None),
+                    "uploadvolumefactor": getattr(torrent, "uploadvolumefactor", None),
+                    "downloadvolumefactor": getattr(torrent, "downloadvolumefactor", None),
+                    "labels": list(getattr(torrent, "labels", []) or []),
+                    "category": getattr(torrent, "category", None),
+                },
+                group_cache=group_cache,
+            )
+            if not result or not result.get("matched"):
+                reason = result.get("reason") if result else "未为此媒体类别选择适用的优先级规则组"
+                logger.info(f"MoviePilot 优先级规则排除文件 {path}：{reason}")
+                continue
+            accepted.add(path)
+            priorities[path] = result
+            logger.info(
+                f"MoviePilot 优先级规则通过文件 {path}：规则组 {result['group']}；"
+                f"P{result['priority']}（规则指纹 {result['fingerprint'][:12]}）"
+            )
+        if not accepted:
+            logger.info(
+                f"刷流任务 [{task.name}] 排除种子 {torrent.title}："
+                "没有文件命中所选 MoviePilot 优先级规则组"
+            )
+            return None
+        return {"accepted": accepted, "priority_by_path": priorities}
 
     def _domestic_drama_file_selection(
         self, files: list, title: str, task, *, description: str = "", classify_files: bool = False,

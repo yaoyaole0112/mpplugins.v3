@@ -65,7 +65,7 @@ const channelDedup = ref({ enabled: false, channels: [], attributes: [], records
 const channelDedupDraft = ref({
   enabled: false, channels: '', attributes: [], size_tolerance_pct: 5,
   unknown_policy: 'exclude', identity_aliases: '', cancel_downloading: false,
-  movie_identity_aliases: '',
+  movie_identity_aliases: '', priority_groups: {},
 })
 const channelUnknownPolicies = [
   { value: 'exclude', title: '排除过滤' },
@@ -83,6 +83,22 @@ const channelDedupAttributes = [
   { value: 'fps', title: '帧率' },
   { value: 'size', title: '大小' },
 ]
+const priorityGroupOptions = computed(() => {
+  const groups = status.value.options?.priority_rule_groups || []
+  const byScope = new Map()
+  for (const group of groups) {
+    const key = `${group.media_type || ''}|${group.category || ''}`
+    if (!byScope.has(key)) {
+      byScope.set(key, {
+        key,
+        title: [group.media_type || '全部媒体', group.category || '全部类别'].join(' / '),
+        groups: [],
+      })
+    }
+    byScope.get(key).groups.push(group.name)
+  }
+  return [...byScope.values()].sort((left, right) => left.title.localeCompare(right.title, 'zh-CN'))
+})
 const settingsDraft = ref({
   enabled: false,
   show_sidebar_nav: true,
@@ -351,6 +367,7 @@ async function loadChannelDedup({ resetDraft = true } = {}) {
         unknown_policy: data?.unknown_policy || 'exclude',
         identity_aliases: Object.entries(data?.identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         movie_identity_aliases: Object.entries(data?.movie_identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
+        priority_groups: { ...(data?.priority_groups || {}) },
       }
     }
     return true
@@ -381,7 +398,8 @@ async function saveChannelDedup(shared) {
     enabled: false,
     cancel_downloading: false,
     ...(shared.host_coordinator ? {
-      attributes: channelDedupDraft.value.attributes,
+      attributes: [],
+      priority_groups: channelDedupDraft.value.priority_groups,
       size_tolerance_pct: channelDedupDraft.value.size_tolerance_pct,
       unknown_policy: channelDedupDraft.value.unknown_policy,
     } : {}),
@@ -1033,22 +1051,18 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
                 density="comfortable" hide-details />
             </div>
             <template v-if="sharedHost">
-              <h4 class="text-subtitle-2">共享规格去重字段</h4>
-              <div class="global-settings__spec-row">
-                <div class="global-settings__attributes">
-                  <VCheckbox v-for="attribute in channelDedupAttributes" :key="attribute.value"
-                    v-model="channelDedupDraft.attributes" :label="attribute.title" :value="attribute.value"
-                    color="primary" density="compact" hide-details />
-                </div>
-                <VSelect v-model="channelDedupDraft.unknown_policy" :items="channelUnknownPolicies"
-                  class="global-settings__unknown" label="候选缺少勾选规格时" density="comfortable"
-                  :disabled="!channelDedupDraft.attributes.length" hide-details />
+              <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
+              <p class="text-body-2 text-medium-emphasis">
+                每个媒体类型/类别由你指定规则组。跨设备审批会同步组名；朋友设备需配置同名且规则一致的 MP 规则组。
+              </p>
+              <div v-if="priorityGroupOptions.length" class="global-settings__spec-row">
+                <VSelect v-for="option in priorityGroupOptions" :key="option.key"
+                  v-model="channelDedupDraft.priority_groups[option.key]" :items="option.groups"
+                  :label="option.title" clearable density="comfortable" hide-details />
               </div>
-              <div v-if="channelDedupDraft.attributes.includes('size')" class="global-settings__grid">
-                <VTextField v-model.number="channelDedupDraft.size_tolerance_pct"
-                  type="number" min="0" max="20" step="1" suffix="%" label="单集文件大小容差" density="comfortable"
-                  hint="按种子内单个视频文件大小比较，不使用整包总大小" persistent-hint />
-              </div>
+              <VAlert v-else type="warning" variant="tonal">
+                MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。
+              </VAlert>
             </template>
           </section>
           <section class="global-settings__section">

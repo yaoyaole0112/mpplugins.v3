@@ -350,10 +350,26 @@ class ChannelDedupSettingsPayload(BaseModel):
     pack_policy: Literal["partial", "exclude"] = "partial"
     identity_policy: Literal["defer", "allow"] = "defer"
     attributes: list[str] = Field(default_factory=lambda: ["resolution", "effects", "codec", "source", "fps"])
+    priority_groups: dict[str, str] = Field(default_factory=dict, max_length=100)
     size_tolerance_pct: float = Field(5, ge=0, le=20)
     unknown_policy: Literal["exclude", "allow"] = "exclude"
     identity_aliases: dict[str, int] = Field(default_factory=dict)
     movie_identity_aliases: dict[str, int] = Field(default_factory=dict)
+
+    @field_validator("priority_groups", mode="before")
+    @classmethod
+    def validate_priority_groups(cls, value):
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, dict) or len(value) > 100:
+            raise ValueError("优先级规则组配置无效")
+        result = {}
+        for key, name in value.items():
+            if (not isinstance(key, str) or len(key) > 160
+                    or not isinstance(name, str) or not name.strip() or len(name.strip()) > 100):
+                raise ValueError("优先级规则组配置无效")
+            result[key.strip()] = name.strip()
+        return result
 
     @field_validator("identity_aliases", "movie_identity_aliases", mode="before")
     @classmethod

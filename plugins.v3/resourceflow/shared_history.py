@@ -41,7 +41,7 @@ def completion_rows(records, attributes, *, allow_missing_linked=False):
                  if re.fullmatch(rf"[a-f0-9]{{{length}}}", str(record.get(key, "")))}
         if len(links) != 3:
             links = {}
-        missing_allowed = allow_missing_linked and bool(links)
+        missing_allowed = (allow_missing_linked and bool(links)) or bool(record.get("priority_group"))
         known = [key for key in attributes if isinstance(specs, dict) and specs.get(key) not in (None, "")]
         if (record.get("identity_invalidated") or kind not in {"tv", "movie"}
                 or not valid_identity
@@ -81,6 +81,18 @@ def completion_rows(records, attributes, *, allow_missing_linked=False):
                 "media_title": str(record.get("media_title") or "")[:120],
                 "completed_at": timestamp,
             }
+            priority_group = record.get("priority_group")
+            priority_order = record.get("priority_order")
+            priority_fingerprint = record.get("priority_fingerprint")
+            if (isinstance(priority_group, str) and 0 < len(priority_group) <= 100
+                    and type(priority_order) is int and 1 <= priority_order <= 100
+                    and re.fullmatch(r"[a-f0-9]{64}", str(priority_fingerprint or ""))):
+                row.update({
+                    "priority_group": priority_group,
+                    "priority_order": priority_order,
+                    "priority_level": 101 - priority_order,
+                    "priority_fingerprint": priority_fingerprint,
+                })
             # Preserve original approval links when repairing a confirmed completed request.
             row.update(links)
             row["id"] = digest(row)[:24]

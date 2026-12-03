@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from .record_search import (
 from .shared_protocol import ID_PATTERN, SharedError, canonical
 
 
-SYNC_VERSION = 2
+SYNC_VERSION = 3
 SYNC_BATCH = 100
 SYNC_MAX_PARTS = 4
 ACTIVE_MAX_AGE = 120
@@ -24,7 +25,7 @@ HIGH_RESOLUTION_PACK_WAIT = "整包暂缓：等待包内其他文件的2160p/4K�
 RECORD_COLUMNS = (
     "id", "label", "title", "media_title", "site_name", "media_type", "tmdb_id",
     "media_source", "media_id", "season", "episodes", "specs", "state", "created",
-    "updated", "request_id", "file_id",
+    "updated", "request_id", "file_id", "priority_group", "priority_order", "priority_fingerprint",
 )
 
 
@@ -40,6 +41,14 @@ def display_record(row):
         item["media_id"] = str(item.get("tmdb_id") or "")
     if item["media_source"] == "douban" and item.get("tmdb_id") == 0:
         item["tmdb_id"] = None
+    if item.get("priority_group") in (None, ""):
+        item.pop("priority_group", None)
+    if type(item.get("priority_order")) is not int:
+        item.pop("priority_order", None)
+    else:
+        item["priority_level"] = 101 - item["priority_order"]
+    if not re.fullmatch(r"[a-f0-9]{64}", str(item.get("priority_fingerprint", ""))):
+        item.pop("priority_fingerprint", None)
     return item
 
 
@@ -186,6 +195,26 @@ def find_resource_conflict(candidate, records, rules):
         state = row["state"]
         if state not in {"reserved", "queued", "completed"}:
             continue
+        if candidate.get("priority_group") and same_media_file(
+            candidate, row, identity_rules=rules,
+        ):
+            if state in {"reserved", "queued"}:
+                return {**row, "_match_reason": "同集已有在途下载，暂不重复申请"}
+            same_priority_policy = (
+                row.get("priority_group") == candidate.get("priority_group")
+                and row.get("priority_fingerprint") == candidate.get("priority_fingerprint")
+                and type(row.get("priority_order")) is int
+            )
+            if same_priority_policy:
+                if candidate.get("priority_order", 0) <= row["priority_order"]:
+                    return {**row, "_match_reason": (
+                        f"同集已有 P{101 - row['priority_order']}，"
+                        f"候选 P{candidate.get('priority_level', '?')} 未达到更高优先级"
+                    )}
+                continue
+            # A missing or changed rule fingerprint cannot be ranked safely.
+            # Keep the existing file as the baseline until it has current evidence.
+            return {**row, "_match_reason": "历史记录缺少相同版本的优先级证据，暂不重复下载"}
         if (prefer_2160p and is_2160p_downgrade(
                 candidate, row, rules, identity_index, candidate_identity)):
             if state == "completed":
@@ -314,6 +343,7 @@ class SharedRecordCache:
             return filter_records(db, candidates, rules, mirror=True, completed_only=age >= ACTIVE_MAX_AGE)
 
     def search(self, scope, query, status, page, page_size, media_type, owner=""):
+        cutoff = time.time() - 30 * 24 * 60 * 60
         with self.connect() as db:
             db.execute("BEGIN")
             if self.progress(scope, db)["more"]:
@@ -322,8 +352,12 @@ class SharedRecordCache:
             owners = {row[0] for row in db.execute(
                 "SELECT DISTINCT json_extract(data, '$.label') FROM mirror "
                 "WHERE COALESCE(json_extract(data, '$.label'), '') <> ''")}
-            rows = db.execute("SELECT data FROM mirror WHERE (?='' OR state=?) AND (?='' OR media_type=?) "
-                              "ORDER BY json_extract(data, '$.created') DESC, id", (status, status, media_type, media_type))
+            rows = db.execute(
+                "SELECT data FROM mirror WHERE (?='' OR state=?) AND (?='' OR media_type=?) "
+                "AND (json_extract(data, '$.created')>=? OR state IN ('reserved','queued')) "
+                "ORDER BY json_extract(data, '$.created') DESC, id",
+                (status, status, media_type, media_type, cutoff),
+            )
             items = []
             for row in rows:
                 item = json.loads(row["data"])
