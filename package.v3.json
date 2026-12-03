@@ -84,7 +84,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.80",
+    "version": "1.0.83",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -92,6 +92,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.83": "新增 MoviePilot 优先级规则组联动：协调端统一下发规则组与规则快照，跨实例按历史优先级逐级升级判定；共享下载申请和历史记录仅在前端展示最近 5 天，旧记录仍保留用于去重与审计。",
       "v1.0.80": "支持仅将私网审批 RPC 通过可选 SOCKS5h 代理访问 Tailscale，适用于 Docker 隔离网络中的 MoviePilot；不影响其他插件流量或直连客户端。",
       "v1.0.79": "修复共享审批反复误报响应超时：私网 RPC 等待时间提升至 60 秒，协调端记录账本校验和事务耗时；幂等回执保留 7 天后分批清理，并依靠共享申请状态账本维持跨请求去重，避免 SQLite 审批账本无限膨胀。",
       "v1.0.78": "本机下载申请的已释放记录显示释放原因；无法追溯的旧记录明确说明原因未保存。共享下载记录标题行显示文件大小，大小作为展示信息保存，不影响未勾选的去重规格。",
