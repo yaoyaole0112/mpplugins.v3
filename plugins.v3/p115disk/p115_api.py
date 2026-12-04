@@ -257,10 +257,10 @@ class P115Api:
             if file_id == -1:
                 return None
 
-        items = []
-        try:
+        def list_by_id(directory_id: int | str) -> List[FileItem]:
+            items = []
             for data in fs_files_iter(
-                self.client, file_id, cooldown=1.5, **get_ios_ua_app(app=False)
+                self.client, directory_id, cooldown=1.5, **get_ios_ua_app(app=False)
             ):
                 logger.debug(f"【P115Disk】浏览目录 {data}")
                 for item in data.get("data", []):
@@ -296,14 +296,29 @@ class P115Api:
                             pickcode=item["pickcode"],
                         )
                     )
+            return items
+
+        try:
+            return list_by_id(file_id)
         except Exception as e:
             logger.warn(f"【P115Disk】获取信息失败: {str(e)}")
             if isinstance(e, P115NotADirectoryError) and file_id and file_id != "0":
-                try:
-                    self._id_cache.remove(id=int(file_id))
-                    self._id_item_cache.remove(id=int(file_id))
-                except Exception:
-                    pass
+                self._clear_directory_caches()
+                refreshed_id = self.get_pid_by_path(Path(fileitem.path))
+                if refreshed_id > 0 and str(refreshed_id) != str(file_id):
+                    try:
+                        logger.warning(
+                            "【P115Disk】目录 ID 已失效，按路径刷新后重试浏览：%s -> %s",
+                            fileitem.path,
+                            refreshed_id,
+                        )
+                        return list_by_id(refreshed_id)
+                    except Exception as retry_error:
+                        logger.warning(
+                            "【P115Disk】刷新目录 ID 后仍无法浏览：%s - %s",
+                            fileitem.path,
+                            retry_error,
+                        )
             try:
                 storage_chain = StorageChain()
                 fallback_dict = fileitem.model_dump(exclude={"storage"})
@@ -1150,11 +1165,50 @@ class P115Api:
         """
         清理可能失效的目录节点缓存，并按路径重新查询或创建目录
         """
+        self._clear_directory_caches()
+        folder = self.get_folder(path)
+        if folder:
+            return folder
+
+        # get_folder treats indeterminate metadata queries conservatively. On a
+        # stale-ID response, bypass that lookup through the path-based 115 API.
+        directory_id = self.get_pid_by_path(path)
+        if directory_id <= 0:
+            return None
+        try:
+            item = get_attr(
+                client=self.client,
+                id=directory_id,
+                **get_ios_ua_app(app=False),
+            )
+        except Exception as error:
+            logger.warning(
+                "【P115Disk】按路径刷新上传目录失败：%s - %s",
+                path,
+                type(error).__name__,
+            )
+            return None
+        if not item.get("is_dir"):
+            logger.error("【P115Disk】刷新后的上传目标不是目录：%s", path)
+            return None
+        return FileItem(
+            storage=self._disk_name,
+            fileid=str(item["id"]),
+            parent_fileid=str(item.get("parent_id") or ""),
+            path=path.as_posix().rstrip("/") + "/",
+            name=item.get("name") or path.name,
+            basename=item.get("name") or path.name,
+            type="dir",
+            modify_time=item.get("mtime"),
+            pickcode=item.get("pickcode"),
+        )
+
+    def _clear_directory_caches(self) -> None:
+        """清空本地路径缓存和 p115client 目录节点缓存。"""
         self._id_cache.clear()
         self._id_item_cache.clear()
         for cache in tuple(ID_TO_DIRNODE_CACHE.values()):
             cache.clear()
-        return self.get_folder(path)
 
     def upload(
         self,

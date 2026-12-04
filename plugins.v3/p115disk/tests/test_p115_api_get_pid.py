@@ -47,6 +47,8 @@ def _build_api(module):
     api._id_item_cache = module.ItemIdCache(maxsize=16)
     api._get_pid_by_path_rate_limiter = Mock()
     api._get_pid_by_path_rate_limiter.acquire = Mock()
+    api._list_rate_limiter = Mock()
+    api._list_rate_limiter.acquire = Mock()
     return api
 
 
@@ -89,6 +91,65 @@ class TestGetPidByPath(TestCase):
         self.assertIsNone(api._id_item_cache.get_item(123))
         node_cache.clear.assert_called_once()
         api.get_folder.assert_called_once_with(path)
+
+    def test_refresh_folder_for_upload_uses_path_lookup_after_query_error(self):
+        """目录详情查询不确定时，上传恢复仍通过路径接口重新取目录 ID"""
+        module = _load_api_module()
+        api = _build_api(module)
+        path = Path("/影视资源/分享池/已整理/追捕 (2026)")
+        api.get_folder = Mock(return_value=None)
+        api.get_pid_by_path = Mock(return_value=456)
+        with patch.object(
+            module,
+            "get_attr",
+            return_value={
+                "id": 456,
+                "parent_id": 123,
+                "name": path.name,
+                "is_dir": True,
+                "mtime": 100,
+                "pickcode": "pick456",
+            },
+        ):
+            result = api._refresh_folder_for_upload(path)
+
+        self.assertEqual(result.fileid, "456")
+        self.assertEqual(result.path, path.as_posix() + "/")
+        api.get_pid_by_path.assert_called_once_with(path)
+
+    def test_list_refreshes_stale_directory_id_once(self):
+        """浏览遇到失效目录 ID 时清缓存并按路径取新 ID 重试一次"""
+        module = _load_api_module()
+        api = _build_api(module)
+        fileitem = FileItem(
+            storage="115网盘Plus",
+            fileid="123",
+            path="/影视资源/分享池/已整理/追捕 (2026)/",
+            name="追捕 (2026)",
+            type="dir",
+        )
+        api.get_pid_by_path = Mock(return_value=456)
+        node_cache = Mock()
+        stale_id_error = module.P115NotADirectoryError(20, 123)
+
+        with patch.object(
+            module,
+            "ID_TO_DIRNODE_CACHE",
+            {"account": node_cache},
+        ), patch.object(
+            module,
+            "fs_files_iter",
+            side_effect=[stale_id_error, iter([])],
+        ) as list_files:
+            result = api.list(fileitem)
+
+        self.assertEqual(result, [])
+        self.assertEqual(
+            [str(call.args[1]) for call in list_files.call_args_list],
+            ["123", "456"],
+        )
+        node_cache.clear.assert_called_once()
+        api.get_pid_by_path.assert_called_once_with(Path(fileitem.path))
 
     def test_caches_pid_after_success(self):
         """首次查询成功后写入路径缓存，第二次直接命中缓存"""
