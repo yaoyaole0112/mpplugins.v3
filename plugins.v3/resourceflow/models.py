@@ -350,6 +350,10 @@ class ChannelDedupSettingsPayload(BaseModel):
     identity_policy: Literal["defer", "allow"] = "defer"
     attributes: list[str] = Field(default_factory=lambda: ["resolution", "effects", "codec", "source", "fps"])
     priority_groups: dict[str, str] = Field(default_factory=dict, max_length=100)
+    # 规则组级仲裁：严格模式逐级升级；并行模式允许同集不同档位同时保留。
+    priority_modes: dict[str, Literal["strict_upgrade", "parallel_tiers"]] = Field(
+        default_factory=dict, max_length=100
+    )
     size_tolerance_pct: float = Field(5, ge=0, le=20)
     unknown_policy: Literal["exclude", "allow"] = "exclude"
     identity_aliases: dict[str, int] = Field(default_factory=dict)
@@ -369,6 +373,22 @@ class ChannelDedupSettingsPayload(BaseModel):
                 raise ValueError("优先级规则组配置无效")
             selected_name = name.strip()
             result[selected_name] = selected_name
+        return result
+
+    @field_validator("priority_modes", mode="before")
+    @classmethod
+    def validate_priority_modes(cls, value):
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, dict) or len(value) > 100:
+            raise ValueError("优先级仲裁模式配置无效")
+        result = {}
+        for key, mode in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("优先级仲裁模式配置无效")
+            if mode not in {"strict_upgrade", "parallel_tiers"}:
+                raise ValueError("优先级仲裁模式只能是 strict_upgrade 或 parallel_tiers")
+            result[key.strip()] = mode
         return result
 
     @field_validator("identity_aliases", "movie_identity_aliases", mode="before")

@@ -10,7 +10,7 @@ import zlib
 
 
 VERSION = 1
-POLICY_VERSION = 6
+POLICY_VERSION = 7
 MAX_BYTES = 192 * 1024
 MAX_PARTS = 96
 PART_SIZE = 2700
@@ -153,9 +153,10 @@ def _identity_bindings(value):
 
 
 def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_identity_aliases=None,
-           priority_groups=None, priority_group_fingerprints=None):
+           priority_groups=None, priority_group_fingerprints=None, priority_modes=None):
     fields = sorted(set(attributes))
     selected_groups = _priority_group_bindings(priority_groups)
+    selected_modes = _priority_mode_bindings(priority_groups, priority_modes)
     if not fields and not selected_groups:
         raise SharedError("共享去重必须选择规格字段或 MoviePilot 优先级规则组")
     if any(field not in {"resolution", "effects", "codec", "source", "fps", "size"}
@@ -170,6 +171,7 @@ def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_ident
         "identity_aliases": _identity_bindings(identity_aliases),
         "movie_identity_aliases": _identity_bindings(movie_identity_aliases),
         "priority_groups": selected_groups,
+        "priority_modes": selected_modes,
         "priority_group_fingerprints": _priority_fingerprint_bindings(
             priority_groups, priority_group_fingerprints,
         ),
@@ -222,4 +224,28 @@ def _priority_fingerprint_bindings(groups, value):
         if selected_name in result:
             raise SharedError("优先级规则组名称重复")
         result[selected_name] = fingerprint
+    return result
+
+
+def _priority_mode_bindings(groups, value):
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise SharedError("优先级仲裁模式与选择列表不一致")
+    result = {}
+    for key, name in (groups or {}).items():
+        selected_name = str(name).strip()
+        mode = value.get(selected_name) or value.get(key) or "strict_upgrade"
+        if mode not in {"strict_upgrade", "parallel_tiers"}:
+            raise SharedError("优先级仲裁模式无效")
+        if selected_name in result and result[selected_name] != mode:
+            raise SharedError("同一优先级规则组不能配置多个仲裁模式")
+        result[selected_name] = mode
+    for key, mode in value.items():
+        if not isinstance(key, str) or not isinstance(mode, str):
+            raise SharedError("优先级仲裁模式无效")
+        if mode not in {"strict_upgrade", "parallel_tiers"}:
+            raise SharedError("优先级仲裁模式无效")
+        if key not in result and key not in set((groups or {}).values()):
+            continue
     return result

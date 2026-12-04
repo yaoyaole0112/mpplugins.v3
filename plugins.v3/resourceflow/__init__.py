@@ -370,6 +370,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     "channel_dedup_attributes", ["resolution", "effects", "codec", "source", "fps"]
                 ),
                 "priority_groups": raw_config.get("channel_dedup_priority_groups", {}),
+                "priority_modes": raw_config.get("channel_dedup_priority_modes", {}),
                 "size_tolerance_pct": raw_config.get("channel_dedup_size_tolerance_pct", 5),
                 "unknown_policy": raw_config.get("channel_dedup_unknown_policy", "exclude"),
                 "identity_aliases": raw_config.get("channel_dedup_identity_aliases", {}),
@@ -388,6 +389,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._channel_dedup_channels = []
         self._channel_dedup_attributes = channel_config.attributes
         self._channel_dedup_priority_groups = channel_config.priority_groups
+        self._channel_dedup_priority_modes = channel_config.priority_modes
         self._channel_dedup_size_tolerance_pct = channel_config.size_tolerance_pct
         self._channel_dedup_unknown_policy = channel_config.unknown_policy
         self._channel_dedup_identity_aliases = channel_config.identity_aliases
@@ -834,6 +836,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                           for row in self._shared_claims.values()) and (
             set(payload.attributes) != set(self._channel_dedup_attributes)
             or payload.priority_groups != getattr(self, "_channel_dedup_priority_groups", {})
+            or payload.priority_modes != getattr(self, "_channel_dedup_priority_modes", {})
             or payload.size_tolerance_pct != self._channel_dedup_size_tolerance_pct
         ):
             return schemas.Response(success=False, message="仍有未完成共享申请，暂不变更共享匹配字段或容差")
@@ -841,6 +844,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if store and store.has_unfinished() and (
             set(payload.attributes) != set(self._channel_dedup_attributes)
             or payload.priority_groups != getattr(self, "_channel_dedup_priority_groups", {})
+            or payload.priority_modes != getattr(self, "_channel_dedup_priority_modes", {})
             or payload.size_tolerance_pct != self._channel_dedup_size_tolerance_pct
         ):
             return schemas.Response(success=False, message="协调端仍有未完成共享占位，暂不变更匹配字段或容差")
@@ -863,6 +867,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             self._channel_dedup_channels = payload.channels
             self._channel_dedup_attributes = payload.attributes
             self._channel_dedup_priority_groups = payload.priority_groups
+            self._channel_dedup_priority_modes = {
+                name: payload.priority_modes.get(name, "strict_upgrade")
+                for name in payload.priority_groups.values()
+            }
             self._channel_dedup_size_tolerance_pct = payload.size_tolerance_pct
             self._channel_dedup_unknown_policy = payload.unknown_policy
             self._channel_dedup_identity_aliases = payload.identity_aliases
@@ -1222,6 +1230,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "channel_dedup_channels": list(getattr(self, "_channel_dedup_channels", [])),
             "channel_dedup_attributes": list(getattr(self, "_channel_dedup_attributes", [])),
             "channel_dedup_priority_groups": dict(getattr(self, "_channel_dedup_priority_groups", {})),
+            "channel_dedup_priority_modes": dict(getattr(self, "_channel_dedup_priority_modes", {})),
             "channel_dedup_size_tolerance_pct": getattr(self, "_channel_dedup_size_tolerance_pct", 5),
             "channel_dedup_unknown_policy": getattr(self, "_channel_dedup_unknown_policy", "exclude"),
             "channel_dedup_identity_aliases": dict(getattr(self, "_channel_dedup_identity_aliases", {})),
@@ -1285,6 +1294,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 "channels": list(self._channel_dedup_channels),
                 "attributes": list(self._channel_dedup_attributes),
                 "priority_groups": dict(getattr(self, "_channel_dedup_priority_groups", {})),
+                "priority_modes": dict(getattr(self, "_channel_dedup_priority_modes", {})),
                 "size_tolerance_pct": self._channel_dedup_size_tolerance_pct,
                 "unknown_policy": getattr(self, "_channel_dedup_unknown_policy", "exclude"),
                 "identity_aliases": dict(getattr(self, "_channel_dedup_identity_aliases", {})),

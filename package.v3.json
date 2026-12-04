@@ -84,7 +84,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.84",
+    "version": "1.0.85",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -92,6 +92,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.85": "新增优先级规则组仲裁模式：严格逐级升级或多档并行下载；同一 reserve 批次按规范身份、季集聚合并只保留符合模式的候选。严格模式支持同设备低档任务暂停，高档完成后移除低档任务但保留文件，高档失败时恢复原先运行中的低档任务；规则模式由协调端统一下发并保留历史证据。跨设备低档暂停目前采取保守拒绝，避免两个档位同时运行。",
       "v1.0.84": "优先级规则组改为直接勾选，按 MoviePilot 实际识别的媒体类型/类别自动套用适用规则；移除独立国产剧 4K 开关。共享申请不再显示最近更新时间，申请与下载记录展示媒体类别和命中 P 档。",
       "v1.0.83": "新增 MoviePilot 优先级规则组联动：协调端统一下发规则组与规则快照，跨实例按历史优先级逐级升级判定；共享下载申请和历史记录仅在前端展示最近 5 天，旧记录仍保留用于去重与审计。",
       "v1.0.80": "支持仅将私网审批 RPC 通过可选 SOCKS5h 代理访问 Tailscale，适用于 Docker 隔离网络中的 MoviePilot；不影响其他插件流量或直连客户端。",

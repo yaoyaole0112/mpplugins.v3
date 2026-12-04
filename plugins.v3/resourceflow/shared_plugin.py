@@ -116,6 +116,7 @@ class SharedResourceMixin:
             getattr(self, "_channel_dedup_identity_aliases", {}),
             getattr(self, "_channel_dedup_movie_identity_aliases", {}),
             priority_groups, fingerprints,
+            getattr(self, "_channel_dedup_priority_modes", {}),
         )
 
     def _apply_shared_policy(self, value):
@@ -128,7 +129,7 @@ class SharedResourceMixin:
         expected = policy(
             value.get("attributes", []), value.get("size_tolerance_pct", 5), value["rules"],
             value.get("identity_aliases", {}), value.get("movie_identity_aliases", {}),
-            priority_groups, coordinator_fingerprints,
+            priority_groups, coordinator_fingerprints, value.get("priority_modes", {}),
         )
         if expected != value:
             raise SharedError("协调端规则版本或内容无效，请更新双方插件")
@@ -147,7 +148,7 @@ class SharedResourceMixin:
             local_policy = policy(
                 value.get("attributes", []), value.get("size_tolerance_pct", 5), value["rules"],
                 value.get("identity_aliases", {}), value.get("movie_identity_aliases", {}),
-                priority_groups, local_fingerprints,
+                priority_groups, local_fingerprints, value.get("priority_modes", {}),
             )
             if local_policy != expected or current and current != expected:
                 raise SharedError("协调端规则与本机设置不一致")
@@ -162,6 +163,7 @@ class SharedResourceMixin:
             self._channel_dedup_identity_aliases = expected["identity_aliases"]
             self._channel_dedup_movie_identity_aliases = expected["movie_identity_aliases"]
             self._channel_dedup_priority_groups = expected["priority_groups"]
+            self._channel_dedup_priority_modes = expected["priority_modes"]
             for key, setting in expected["rules"].items():
                 setattr(self, f"_channel_dedup_{key}", setting)
             self._channel_identity_cache.clear()
@@ -454,6 +456,7 @@ class SharedResourceMixin:
                 "identity_aliases": dict(getattr(self, "_channel_dedup_identity_aliases", {})),
                 "movie_identity_aliases": dict(getattr(self, "_channel_dedup_movie_identity_aliases", {})),
                 "priority_groups": dict(getattr(self, "_channel_dedup_priority_groups", {})),
+                "priority_modes": dict(getattr(self, "_channel_dedup_priority_modes", {})),
                 **self._shared_rules(),
             }
             changed = any(getattr(payload, key) != value for key, value in fields.items()
@@ -603,6 +606,7 @@ class SharedResourceMixin:
                 getattr(self, "_channel_dedup_priority_groups", {}),
                 selected_fingerprints(getattr(self, "_channel_dedup_priority_groups", {}))
                 if getattr(self, "_channel_dedup_priority_groups", {}) else {},
+                getattr(self, "_channel_dedup_priority_modes", {}),
             )
             self._sync_shared_history(store=self._shared_store)
         except Exception as error:
@@ -703,8 +707,9 @@ class SharedResourceMixin:
             "file_count": len(files), "completed": len(row.get("done") or []),
             "files": [{**{key: item.get(key) for key in
                          ("id", "path", "media_type", "tmdb_id", "media_source", "media_id",
-                          "season", "episodes", "media_category", "priority_group", "priority_order",
-                          "priority_level", "priority_fingerprint")},
+                         "season", "episodes", "media_category", "priority_group", "priority_order",
+                          "priority_level", "priority_fingerprint", "arbitration_mode",
+                          "upgrade_parent_claim")},
                        "media_title": record_display_title(item, titles or {}, row["title"]),
                        "specs": normalize_specs(item.get("specs") or {}),
                        "decision": "approved" if item.get("id") in approved else
@@ -1494,6 +1499,7 @@ class SharedResourceMixin:
                 self._shared_phase(entry, "reserved")
                 if not self._shared_task_ready(task):
                     raise SharedError("任务或共享设置已变更，暂不添加下载")
+                self._pause_priority_lowers(entry, task)
                 entry["attempted_add"] = True
                 entry["task_tag"] = task.brush_tag
                 self._shared_phase(entry, "adding")
@@ -1526,6 +1532,8 @@ class SharedResourceMixin:
                 return result
             except SharedError as error:
                 if "entry" in locals():
+                    if entry.get("priority_lower_requests") and entry.get("phase") not in {"queued", "completed"}:
+                        self._resume_priority_lowers(entry)
                     if getattr(error, "definitive", False) and entry["phase"] == "requesting":
                         entry["phase"] = "rejected"
                     self._shared_phase(entry, entry["phase"], error=str(error))
@@ -1574,19 +1582,105 @@ class SharedResourceMixin:
                     or row["priority_level"] != 101 - row["priority_order"]
                     or not re.fullmatch(r"[a-f0-9]{64}", str(row.get("priority_fingerprint", "")))):
                 raise SharedError("协调端优先级裁决信息无效")
+            if row.get("arbitration_mode", "strict_upgrade") not in {"strict_upgrade", "parallel_tiers"}:
+                raise SharedError("协调端优先级仲裁模式无效")
             files_by_id[row["id"]].update({
                 key: row[key] for key in (
                     "priority_group", "priority_order", "priority_level", "priority_fingerprint",
+                    "arbitration_mode",
                     "media_category",
                 )
                 if key in row
             })
+            if row.get("upgrade_parent_claim"):
+                files_by_id[row["id"]]["upgrade_parent_claim"] = row["upgrade_parent_claim"]
         entry["approved"] = pairs
+        entry["priority_upgrades"] = {
+            row["id"]: row["upgrade_parent_claim"]
+            for row in approved if row.get("upgrade_parent_claim")
+        }
         entry["rejected"] = rejected
         entry["done"] = []
         entry["error"] = ""
         self._save_shared()
         self._log_shared_decision(entry)
+
+    def _pause_priority_lowers(self, entry, task):
+        """Pause same-instance lower-tier tasks before an approved strict upgrade starts."""
+        lowers = []
+        entry.setdefault("priority_lower_requests", [])
+        for parent in set(entry.get("priority_upgrades", {}).values()):
+            lower = next((
+                row for row in self._shared_claims.values()
+                if parent in (row.get("approved") or {}).values()
+                and row.get("phase") not in {"completed", "released", "rejected"}
+            ), None)
+            if not lower:
+                raise SharedError("低档占位对应的本机任务记录缺失，无法安全升级")
+            if lower.get("downloader") != entry.get("downloader"):
+                raise SharedError("低档任务位于其他实例，尚未收到远端暂停确认，暂不启动高档任务")
+            service = DownloaderHelper().get_service(name=lower["downloader"])
+            if not service or not service.instance:
+                raise SharedError("低档优先级任务下载器不可用，暂不启动高档任务")
+            torrents, error = service.instance.get_torrents(ids=[lower["hash"]])
+            if error or not torrents:
+                continue
+            torrent = torrents[0]
+            state = str(torrent.get("state") or "").casefold() if isinstance(torrent, dict) else ""
+            was_running = state not in {
+                "paused", "pauseddl", "pausedup", "stopped", "stoppeddl", "stoppedup",
+                "metadl", "queued", "queuedup", "queueddl",
+            }
+            if was_running and not service.instance.stop_torrents(lower["hash"]):
+                raise SharedError("低档任务暂停未确认，暂不启动高档任务")
+            lower["priority_upgrade_pending"] = True
+            lower["priority_upgrade_was_running"] = was_running
+            lower["priority_upgrade_parent"] = entry["request_id"]
+            lowers.append(lower["request_id"])
+            entry["priority_lower_requests"] = sorted(set(entry["priority_lower_requests"]) | {lower["request_id"]})
+            self._save_shared()
+
+    def _resume_priority_lowers(self, entry):
+        for request_id in entry.get("priority_lower_requests", []):
+            lower = self._shared_claims.get(request_id)
+            if not lower or not lower.get("priority_upgrade_pending"):
+                continue
+            if lower.get("priority_upgrade_was_running"):
+                service = DownloaderHelper().get_service(name=lower["downloader"])
+                if service and service.instance:
+                    torrents, error = service.instance.get_torrents(ids=[lower["hash"]])
+                    if not error and torrents:
+                        service.instance.start_torrents(lower["hash"])
+            lower.pop("priority_upgrade_pending", None)
+            lower.pop("priority_upgrade_parent", None)
+            lower.pop("priority_upgrade_was_running", None)
+        self._save_shared()
+
+    def _finish_priority_lowers(self, entry):
+        for request_id in entry.get("priority_lower_requests", []):
+            lower = self._shared_claims.get(request_id)
+            if not lower or not lower.get("priority_upgrade_pending"):
+                continue
+            service = DownloaderHelper().get_service(name=lower["downloader"])
+            if not service or not service.instance:
+                continue
+            torrents, error = service.instance.get_torrents(ids=[lower["hash"]])
+            if error:
+                continue
+            if torrents:
+                if not service.instance.delete_torrents(ids=lower["hash"], delete_file=False):
+                    continue
+                torrents, error = service.instance.get_torrents(ids=[lower["hash"]])
+                if error or torrents:
+                    continue
+            remaining = [claim for claim in lower.get("approved", {}).values()
+                         if claim not in lower.get("done", [])]
+            if remaining:
+                self._shared_update(lower, [{"claim": claim, "state": "released"} for claim in remaining],
+                                    absent=True)
+            self._shared_phase(lower, "released",
+                               release_reason="高优先级资源已完成，低优先级任务已移除；已下载数据保留")
+        self._save_shared()
 
     def _shared_task_ready(self, task, existing_hash=None):
         if not (not self._shared_stopping and self._enabled and task.enabled and task.spec_dedup_enabled
@@ -1777,6 +1871,7 @@ class SharedResourceMixin:
             self._shared_update(entry, [{"claim": entry["approved"][file_id], "state": "completed"}
                                        for file_id in observed])
         if len(entry.get("done", [])) == len(entry["approved"]):
+            self._finish_priority_lowers(entry)
             self._shared_phase(entry, "completed", error="")
             return
         service = DownloaderHelper().get_service(name=entry["downloader"])
@@ -1800,6 +1895,7 @@ class SharedResourceMixin:
             remaining = [claim for file_id, claim in entry["approved"].items() if file_id not in entry.get("done", [])]
             if remaining:
                 self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining], absent=True)
+            self._resume_priority_lowers(entry)
             self._shared_phase(
                 entry, "released",
                 release_reason=(
@@ -1879,6 +1975,7 @@ class SharedResourceMixin:
             self._shared_update(entry, [{"claim": entry["approved"][file_id], "state": "completed"}
                                         for file_id in completed])
         if len(entry.get("done", [])) == len(approved):
+            self._finish_priority_lowers(entry)
             self._shared_phase(entry, "completed", error="")
             return True
         return False
@@ -1902,6 +1999,7 @@ class SharedResourceMixin:
         if remaining:
             self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining],
                                 absent=True)
+        self._resume_priority_lowers(entry)
         reason = entry.get("slow_cancel_reason") or entry.get("timeout_reason") or "旧版超时处理"
         entry.pop("timeout_cancel_pending", None)
         self._shared_phase(entry, "released", release_reason=reason,

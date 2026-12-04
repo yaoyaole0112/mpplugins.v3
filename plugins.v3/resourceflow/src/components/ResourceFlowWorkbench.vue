@@ -65,7 +65,7 @@ const channelDedup = ref({ enabled: false, channels: [], attributes: [], records
 const channelDedupDraft = ref({
   enabled: false, channels: '', attributes: [], size_tolerance_pct: 5,
   unknown_policy: 'exclude', identity_aliases: '', cancel_downloading: false,
-  movie_identity_aliases: '', priority_groups: [],
+  movie_identity_aliases: '', priority_groups: [], priority_modes: {},
 })
 const channelUnknownPolicies = [
   { value: 'exclude', title: '排除过滤' },
@@ -351,6 +351,7 @@ async function loadChannelDedup({ resetDraft = true } = {}) {
         identity_aliases: Object.entries(data?.identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         movie_identity_aliases: Object.entries(data?.movie_identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         priority_groups: [...new Set(Object.values(data?.priority_groups || {}))],
+        priority_modes: { ...(data?.priority_modes || {}) },
       }
     }
     return true
@@ -384,6 +385,11 @@ async function saveChannelDedup(shared) {
       attributes: [],
       priority_groups: Object.fromEntries(
         channelDedupDraft.value.priority_groups.map(name => [name, name]),
+      ),
+      priority_modes: Object.fromEntries(
+        channelDedupDraft.value.priority_groups.map(name => [
+          name, channelDedupDraft.value.priority_modes[name] || 'strict_upgrade',
+        ]),
       ),
       size_tolerance_pct: channelDedupDraft.value.size_tolerance_pct,
       unknown_policy: channelDedupDraft.value.unknown_policy,
@@ -1043,6 +1049,16 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
                   v-model="channelDedupDraft.priority_groups" :value="option.name"
                   :label="option.name" :hint="[option.media_type, option.category].filter(Boolean).join(' / ') || '全部媒体类别'"
                   persistent-hint color="primary" density="compact" hide-details="auto" />
+              </div>
+              <div v-if="priorityGroupOptions.some(option => channelDedupDraft.priority_groups.includes(option.name))"
+                class="global-settings__priority-modes">
+                <VSelect v-for="option in priorityGroupOptions.filter(item => channelDedupDraft.priority_groups.includes(item.name))"
+                  :key="`mode-${option.name}`" v-model="channelDedupDraft.priority_modes[option.name]"
+                  :label="`${option.name} 仲裁模式`"
+                  :items="[
+                    { title: '严格逐级升级', value: 'strict_upgrade' },
+                    { title: '多档并行下载', value: 'parallel_tiers' },
+                  ]" density="comfortable" hide-details />
               </div>
               <VAlert v-else type="warning" variant="tonal">
                 MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。

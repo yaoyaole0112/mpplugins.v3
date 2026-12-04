@@ -100,6 +100,18 @@ class PriorityUpgradeTests(unittest.TestCase):
         previous = {**self.record, "priority_fingerprint": "b" * 64}
         self.assertIsNotNone(find_resource_conflict(self.candidate(100), [previous], self.rules))
 
+    def test_parallel_tiers_allow_other_tiers_but_deduplicate_same_tier(self):
+        parallel_rules = policy(
+            [], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"📺国产剧": self.fingerprint},
+            priority_modes={"📺国产剧": "parallel_tiers"},
+        )
+        record = {**self.record, "arbitration_mode": "parallel_tiers"}
+        self.assertIsNone(find_resource_conflict(self.candidate(99), [record], parallel_rules))
+        same_tier = self.candidate(98)
+        self.assertIsNotNone(find_resource_conflict(same_tier, [record], parallel_rules))
+
 class FakeRequests:
     exceptions = FakeRequestsExceptions
 
@@ -226,6 +238,36 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((stored["priority_group"], stored["priority_order"]), ("📺国产剧", 99))
         self.assertEqual(stored["priority_fingerprint"], fingerprint)
         self.assertEqual(stored["media_category"], "国产剧")
+
+    def test_reserve_batch_keeps_only_highest_strict_priority_for_same_episode(self):
+        fingerprint = "a" * 64
+        self.store = CoordinatorStore(
+            self.path, "resources", [], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"📺国产剧": fingerprint},
+            priority_modes={"📺国产剧": "strict_upgrade"},
+        )
+        rows = [
+            {
+                **file_row(number=index, effects="HDR"),
+                "priority_context": {"type": "电视剧", "title": "测试剧", "category": "国产剧"},
+                "priority_title": f"测试剧 S01E01 tier-{tier}",
+            }
+            for index, tier in ((1, "low"), (2, "high"))
+        ]
+
+        def evaluate(*, media_context, torrent_fields, **_kwargs):
+            order = 99 if "high" in torrent_fields["title"] else 97
+            return {
+                "matched": True, "group": "📺国产剧", "fingerprint": fingerprint,
+                "media_type": "tv", "category": "国产剧", "order": order,
+                "priority": 101 - order,
+            }
+
+        with patch("resourceflow.shared_coordinator.evaluate_priority_context", side_effect=evaluate):
+            response = self.send(self.request(rows, priority_torrent={"title": "测试剧"}))
+        self.assertEqual([row["id"] for row in response["approved"]], [rows[1]["id"]])
+        self.assertIn("最高优先级", response["rejected"][0]["reason"])
 
     def test_priority_evaluation_failure_does_not_create_a_claim(self):
         self.store = CoordinatorStore(

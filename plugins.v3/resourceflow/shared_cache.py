@@ -27,7 +27,7 @@ RECORD_COLUMNS = (
     "id", "label", "title", "media_title", "site_name", "media_type", "tmdb_id",
     "media_source", "media_id", "season", "episodes", "specs", "state", "created",
     "updated", "request_id", "file_id", "media_category", "priority_group", "priority_order",
-    "priority_fingerprint",
+    "priority_fingerprint", "arbitration_mode", "upgrade_parent_claim",
 )
 
 
@@ -51,6 +51,10 @@ def display_record(row):
         item["priority_level"] = 101 - item["priority_order"]
     if not re.fullmatch(r"[a-f0-9]{64}", str(item.get("priority_fingerprint", ""))):
         item.pop("priority_fingerprint", None)
+    if item.get("arbitration_mode") not in {"strict_upgrade", "parallel_tiers"}:
+        item["arbitration_mode"] = "strict_upgrade"
+    if not re.fullmatch(r"[a-f0-9]{32}", str(item.get("upgrade_parent_claim", ""))):
+        item.pop("upgrade_parent_claim", None)
     return item
 
 
@@ -200,14 +204,23 @@ def find_resource_conflict(candidate, records, rules):
         if candidate.get("priority_group") and same_media_file(
             candidate, row, identity_rules=rules,
         ):
-            if state in {"reserved", "queued"}:
-                return {**row, "_match_reason": "同集已有在途下载，暂不重复申请"}
             same_priority_policy = (
                 row.get("priority_group") == candidate.get("priority_group")
                 and row.get("priority_fingerprint") == candidate.get("priority_fingerprint")
                 and type(row.get("priority_order")) is int
             )
             if same_priority_policy:
+                mode = (rules.get("priority_modes") or {}).get(candidate.get("priority_group"), "strict_upgrade")
+                previous_mode = row.get("arbitration_mode") or "strict_upgrade"
+                if mode == "parallel_tiers" and previous_mode == "parallel_tiers":
+                    if candidate.get("priority_order") == row["priority_order"]:
+                        return {**row, "_match_reason": "同集同档位已有资源"}
+                    continue
+                if state in {"reserved", "queued"}:
+                    if (mode == "strict_upgrade" and previous_mode == "strict_upgrade"
+                            and candidate.get("priority_order", 0) > row["priority_order"]):
+                        return {**row, "_upgrade": True, "_match_reason": "高优先级候选接管低优先级在途下载"}
+                    return {**row, "_match_reason": "同集已有在途下载，暂不重复申请"}
                 if candidate.get("priority_order", 0) <= row["priority_order"]:
                     return {**row, "_match_reason": (
                         f"同集已有 P{101 - row['priority_order']}，"

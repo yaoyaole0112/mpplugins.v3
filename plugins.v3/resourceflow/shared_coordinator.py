@@ -37,12 +37,12 @@ HISTORY_DISPLAY_DAYS = 5
 class CoordinatorStore:
     def __init__(self, path, group, attributes, tolerance, rules=None,
                  identity_aliases=None, movie_identity_aliases=None, priority_groups=None,
-                 priority_group_fingerprints=None):
+                 priority_group_fingerprints=None, priority_modes=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.group = group
         self.policy = policy(attributes, tolerance, rules, identity_aliases, movie_identity_aliases,
-                             priority_groups, priority_group_fingerprints)
+                             priority_groups, priority_group_fingerprints, priority_modes)
         self._rpc_cleanup_at = 0
         with self.connect() as db:
             db.executescript("""
@@ -63,6 +63,8 @@ class CoordinatorStore:
                     media_category TEXT NOT NULL DEFAULT '',
                     priority_group TEXT NOT NULL DEFAULT '', priority_order INTEGER,
                     priority_fingerprint TEXT NOT NULL DEFAULT '',
+                    arbitration_mode TEXT NOT NULL DEFAULT 'strict_upgrade',
+                    upgrade_parent_claim TEXT NOT NULL DEFAULT '',
                     state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS claims_identity
                     ON claims(group_id, media_type, tmdb_id, season, state);
@@ -100,6 +102,10 @@ class CoordinatorStore:
                 db.execute("ALTER TABLE claims ADD COLUMN priority_order INTEGER")
             if "priority_fingerprint" not in columns:
                 db.execute("ALTER TABLE claims ADD COLUMN priority_fingerprint TEXT NOT NULL DEFAULT ''")
+            if "arbitration_mode" not in columns:
+                db.execute("ALTER TABLE claims ADD COLUMN arbitration_mode TEXT NOT NULL DEFAULT 'strict_upgrade'")
+            if "upgrade_parent_claim" not in columns:
+                db.execute("ALTER TABLE claims ADD COLUMN upgrade_parent_claim TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE claims SET media_id=CAST(tmdb_id AS TEXT) WHERE media_id=''")
             db.execute("CREATE INDEX IF NOT EXISTS claims_media_identity "
                        "ON claims(group_id,media_type,media_source,media_id,season,state)")
@@ -117,7 +123,7 @@ class CoordinatorStore:
                 CREATE TRIGGER claim_changes_update AFTER UPDATE OF
                     id,group_id,label,title,media_title,site_name,media_category,media_type,tmdb_id,media_source,media_id,
                     season,episodes,specs,priority_group,priority_order,priority_fingerprint,
-                    state,created,updated,request_id,file_id ON claims BEGIN
+                    arbitration_mode,upgrade_parent_claim,state,created,updated,request_id,file_id ON claims BEGIN
                     INSERT OR REPLACE INTO claim_changes(group_id,claim_id)
                         SELECT OLD.group_id,OLD.id WHERE OLD.group_id!=NEW.group_id OR OLD.id!=NEW.id;
                     INSERT OR REPLACE INTO claim_changes(group_id,claim_id) VALUES (NEW.group_id,NEW.id);
@@ -253,15 +259,13 @@ class CoordinatorStore:
             raise SharedError("整包处理策略与协调端不一致")
         site_name = site_label(body.get("site_name"))
         priority_torrent = body.get("priority_torrent")
+        rejected = []
         if self.policy.get("priority_groups"):
             priority_torrent = self._priority_torrent(priority_torrent)
-        approved, rejected, pending = [], [], []
-        now = time.time()
-        wait_for_2160p = False
-        rows_by_scope = {}
         priority_group_cache = {}
-        for item in validated:
-            if self.policy.get("priority_groups"):
+        if self.policy.get("priority_groups"):
+            evaluated = []
+            for item in validated:
                 result = evaluate_priority_context(
                     selected_groups=self.policy["priority_groups"],
                     media_context=item.get("priority_context"),
@@ -272,6 +276,9 @@ class CoordinatorStore:
                     },
                     group_cache=priority_group_cache,
                 )
+                expected_fingerprint = self.policy["priority_group_fingerprints"].get(
+                    (result or {}).get("group")
+                )
                 if not result or not result.get("matched"):
                     rejected.append({
                         "id": item["id"],
@@ -279,19 +286,12 @@ class CoordinatorStore:
                     })
                     continue
                 if result.get("media_type") != item["media_type"]:
-                    rejected.append({
-                        "id": item["id"],
-                        "reason": "协调端 MoviePilot 媒体类型与候选身份不一致",
-                    })
+                    rejected.append({"id": item["id"], "reason": "协调端 MoviePilot 媒体类型与候选身份不一致"})
                     continue
-                expected_fingerprint = self.policy["priority_group_fingerprints"].get(result.get("group"))
                 if (type(result.get("order")) is not int or not 1 <= result["order"] <= 100
                         or result.get("priority") != 101 - result["order"]
                         or result.get("fingerprint") != expected_fingerprint):
-                    rejected.append({
-                        "id": item["id"],
-                        "reason": "协调端返回的 MoviePilot 优先级证据无效",
-                    })
+                    rejected.append({"id": item["id"], "reason": "协调端返回的 MoviePilot 优先级证据无效"})
                     continue
                 item.update(
                     priority_group=result["group"],
@@ -299,7 +299,37 @@ class CoordinatorStore:
                     priority_fingerprint=result["fingerprint"],
                     priority_level=result["priority"],
                     media_category=result.get("category", ""),
+                    arbitration_mode=self.policy["priority_modes"].get(result["group"], "strict_upgrade"),
                 )
+                evaluated.append(item)
+
+            # The reserve request is an atomic candidate batch. In strict mode retain only
+            # the best tier per normalized episode; parallel mode keeps one candidate per tier.
+            selected = []
+            for item in sorted(evaluated, key=lambda row: row["priority_order"], reverse=True):
+                conflict = next((row for row in selected if self._same_identity_file(item, row, overlap=True)
+                                 and row.get("priority_group") == item.get("priority_group")
+                                 and row.get("priority_fingerprint") == item.get("priority_fingerprint")
+                                 and (item["arbitration_mode"] == "strict_upgrade"
+                                      or row.get("priority_order") == item["priority_order"])), None)
+                if conflict:
+                    rejected.append({
+                        "id": item["id"],
+                        "reason": (
+                            f"本批同集仅保留最高优先级 P{101 - conflict['priority_order']}"
+                            if item["arbitration_mode"] == "strict_upgrade"
+                            else f"本批同集同档 P{101 - item['priority_order']} 已有候选"
+                        ),
+                    })
+                else:
+                    selected.append(item)
+            validated = selected
+        approved, pending = [], []
+        upgrade_of = {}
+        now = time.time()
+        wait_for_2160p = False
+        rows_by_scope = {}
+        for item in validated:
             scope = (item["media_type"], item["season"])
             if scope not in rows_by_scope:
                 rows_by_scope[scope] = db.execute(
@@ -309,14 +339,35 @@ class CoordinatorStore:
                 ).fetchall()
             conflict = find_resource_conflict(item, map(display_record, rows_by_scope[scope]), self.policy)
             if not conflict:
-                conflict = next((row for row in pending if self._same_identity_file(item, row, overlap=True)), None)
+                conflict = next((
+                    row for row in pending
+                    if self._same_identity_file(item, row, overlap=True)
+                    and row.get("priority_group") == item.get("priority_group")
+                    and row.get("priority_fingerprint") == item.get("priority_fingerprint")
+                    and (
+                        item.get("arbitration_mode", "strict_upgrade") != "parallel_tiers"
+                        or row.get("priority_order") == item.get("priority_order")
+                    )
+                ), None)
             if conflict:
-                wait_for_2160p |= conflict.get("_match_reason") == HIGH_RESOLUTION_WAIT
-                rejected.append({"id": item["id"], "reason": conflict.get("_match_reason", "同规格已占位或已完成"),
-                                 "owner": conflict["label"], "state": conflict["state"],
-                                 "claim": conflict["id"], "created": conflict["created"],
-                                 "updated": conflict["updated"]})
-                continue
+                if conflict.get("_upgrade"):
+                    if conflict.get("instance") != instance:
+                        rejected.append({
+                            "id": item["id"],
+                            "reason": "高优先级候选需要先暂停其他设备的低档任务，等待远端升级协调支持",
+                            "owner": conflict.get("label", ""),
+                            "state": conflict.get("state", ""),
+                            "claim": conflict.get("id", ""),
+                        })
+                        continue
+                    upgrade_of[item["id"]] = conflict["id"]
+                else:
+                    wait_for_2160p |= conflict.get("_match_reason") == HIGH_RESOLUTION_WAIT
+                    rejected.append({"id": item["id"], "reason": conflict.get("_match_reason", "同规格已占位或已完成"),
+                                     "owner": conflict["label"], "state": conflict["state"],
+                                     "claim": conflict["id"], "created": conflict["created"],
+                                     "updated": conflict["updated"]})
+                    continue
             claim = uuid.uuid4().hex
             row = dict(
                 id=claim, group_id=self.group, sender=sender, instance=instance,
@@ -329,16 +380,24 @@ class CoordinatorStore:
                 priority_group=item.get("priority_group", ""),
                 priority_order=item.get("priority_order"),
                 priority_fingerprint=item.get("priority_fingerprint", ""),
+                arbitration_mode=item.get(
+                    "arbitration_mode",
+                    self.policy.get("priority_modes", {}).get(item.get("priority_group"), "strict_upgrade"),
+                ),
+                upgrade_parent_claim=upgrade_of.get(item["id"], ""),
                 state="reserved", created=now, updated=now,
             )
             pending.append(row)
             approved_row = {"id": item["id"], "claim": claim}
+            if upgrade_of.get(item["id"]):
+                approved_row["upgrade_parent_claim"] = upgrade_of[item["id"]]
             if item.get("priority_group"):
                 approved_row.update(
                     priority_group=item["priority_group"],
                     priority_order=item["priority_order"],
                     priority_level=item["priority_level"],
                     priority_fingerprint=item["priority_fingerprint"],
+                    arbitration_mode=item["arbitration_mode"],
                     media_category=item.get("media_category", ""),
                 )
             approved.append(approved_row)
@@ -355,13 +414,13 @@ class CoordinatorStore:
                 "INSERT INTO claims "
                 "(id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,media_source,media_id,"
                 "season,episodes,specs,title,media_title,site_name,media_category,priority_group,priority_order,"
-                "priority_fingerprint,state,created,updated) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "priority_fingerprint,arbitration_mode,upgrade_parent_claim,state,created,updated) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 tuple(row[key] for key in (
                     "id", "group_id", "sender", "instance", "label", "request_id", "file_id", "media_type",
                     "tmdb_id", "media_source", "media_id", "season", "episodes", "specs", "title",
                     "media_title", "site_name", "media_category", "priority_group", "priority_order",
-                    "priority_fingerprint", "state", "created", "updated",
+                    "priority_fingerprint", "arbitration_mode", "upgrade_parent_claim", "state", "created", "updated",
                 )),
             )
         return {"ok": True, "approved": approved, "rejected": rejected,
@@ -529,8 +588,8 @@ class CoordinatorStore:
                         "INSERT INTO claims "
                         "(id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,media_source,media_id,"
                         "season,episodes,specs,title,media_title,site_name,media_category,priority_group,priority_order,"
-                        "priority_fingerprint,state,created,updated) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "priority_fingerprint,arbitration_mode,upgrade_parent_claim,state,created,updated) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (claim, self.group, sender, instance, str(body.get("label") or instance[:8])[:80],
                          source.get("original_request") or request_id, source.get("original_file") or item["id"],
                          item["media_type"], item["tmdb_id"] or 0, item["media_source"], item["media_id"],
@@ -538,7 +597,8 @@ class CoordinatorStore:
                          canonical(item["specs"]), item["title"], item["media_title"],
                          site_label(source.get("site_name")), item.get("media_category", ""),
                          item.get("priority_group", ""),
-                         item.get("priority_order"), item.get("priority_fingerprint", ""), "completed",
+                         item.get("priority_order"), item.get("priority_fingerprint", ""),
+                         item.get("arbitration_mode", "strict_upgrade"), "", "completed",
                          completed_at, time.time()))
             if name := site_label(source.get("site_name")):
                 db.execute("UPDATE claims SET site_name=? WHERE id=? AND group_id=? "
@@ -551,8 +611,12 @@ class CoordinatorStore:
         return {"ok": True, "imported": imported, **self.authority(db=db)}
 
     def _same_identity_file(self, item, row, overlap=False):
-        return same_resource(item, {**dict(row), "episodes": json.loads(row["episodes"]),
-                                   "specs": json.loads(row["specs"])}, self.policy["attributes"],
+        stored = dict(row)
+        stored["episodes"] = (json.loads(stored["episodes"])
+                              if isinstance(stored.get("episodes"), str) else stored.get("episodes") or [])
+        stored["specs"] = (json.loads(stored["specs"])
+                           if isinstance(stored.get("specs"), str) else stored.get("specs") or {})
+        return same_resource(item, stored, self.policy["attributes"],
                              self.policy["size_tolerance_pct"], overlap=overlap, identity_rules=self.policy)
 
     def _same_linked_evidence(self, item, row, stored_specs, allow_missing):
@@ -722,7 +786,7 @@ class CoordinatorStore:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,"
-                "season,episodes,specs,state,created,updated,media_category,priority_group,priority_order,priority_fingerprint "
+                "season,episodes,specs,state,created,updated,media_category,priority_group,priority_order,priority_fingerprint,arbitration_mode "
                 "FROM claims WHERE group_id=? AND created>=? "
                 "ORDER BY updated DESC LIMIT ?",
                 (self.group, cutoff, min(int(limit), 100)),

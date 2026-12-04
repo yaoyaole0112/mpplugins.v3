@@ -2128,14 +2128,18 @@ const _hoisted_62 = {
   key: 0,
   class: "global-settings__priority-list"
 };
-const _hoisted_63 = { class: "global-settings__section" };
+const _hoisted_63 = {
+  key: 1,
+  class: "global-settings__priority-modes"
+};
 const _hoisted_64 = { class: "global-settings__section" };
-const _hoisted_65 = { class: "global-settings__grid global-settings__aliases" };
-const _hoisted_66 = { class: "global-settings__footer" };
-const _hoisted_67 = { class: "global-settings__footer-group" };
-const _hoisted_68 = ["data-tone"];
-const _hoisted_69 = { class: "global-settings__footer-group" };
-const _hoisted_70 = { class: "channel-dedup__tab-content" };
+const _hoisted_65 = { class: "global-settings__section" };
+const _hoisted_66 = { class: "global-settings__grid global-settings__aliases" };
+const _hoisted_67 = { class: "global-settings__footer" };
+const _hoisted_68 = { class: "global-settings__footer-group" };
+const _hoisted_69 = ["data-tone"];
+const _hoisted_70 = { class: "global-settings__footer-group" };
+const _hoisted_71 = { class: "channel-dedup__tab-content" };
 
 const {computed,inject,onMounted,onUnmounted,ref,watch} = await importShared('vue');
 
@@ -2198,7 +2202,7 @@ const channelDedup = ref({ enabled: false, channels: [], attributes: [], records
 const channelDedupDraft = ref({
   enabled: false, channels: '', attributes: [], size_tolerance_pct: 5,
   unknown_policy: 'exclude', identity_aliases: '', cancel_downloading: false,
-  movie_identity_aliases: '', priority_groups: [],
+  movie_identity_aliases: '', priority_groups: [], priority_modes: {},
 });
 const doubanOnlyActions = [
   { value: 'exclude', title: '排除过滤' },
@@ -2471,6 +2475,7 @@ async function loadChannelDedup({ resetDraft = true } = {}) {
         identity_aliases: Object.entries(data?.identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         movie_identity_aliases: Object.entries(data?.movie_identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
         priority_groups: [...new Set(Object.values(data?.priority_groups || {}))],
+        priority_modes: { ...(data?.priority_modes || {}) },
       };
     }
     return true
@@ -2504,6 +2509,11 @@ async function saveChannelDedup(shared) {
       attributes: [],
       priority_groups: Object.fromEntries(
         channelDedupDraft.value.priority_groups.map(name => [name, name]),
+      ),
+      priority_modes: Object.fromEntries(
+        channelDedupDraft.value.priority_groups.map(name => [
+          name, channelDedupDraft.value.priority_modes[name] || 'strict_upgrade',
+        ]),
       ),
       size_tolerance_pct: channelDedupDraft.value.size_tolerance_pct,
       unknown_policy: channelDedupDraft.value.unknown_policy,
@@ -3851,8 +3861,26 @@ return (_ctx, _cache) => {
                                 }, null, 8, ["modelValue", "value", "label", "hint"]))
                               }), 128))
                             ]))
+                          : _createCommentVNode("", true),
+                        (priorityGroupOptions.value.some(option => channelDedupDraft.value.priority_groups.includes(option.name)))
+                          ? (_openBlock(), _createElementBlock("div", _hoisted_63, [
+                              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value.filter(item => channelDedupDraft.value.priority_groups.includes(item.name)), (option) => {
+                                return (_openBlock(), _createBlock(_component_VSelect, {
+                                  key: `mode-${option.name}`,
+                                  modelValue: channelDedupDraft.value.priority_modes[option.name],
+                                  "onUpdate:modelValue": $event => ((channelDedupDraft.value.priority_modes[option.name]) = $event),
+                                  label: `${option.name} 仲裁模式`,
+                                  items: [
+                    { title: '严格逐级升级', value: 'strict_upgrade' },
+                    { title: '多档并行下载', value: 'parallel_tiers' },
+                  ],
+                                  density: "comfortable",
+                                  "hide-details": ""
+                                }, null, 8, ["modelValue", "onUpdate:modelValue", "label"]))
+                              }), 128))
+                            ]))
                           : (_openBlock(), _createBlock(_component_VAlert, {
-                              key: 1,
+                              key: 2,
                               type: "warning",
                               variant: "tonal"
                             }, {
@@ -3864,7 +3892,7 @@ return (_ctx, _cache) => {
                       ], 64))
                     : _createCommentVNode("", true)
                 ]),
-                _createElementVNode("section", _hoisted_63, [
+                _createElementVNode("section", _hoisted_64, [
                   _createElementVNode("h3", null, [
                     _createVNode(_component_VIcon, { icon: "mdi-shield-link-variant-outline" }),
                     _cache[115] || (_cache[115] = _createTextVNode("共享下载审批", -1))
@@ -3884,12 +3912,12 @@ return (_ctx, _cache) => {
                       }, null, 8, ["api", "plugin-base"]))
                     : _createCommentVNode("", true)
                 ]),
-                _createElementVNode("section", _hoisted_64, [
+                _createElementVNode("section", _hoisted_65, [
                   _createElementVNode("h3", null, [
                     _createVNode(_component_VIcon, { icon: "mdi-tag-multiple-outline" }),
                     _cache[116] || (_cache[116] = _createTextVNode("规范媒体身份绑定", -1))
                   ]),
-                  _createElementVNode("div", _hoisted_65, [
+                  _createElementVNode("div", _hoisted_66, [
                     _createVNode(_component_VTextarea, {
                       modelValue: channelDedupDraft.value.identity_aliases,
                       "onUpdate:modelValue": _cache[34] || (_cache[34] = $event => ((channelDedupDraft.value.identity_aliases) = $event)),
@@ -3921,8 +3949,8 @@ return (_ctx, _cache) => {
               ]),
               _: 1
             }),
-            _createElementVNode("footer", _hoisted_66, [
-              _createElementVNode("div", _hoisted_67, [
+            _createElementVNode("footer", _hoisted_67, [
+              _createElementVNode("div", _hoisted_68, [
                 (settingsTestFeedback.value)
                   ? (_openBlock(), _createElementBlock("div", {
                       key: 0,
@@ -3935,7 +3963,7 @@ return (_ctx, _cache) => {
                         size: "18"
                       }, null, 8, ["icon"]),
                       _createElementVNode("span", null, _toDisplayString(settingsTestFeedback.value.message), 1)
-                    ], 8, _hoisted_68))
+                    ], 8, _hoisted_69))
                   : _createCommentVNode("", true),
                 _createVNode(_component_VTooltip, { text: "测试审批连接" }, {
                   activator: _withCtx(({ props: tip }) => [
@@ -3976,7 +4004,7 @@ return (_ctx, _cache) => {
                   _: 1
                 })
               ]),
-              _createElementVNode("div", _hoisted_69, [
+              _createElementVNode("div", _hoisted_70, [
                 _createVNode(_component_VBtn, {
                   variant: "text",
                   disabled: saving.value || sharedSettingsPanel.value?.busy,
@@ -4124,7 +4152,7 @@ return (_ctx, _cache) => {
                   ]),
                   _: 1
                 }, 8, ["modelValue"]),
-                _createElementVNode("div", _hoisted_70, [
+                _createElementVNode("div", _hoisted_71, [
                   (channelDedupDialog.value)
                     ? (_openBlock(), _createBlock(SharedSettingsPanel, {
                         key: 0,
@@ -4244,6 +4272,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-c00a24b2"]]);
+const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-0d643062"]]);
 
 export { ResourceFlowWorkbench as R };
