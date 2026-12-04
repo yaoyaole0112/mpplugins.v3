@@ -547,7 +547,7 @@ class SharedAuthorityTests(unittest.TestCase):
         p = self.make_plugin()
         with patch.object(p, "_https_shared_exchange") as rpc:
             rpc.return_value = {
-                "ok": True, "authority_version": 3, "authority_id": "f" * 32,
+                "ok": True, "authority_version": 4, "authority_id": "f" * 32,
                 "approved": [], "rejected": [],
             }
             with self.assertRaisesRegex(SharedError, "资源库已变更"):

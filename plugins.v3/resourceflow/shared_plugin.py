@@ -196,7 +196,7 @@ class SharedResourceMixin:
     def _require_shared_authority(response):
         if (response.get("authority_version", 0) < AUTHORITY_VERSION
                 or not re.fullmatch(r"[a-f0-9]{32}", str(response.get("authority_id", "")))):
-            raise SharedError("请先将协调端更新至 1.0.61 或以上，再启用统一共享资源记录")
+            raise SharedError("请先将协调端更新至 1.0.86 或以上，再启用统一共享资源记录")
 
     def _shared_cache_scope(self, response):
         return digest([self._shared_legacy_namespace.lower(), self._shared_settings.group,
@@ -1499,7 +1499,7 @@ class SharedResourceMixin:
                 self._shared_phase(entry, "reserved")
                 if not self._shared_task_ready(task):
                     raise SharedError("任务或共享设置已变更，暂不添加下载")
-                self._pause_priority_lowers(entry, task)
+                upgrade_ready = self._pause_priority_lowers(entry, task)
                 entry["attempted_add"] = True
                 entry["task_tag"] = task.brush_tag
                 self._shared_phase(entry, "adding")
@@ -1526,13 +1526,26 @@ class SharedResourceMixin:
                             QB_FILE_RETRY_ATTEMPTS, now + QB_FILE_RETRY_INTERVAL, now + QB_FILE_RETRY_WINDOW
                         )
                     return result
-                self._shared_phase(entry, "awaiting_start")
-                self._start_shared_download(entry, task, downloader)
+                if upgrade_ready:
+                    self._shared_phase(entry, "awaiting_start")
+                    self._start_shared_download(entry, task, downloader)
+                    self._notify_priority_upgrade(entry, "started")
+                else:
+                    self._shared_phase(
+                        entry, "awaiting_upgrade_pause",
+                        error=entry.get("priority_upgrade_error")
+                        or "等待远端低档任务确认暂停后启动高档",
+                    )
+                    logger.info(
+                        f"共享审批等待远端低档暂停 {title}：申请 {request_id}；"
+                        "高档任务已加入下载器但保持暂停"
+                    )
                 logger.info(f"共享审批通过 {title}：批准 {len(paths)} 个文件，下载器已确认")
                 return result
             except SharedError as error:
                 if "entry" in locals():
-                    if entry.get("priority_lower_requests") and entry.get("phase") not in {"queued", "completed"}:
+                    if (entry.get("priority_lower_requests") or entry.get("priority_upgrade_commands")) and (
+                            entry.get("phase") not in {"queued", "completed"}):
                         self._resume_priority_lowers(entry)
                     if getattr(error, "definitive", False) and entry["phase"] == "requesting":
                         entry["phase"] = "rejected"
@@ -1594,10 +1607,20 @@ class SharedResourceMixin:
             })
             if row.get("upgrade_parent_claim"):
                 files_by_id[row["id"]]["upgrade_parent_claim"] = row["upgrade_parent_claim"]
+            if row.get("upgrade_command_id"):
+                if not re.fullmatch(r"[a-f0-9]{32}", str(row["upgrade_command_id"])):
+                    raise SharedError("协调端升级命令编号无效")
+                if row.get("upgrade_state") != "pause_requested":
+                    raise SharedError("协调端升级命令状态无效")
+                files_by_id[row["id"]]["upgrade_command_id"] = row["upgrade_command_id"]
         entry["approved"] = pairs
         entry["priority_upgrades"] = {
             row["id"]: row["upgrade_parent_claim"]
             for row in approved if row.get("upgrade_parent_claim")
+        }
+        entry["priority_upgrade_commands"] = {
+            row["id"]: row["upgrade_command_id"]
+            for row in approved if row.get("upgrade_command_id")
         }
         entry["rejected"] = rejected
         entry["done"] = []
@@ -1606,7 +1629,13 @@ class SharedResourceMixin:
         self._log_shared_decision(entry)
 
     def _pause_priority_lowers(self, entry, task):
-        """Pause same-instance lower-tier tasks before an approved strict upgrade starts."""
+        """Pause lower-tier tasks before an approved strict upgrade starts.
+
+        Same-instance tasks are controlled directly.  A task owned by another
+        instance is controlled through a durable coordinator command; the high
+        tier may be added paused, but it is not started until the remote device
+        confirms the lower task is paused.
+        """
         lowers = []
         entry.setdefault("priority_lower_requests", [])
         for parent in set(entry.get("priority_upgrades", {}).values()):
@@ -1616,9 +1645,7 @@ class SharedResourceMixin:
                 and row.get("phase") not in {"completed", "released", "rejected"}
             ), None)
             if not lower:
-                raise SharedError("低档占位对应的本机任务记录缺失，无法安全升级")
-            if lower.get("downloader") != entry.get("downloader"):
-                raise SharedError("低档任务位于其他实例，尚未收到远端暂停确认，暂不启动高档任务")
+                continue
             service = DownloaderHelper().get_service(name=lower["downloader"])
             if not service or not service.instance:
                 raise SharedError("低档优先级任务下载器不可用，暂不启动高档任务")
@@ -1639,8 +1666,232 @@ class SharedResourceMixin:
             lowers.append(lower["request_id"])
             entry["priority_lower_requests"] = sorted(set(entry["priority_lower_requests"]) | {lower["request_id"]})
             self._save_shared()
+        if entry.get("priority_upgrade_commands"):
+            entry["priority_upgrade_waiting"] = True
+            self._save_shared()
+            status = self._priority_upgrade_status(entry)
+            entry["priority_upgrade_status"] = status
+            if status["state"] == "failed":
+                raise SharedError(
+                    entry.get("priority_upgrade_error")
+                    or "远端低档任务暂停失败，未启动高档任务"
+                )
+            return status["state"] == "ready"
+        return True
+
+    def _priority_upgrade_status(self, entry):
+        commands = {}
+        for command_id in set((entry.get("priority_upgrade_commands") or {}).values()):
+            try:
+                response = self._shared_exchange(
+                    digest([entry["request_id"], command_id, "upgrade_status"])[:32],
+                    {"op": "upgrade_status", "command_id": command_id},
+                )
+            except SharedError as error:
+                return {"state": "pending", "error": str(error)}
+            command = response.get("command") if isinstance(response, dict) else None
+            if not isinstance(command, dict):
+                return {"state": "pending", "error": "升级状态回执无效"}
+            commands[command_id] = command
+        if any(item.get("state") in {"pause_failed", "high_failed", "failed"}
+               for item in commands.values()):
+            return {"state": "failed", "commands": commands}
+        if all(item.get("state") in {"paused", "high_started"} for item in commands.values()):
+            return {"state": "ready", "commands": commands}
+        return {"state": "pending", "commands": commands}
+
+    def _priority_upgrade_ready(self, entry):
+        if not entry.get("priority_upgrade_commands"):
+            return True
+        status = self._priority_upgrade_status(entry)
+        entry["priority_upgrade_status"] = status
+        if status["state"] == "failed":
+            entry["priority_upgrade_error"] = "远端低档任务暂停失败，未启动高档任务"
+            self._save_shared()
+            return False
+        if status["state"] != "ready":
+            self._save_shared()
+            return False
+        entry.pop("priority_upgrade_waiting", None)
+        entry.pop("priority_upgrade_error", None)
+        self._save_shared()
+        return True
+
+    def _notify_priority_upgrade(self, entry, result, error=""):
+        for command_id in set((entry.get("priority_upgrade_commands") or {}).values()):
+            try:
+                self._shared_exchange(
+                    digest([entry["request_id"], command_id, "upgrade_result", result])[:32],
+                    {"op": "upgrade_result", "command_id": command_id,
+                     "result": result, "error": str(error or "")[:240]},
+                )
+            except SharedError as notify_error:
+                logger.warning(f"共享审批升级结果回报失败 {entry.get('title', '')}：{notify_error}")
+
+    def _abort_priority_upgrade(self, entry, downloader, approved, reason):
+        """Cancel a paused high-tier task when the remote pause cannot be verified."""
+        self._notify_priority_upgrade(entry, "failed", reason)
+        torrents, error = downloader.get_torrents(ids=[entry["hash"]])
+        if error:
+            raise SharedError("无法核验高档任务状态；继续保留占位并保持暂停")
+        if torrents:
+            if not downloader.stop_torrents(entry["hash"]):
+                raise SharedError("高档任务停止未确认；继续保留占位")
+            if not downloader.delete_torrents(ids=entry["hash"], delete_file=False):
+                raise SharedError("高档任务移除未确认；继续保留占位")
+            torrents, error = downloader.get_torrents(ids=[entry["hash"]])
+            if error or torrents:
+                raise SharedError("高档任务移除状态无法确认；继续保留占位")
+        remaining = [claim for file_id, claim in entry.get("approved", {}).items()
+                     if file_id not in entry.get("done", [])]
+        if remaining:
+            self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining],
+                                absent=True)
+        self._shared_phase(entry, "released", release_reason=reason, error=reason)
+
+    def _poll_shared_upgrade_commands(self):
+        """Execute durable pause/remove/resume commands addressed to this instance."""
+        if not getattr(self, "_shared_settings", None):
+            return
+        try:
+            response = self._shared_exchange(
+                uuid.uuid4().hex, {"op": "upgrade_commands"},
+            )
+            commands = response.get("commands") or []
+        except (SharedError, TypeError, ValueError) as error:
+            logger.warning(f"共享审批升级命令同步暂缓：{error}")
+            return
+        for command in commands:
+            command_id = command.get("id")
+            if not re.fullmatch(r"[a-f0-9]{32}", str(command_id)):
+                continue
+            state = command.get("state")
+            lower = next((
+                item for item in self._shared_claims.values()
+                if command["lower_claim"] in (item.get("approved") or {}).values()
+            ), None)
+            if not lower:
+                continue
+            task = self._task_configs.get(lower.get("task_id"))
+            service = DownloaderHelper().get_service(name=lower.get("downloader"))
+            downloader = service.instance if service else None
+            if state == "pause_requested":
+                remote_upgrades = lower.setdefault("priority_remote_upgrades", {})
+                prior = remote_upgrades.get(command_id)
+                was_running = prior.get("was_running") if isinstance(prior, dict) else None
+                if not downloader:
+                    action, reason = "failed", "低档任务下载器不可用"
+                else:
+                    torrents, error = downloader.get_torrents(ids=[lower["hash"]])
+                    if error:
+                        action, reason = "failed", "低档任务查询失败"
+                    elif not torrents:
+                        action, reason = (
+                            ("completed", "低档共享申请已完成")
+                            if lower.get("phase") == "completed"
+                            else ("already_paused", "低档下载任务已不存在，视为已暂停")
+                        )
+                    else:
+                        torrent = torrents[0]
+                        kind = "qbittorrent" if isinstance(torrent, dict) else "transmission"
+                        if not self._shared_torrent_owned(lower, task, torrent, kind):
+                            action, reason = "failed", "低档任务缺少本任务标签，拒绝远程控制"
+                        else:
+                            raw_state = str(torrent.get("state") or "").casefold()
+                            running = raw_state not in {
+                                "paused", "pauseddl", "pausedup", "stopped", "stoppeddl",
+                                "stoppedup", "metadl", "queued", "queuedup", "queueddl",
+                            }
+                            if prior is None:
+                                was_running = running
+                                remote_upgrades[command_id] = {
+                                    "was_running": was_running,
+                                    "paused_by_upgrade": running,
+                                }
+                                self._save_shared()
+                            elif prior.get("paused_by_upgrade"):
+                                was_running = True
+                            if running and not downloader.stop_torrents(lower["hash"]):
+                                action, reason = "failed", "低档任务暂停未确认"
+                            else:
+                                action, reason = (
+                                    ("paused" if running or prior and prior.get("paused_by_upgrade")
+                                     else "already_paused"),
+                                    "",
+                                )
+                try:
+                    self._shared_exchange(
+                        digest([command_id, action, "pause"])[:32],
+                        {"op": "upgrade_ack", "command_id": command_id,
+                         "action": action, "error": reason, "was_running": was_running},
+                    )
+                except SharedError as error:
+                    logger.warning(f"共享审批远端暂停回报失败 {lower.get('title', '')}：{error}")
+            elif state == "high_completed":
+                if not downloader:
+                    continue
+                torrents, error = downloader.get_torrents(ids=[lower["hash"]])
+                if error:
+                    continue
+                if torrents and not downloader.delete_torrents(ids=lower["hash"], delete_file=False):
+                    continue
+                if torrents:
+                    torrents, error = downloader.get_torrents(ids=[lower["hash"]])
+                    if error or torrents:
+                        continue
+                remaining = [claim for claim in lower.get("approved", {}).values()
+                             if claim not in lower.get("done", [])]
+                try:
+                    if remaining:
+                        self._shared_update(
+                            lower, [{"claim": claim, "state": "released"} for claim in remaining],
+                            absent=True,
+                        )
+                    self._shared_phase(
+                        lower, "released",
+                        release_reason="高优先级资源已完成，远端低优先级任务已移除；已下载数据保留",
+                    )
+                    self._shared_exchange(
+                        digest([command_id, "removed"])[:32],
+                        {"op": "upgrade_ack", "command_id": command_id, "action": "removed"},
+                    )
+                except SharedError as error:
+                    logger.warning(f"共享审批远端低档清理回报失败 {lower.get('title', '')}：{error}")
+            elif state in {"high_failed", "pause_failed"}:
+                remote_upgrades = lower.get("priority_remote_upgrades") or {}
+                local_state = remote_upgrades.get(command_id) or {}
+                should_resume = local_state.get("was_running", command.get("lower_was_running"))
+                if downloader and should_resume:
+                    torrents, error = downloader.get_torrents(ids=[lower["hash"]])
+                    if error or not torrents or not downloader.start_torrents(lower["hash"]):
+                        continue
+                try:
+                    self._shared_exchange(
+                        digest([command_id, "resumed"])[:32],
+                        {"op": "upgrade_ack", "command_id": command_id, "action": "resumed"},
+                    )
+                    remote_upgrades.pop(command_id, None)
+                    if not remote_upgrades:
+                        lower.pop("priority_remote_upgrades", None)
+                    lower.pop("priority_upgrade_pending", None)
+                    self._save_shared()
+                except SharedError as error:
+                    logger.warning(f"共享审批远端低档恢复回报失败 {lower.get('title', '')}：{error}")
+
+    def poll_shared_upgrade_commands(self):
+        """Short scheduler entry point for cross-device strict upgrades."""
+        if self._shared_stopping or not self._shared_rpc_lock.acquire(blocking=False):
+            return
+        try:
+            with self._shared_lock:
+                if getattr(self, "_shared_settings", None) and self._shared_settings.enabled:
+                    self._poll_shared_upgrade_commands()
+        finally:
+            self._shared_rpc_lock.release()
 
     def _resume_priority_lowers(self, entry):
+        if entry.get("priority_upgrade_commands"):
+            self._notify_priority_upgrade(entry, "failed", entry.get("error", "高档任务未完成"))
         for request_id in entry.get("priority_lower_requests", []):
             lower = self._shared_claims.get(request_id)
             if not lower or not lower.get("priority_upgrade_pending"):
@@ -1657,6 +1908,8 @@ class SharedResourceMixin:
         self._save_shared()
 
     def _finish_priority_lowers(self, entry):
+        if entry.get("priority_upgrade_commands"):
+            self._notify_priority_upgrade(entry, "completed")
         for request_id in entry.get("priority_lower_requests", []):
             lower = self._shared_claims.get(request_id)
             if not lower or not lower.get("priority_upgrade_pending"):
@@ -1842,6 +2095,7 @@ class SharedResourceMixin:
                         self._sync_shared_history(store=self._shared_store
                                                   if self._shared_settings.host_coordinator else None)
                         self._audit_shared_links()
+                        self._poll_shared_upgrade_commands()
                     except SharedError as error:
                         self._shared_error = str(error)
                         return
@@ -1915,13 +2169,47 @@ class SharedResourceMixin:
             raise SharedError("下载器任务缺少本任务标签，无法确认共享申请归属；保留占位等待核验")
         self._remove_legacy_shared_tag(entry, task, downloader, kind, torrents[0])
         approved = [row for row in entry["files"] if row["id"] in entry["approved"]]
+        if kind == "qbittorrent" and str(torrents[0].get("state") or "").casefold() in {
+            "error", "missingfiles",
+        }:
+            reason = f"高优先级 QB 任务失败（{torrents[0].get('state')}），恢复低档任务"
+            if not downloader.stop_torrents(entry["hash"]):
+                raise SharedError(f"{reason}；停止状态未确认，保留占位")
+            if not downloader.delete_torrents(ids=entry["hash"], delete_file=False):
+                raise SharedError(f"{reason}；任务移除未确认，保留占位")
+            torrents, error = downloader.get_torrents(ids=[entry["hash"]])
+            if error or torrents:
+                raise SharedError(f"{reason}；任务移除状态无法确认，保留占位")
+            remaining = [claim for file_id, claim in entry["approved"].items()
+                         if file_id not in entry.get("done", [])]
+            if remaining:
+                self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining],
+                                    absent=True)
+            self._resume_priority_lowers(entry)
+            self._shared_phase(entry, "released", release_reason=reason, error=reason)
+            return
+        if entry.get("priority_upgrade_commands") and entry.get("phase") == "awaiting_upgrade_pause":
+            status = self._priority_upgrade_status(entry)
+            entry["priority_upgrade_status"] = status
+            if status["state"] == "failed":
+                self._abort_priority_upgrade(
+                    entry, downloader, approved,
+                    entry.get("priority_upgrade_error") or "远端低档任务暂停失败，未启动高档",
+                )
+                return
+            if status["state"] != "ready":
+                raise SharedError("等待远端低档任务确认暂停后启动高档")
+            entry["phase"] = "awaiting_start"
+            self._save_shared()
         if entry.get("timeout_cancel_pending"):
             # Do not finish an old elapsed-time deletion if the task is still present.
             entry.pop("timeout_cancel_pending", None)
             entry.pop("timeout_at", None)
             entry.pop("timeout_reason", None)
             self._shared_phase(entry, "queued", error="")
-        if entry["phase"] in {"adding", "uncertain", "reserved", "requesting"} or entry.get("selection_pending"):
+        if entry["phase"] in {
+            "adding", "uncertain", "reserved", "requesting", "awaiting_upgrade_pause",
+        } or entry.get("selection_pending"):
             if not task or not self._shared_task_ready(task, entry["hash"]):
                 raise SharedError("原任务不可运行，保留暂停任务等待核验")
             selection = {"accepted": {row["path"] for row in approved}, "hold_paused": True,
@@ -1930,17 +2218,34 @@ class SharedResourceMixin:
                 waiting = bool(selection.get("qb_file_list_unavailable"))
                 message = QB_FILE_WAIT_MESSAGE if waiting else "选集未确认，保持暂停"
                 if waiting != bool(entry.get("qb_file_list_pending")):
-                    self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                    waiting_phase = (
+                        "awaiting_upgrade_pause" if entry.get("priority_upgrade_commands")
+                        else "awaiting_start"
+                    )
+                    self._shared_phase(entry, waiting_phase, selection_pending=True,
                                        qb_file_list_pending=waiting, error=message)
                 raise SharedError(message)
             entry["selection_pending"] = False
-            self._shared_phase(entry, "awaiting_start", qb_file_list_pending=False, error="")
+            ready_phase = (
+                "awaiting_upgrade_pause" if entry.get("priority_upgrade_commands")
+                else "awaiting_start"
+            )
+            self._shared_phase(entry, ready_phase, qb_file_list_pending=False, error="")
         if self._shared_check_approved_files(entry, downloader, kind, approved):
             return
+        if entry.get("priority_upgrade_commands") and entry.get("phase") == "awaiting_upgrade_pause":
+            if not self._priority_upgrade_ready(entry):
+                raise SharedError(
+                    entry.get("priority_upgrade_error")
+                    or "等待远端低档任务确认暂停后启动高档"
+                )
+            entry["phase"] = "awaiting_start"
+            self._save_shared()
         if entry["phase"] == "awaiting_start":
             if not task:
                 raise SharedError("原任务已不存在，保持暂停等待核验")
             self._start_shared_download(entry, task, downloader)
+            self._notify_priority_upgrade(entry, "started")
             return
         if entry["phase"] == "slow_cancel_pending":
             if kind != "qbittorrent":

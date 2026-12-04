@@ -52,17 +52,20 @@ let searchTimer
 let recordsGeneration = 0
 const phaseNames = {
   requesting: '等待审批', reserved: '已获准', adding: '暂停添加中', awaiting_start: '等待入队确认',
+  awaiting_upgrade_pause: '等待远端低档暂停',
   awaiting_qb_files: '等待 QB 文件清单', timeout_cancel_pending: '超时取消中', slow_cancel_pending: '低速处理中',
   queued: '已入队', completed: '已完成', released: '已释放', rejected: '已过滤', uncertain: '待核验',
 }
 const phaseColors = {
-  requesting: 'info', reserved: 'success', adding: 'info', awaiting_start: 'warning', awaiting_qb_files: 'warning',
+  requesting: 'info', reserved: 'success', adding: 'info', awaiting_start: 'warning',
+  awaiting_upgrade_pause: 'warning', awaiting_qb_files: 'warning',
   queued: 'info', timeout_cancel_pending: 'warning', slow_cancel_pending: 'warning',
   completed: 'success', released: 'secondary', rejected: 'error', uncertain: 'warning',
 }
 const phaseIcons = {
   requesting: 'mdi-clock-outline', reserved: 'mdi-check-circle-outline', adding: 'mdi-clock-outline',
-  awaiting_start: 'mdi-clock-outline', awaiting_qb_files: 'mdi-clock-outline', timeout_cancel_pending: 'mdi-clock-alert-outline',
+  awaiting_start: 'mdi-clock-outline', awaiting_upgrade_pause: 'mdi-pause-circle-outline',
+  awaiting_qb_files: 'mdi-clock-outline', timeout_cancel_pending: 'mdi-clock-alert-outline',
   slow_cancel_pending: 'mdi-speedometer-slow',
   queued: 'mdi-check-circle-outline', completed: 'mdi-check-circle-outline',
   released: 'mdi-minus-circle-outline', rejected: 'mdi-close-circle-outline', uncertain: 'mdi-help-circle-outline',

@@ -7,7 +7,7 @@ from .channel_dedup import normalize_specs
 from .shared_protocol import digest
 
 
-AUTHORITY_VERSION = 3
+AUTHORITY_VERSION = 4
 SITE_METADATA_VERSION = 1
 
 

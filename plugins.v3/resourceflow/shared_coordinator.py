@@ -81,6 +81,19 @@ class CoordinatorStore:
                     group_id TEXT NOT NULL, instance TEXT NOT NULL, evidence_id TEXT NOT NULL,
                     revision TEXT NOT NULL, claim_id TEXT NOT NULL,
                     PRIMARY KEY(group_id, instance, evidence_id, revision));
+                CREATE TABLE IF NOT EXISTS upgrade_commands (
+                    id TEXT PRIMARY KEY, group_id TEXT NOT NULL,
+                    lower_claim TEXT NOT NULL, high_claim TEXT NOT NULL,
+                    lower_instance TEXT NOT NULL, lower_sender INTEGER NOT NULL,
+                    high_instance TEXT NOT NULL, high_sender INTEGER NOT NULL,
+                    state TEXT NOT NULL, lower_was_running INTEGER,
+                    lower_ack TEXT NOT NULL DEFAULT '', high_result TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL,
+                    expires REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS upgrade_commands_lower
+                    ON upgrade_commands(group_id, lower_instance, state, updated);
+                CREATE INDEX IF NOT EXISTS upgrade_commands_high
+                    ON upgrade_commands(group_id, high_instance, state, updated);
             """)
             rpc_columns = {row["name"] for row in db.execute("PRAGMA table_info(rpc)")}
             if "op" not in rpc_columns:
@@ -244,6 +257,14 @@ class CoordinatorStore:
             return self._update(db, sender, instance, body)
         if op == "import_completed":
             return self._import_completed(db, sender, instance, request_id, body)
+        if op == "upgrade_commands":
+            return self._upgrade_commands(db, sender, instance)
+        if op == "upgrade_status":
+            return self._upgrade_status(db, sender, instance, body)
+        if op == "upgrade_ack":
+            return self._upgrade_ack(db, sender, instance, body)
+        if op == "upgrade_result":
+            return self._upgrade_result(db, sender, instance, body)
         if op != "reserve" or body.get("revision") != self.policy["revision"]:
             raise SharedError("共享规则版本不一致，请同步协调端规格设置")
         files = body.get("files")
@@ -326,6 +347,7 @@ class CoordinatorStore:
             validated = selected
         approved, pending = [], []
         upgrade_of = {}
+        remote_upgrades = {}
         now = time.time()
         wait_for_2160p = False
         rows_by_scope = {}
@@ -351,16 +373,9 @@ class CoordinatorStore:
                 ), None)
             if conflict:
                 if conflict.get("_upgrade"):
-                    if conflict.get("instance") != instance:
-                        rejected.append({
-                            "id": item["id"],
-                            "reason": "高优先级候选需要先暂停其他设备的低档任务，等待远端升级协调支持",
-                            "owner": conflict.get("label", ""),
-                            "state": conflict.get("state", ""),
-                            "claim": conflict.get("id", ""),
-                        })
-                        continue
                     upgrade_of[item["id"]] = conflict["id"]
+                    if conflict.get("instance") != instance:
+                        remote_upgrades[item["id"]] = conflict
                 else:
                     wait_for_2160p |= conflict.get("_match_reason") == HIGH_RESOLUTION_WAIT
                     rejected.append({"id": item["id"], "reason": conflict.get("_match_reason", "同规格已占位或已完成"),
@@ -391,6 +406,13 @@ class CoordinatorStore:
             approved_row = {"id": item["id"], "claim": claim}
             if upgrade_of.get(item["id"]):
                 approved_row["upgrade_parent_claim"] = upgrade_of[item["id"]]
+            if item["id"] in remote_upgrades:
+                command_id = uuid.uuid4().hex
+                approved_row.update({
+                    "upgrade_command_id": command_id,
+                    "upgrade_state": "pause_requested",
+                })
+                row["_upgrade_command_id"] = command_id
             if item.get("priority_group"):
                 approved_row.update(
                     priority_group=item["priority_group"],
@@ -423,6 +445,24 @@ class CoordinatorStore:
                     "priority_fingerprint", "arbitration_mode", "upgrade_parent_claim", "state", "created", "updated",
                 )),
             )
+            command_id = row.get("_upgrade_command_id")
+            parent_claim = row.get("upgrade_parent_claim")
+            if command_id and parent_claim:
+                lower = next((item for item in rows_by_scope.get((row["media_type"], row["season"]), [])
+                              if item["id"] == parent_claim), None)
+                if lower is None:
+                    lower = db.execute("SELECT * FROM claims WHERE id=?", (parent_claim,)).fetchone()
+                if lower is None:
+                    raise SharedError("升级目标低档占位不存在")
+                db.execute(
+                    "INSERT INTO upgrade_commands "
+                    "(id,group_id,lower_claim,high_claim,lower_instance,lower_sender,"
+                    "high_instance,high_sender,state,created,updated,expires) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (command_id, self.group, parent_claim, row["id"], lower["instance"],
+                     lower["sender"], row["instance"], row["sender"], "pause_requested",
+                     now, now, now + 24 * 60 * 60),
+                )
         return {"ok": True, "approved": approved, "rejected": rejected,
                 "pack_rejected": False, "policy": self.policy, **self.authority(db=db)}
 
@@ -780,6 +820,135 @@ class CoordinatorStore:
         db.executemany("UPDATE claims SET state=?, updated=?, "
                        "site_name=CASE WHEN site_name='' THEN ? ELSE site_name END WHERE id=?", changes)
         return {"ok": True, "updated": len(changes), **self.authority(db=db)}
+
+    def _upgrade_commands(self, db, sender, instance):
+        """Return durable commands addressed to this instance.
+
+        Commands remain visible until the target device acknowledges the action.  This
+        makes delivery idempotent across restarts and allows the high-tier device to
+        observe the same coordinator state instead of guessing from local history.
+        """
+        now = time.time()
+        db.execute(
+            "UPDATE upgrade_commands SET state='pause_failed', error='升级命令已过期', updated=? "
+            "WHERE group_id=? AND expires<? AND state IN ('pause_requested','paused','high_started')",
+            (now, self.group, now),
+        )
+        rows = db.execute(
+            "SELECT * FROM upgrade_commands WHERE group_id=? AND lower_instance=? "
+            "AND state IN ('pause_requested','paused','pause_failed','high_started','high_completed','high_failed') "
+            "ORDER BY created, id LIMIT 100",
+            (self.group, instance),
+        ).fetchall()
+        return {
+            "ok": True,
+            "commands": [{
+                "id": row["id"], "lower_claim": row["lower_claim"], "high_claim": row["high_claim"],
+                "state": row["state"], "lower_was_running": (
+                    None if row["lower_was_running"] is None else bool(row["lower_was_running"])
+                ), "lower_ack": row["lower_ack"], "high_result": row["high_result"],
+                "error": row["error"],
+            } for row in rows],
+            **self.authority(db=db),
+        }
+
+    def _upgrade_status(self, db, sender, instance, body):
+        command_id = body.get("command_id")
+        if not re.fullmatch(r"[a-f0-9]{32}", str(command_id)):
+            raise SharedError("升级命令编号无效")
+        row = db.execute(
+            "SELECT * FROM upgrade_commands WHERE id=? AND group_id=? "
+            "AND (high_instance=? AND high_sender=? OR lower_instance=? AND lower_sender=?)",
+            (command_id, self.group, instance, sender, instance, sender),
+        ).fetchone()
+        if not row:
+            raise SharedError("升级命令不存在或不属于当前设备")
+        return {"ok": True, "command": {
+            "id": row["id"], "lower_claim": row["lower_claim"], "high_claim": row["high_claim"],
+            "state": row["state"], "lower_was_running": (
+                None if row["lower_was_running"] is None else bool(row["lower_was_running"])
+            ), "lower_ack": row["lower_ack"], "high_result": row["high_result"],
+            "error": row["error"],
+        }, **self.authority(db=db)}
+
+    def _upgrade_ack(self, db, sender, instance, body):
+        command_id = body.get("command_id")
+        action = body.get("action")
+        if (not re.fullmatch(r"[a-f0-9]{32}", str(command_id))
+                or action not in {"paused", "already_paused", "completed", "not_found", "failed",
+                                  "removed", "resumed"}):
+            raise SharedError("升级暂停回执无效")
+        row = db.execute(
+            "SELECT * FROM upgrade_commands WHERE id=? AND group_id=? "
+            "AND lower_instance=? AND lower_sender=?",
+            (command_id, self.group, instance, sender),
+        ).fetchone()
+        if not row:
+            raise SharedError("升级命令不存在或不属于当前设备")
+        now = time.time()
+        if action in {"paused", "already_paused"}:
+            db.execute(
+                "UPDATE upgrade_commands SET state='paused', lower_was_running=?, lower_ack=?, "
+                "error='', updated=? WHERE id=? AND state='pause_requested'",
+                (1 if body.get("was_running") is True or action == "paused" else 0,
+                 action, now, command_id),
+            )
+        elif action == "completed":
+            db.execute(
+                "UPDATE upgrade_commands SET state='pause_failed', lower_ack=?, error=?, updated=? "
+                "WHERE id=?",
+                (action, "低档任务已经完成，不再升级", now, command_id),
+            )
+        elif action == "removed":
+            db.execute(
+                "UPDATE upgrade_commands SET state='lower_removed', lower_ack=?, error='', updated=? "
+                "WHERE id=? AND state='high_completed'",
+                (action, now, command_id),
+            )
+        elif action == "resumed":
+            db.execute(
+                "UPDATE upgrade_commands SET state='failed', lower_ack=?, error='', updated=? "
+                "WHERE id=? AND state IN ('high_failed','pause_failed')",
+                (action, now, command_id),
+            )
+        else:
+            db.execute(
+                "UPDATE upgrade_commands SET state='pause_failed', "
+                "lower_was_running=COALESCE(?,lower_was_running), lower_ack=?, error=?, updated=? "
+                "WHERE id=? AND state IN ('pause_requested','paused')",
+                (1 if body.get("was_running") is True else 0
+                 if body.get("was_running") is False else None,
+                 action, str(body.get("error") or action)[:240], now, command_id),
+            )
+        return {"ok": True, **self.authority(db=db)}
+
+    def _upgrade_result(self, db, sender, instance, body):
+        command_id = body.get("command_id")
+        result = body.get("result")
+        if (not re.fullmatch(r"[a-f0-9]{32}", str(command_id))
+                or result not in {"started", "completed", "failed"}):
+            raise SharedError("升级结果回执无效")
+        row = db.execute(
+            "SELECT * FROM upgrade_commands WHERE id=? AND group_id=? "
+            "AND high_instance=? AND high_sender=?",
+            (command_id, self.group, instance, sender),
+        ).fetchone()
+        if not row:
+            raise SharedError("升级命令不存在或不属于当前设备")
+        now = time.time()
+        if result == "started":
+            if row["state"] not in {"paused", "high_started"}:
+                raise SharedError("低档任务尚未确认暂停")
+            state = "high_started"
+        elif result == "completed":
+            state = "high_completed" if row["state"] != "high_completed" else row["state"]
+        else:
+            state = "high_failed" if row["state"] != "high_failed" else row["state"]
+        db.execute(
+            "UPDATE upgrade_commands SET state=?, high_result=?, error=?, updated=? WHERE id=?",
+            (state, result, str(body.get("error") or "")[:240], now, command_id),
+        )
+        return {"ok": True, **self.authority(db=db)}
 
     def recent(self, limit=100):
         cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60

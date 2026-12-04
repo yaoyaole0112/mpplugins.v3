@@ -185,6 +185,49 @@ class StoreTests(unittest.TestCase):
             self.assertTrue(reply["ok"], reply)
             self.assertEqual(self.store.recent()[0]["site_name"], expected)
 
+    def test_cross_instance_upgrade_command_is_durable_and_acknowledged(self):
+        low = self.send(self.request())["approved"][0]["claim"]
+        # Bind the second peer before exercising command ownership checks.
+        self.send({"v": 1, "group": "resources", "instance": "b" * 32,
+                   "label": "B", "op": "policy"}, sender=12)
+        command_id = "c" * 32
+        now = time.time()
+        with self.store.connect() as db:
+            db.execute(
+                "INSERT INTO upgrade_commands "
+                "(id,group_id,lower_claim,high_claim,lower_instance,lower_sender,"
+                "high_instance,high_sender,state,created,updated,expires) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (command_id, "resources", low, "d" * 32, "a" * 32, 11,
+                 "b" * 32, 12, "pause_requested", now, now, now + 3600),
+            )
+        command = self.send({
+            "v": 1, "group": "resources", "instance": "a" * 32,
+            "label": "A", "op": "upgrade_commands",
+        })["commands"][0]
+        self.assertEqual(command["state"], "pause_requested")
+        self.assertTrue(self.send({
+            "v": 1, "group": "resources", "instance": "a" * 32,
+            "label": "A", "op": "upgrade_ack", "command_id": command_id,
+            "action": "paused", "was_running": True,
+        })["ok"])
+        status = self.send({
+            "v": 1, "group": "resources", "instance": "b" * 32,
+            "label": "B", "op": "upgrade_status", "command_id": command_id,
+        }, sender=12)["command"]
+        self.assertEqual(status["state"], "paused")
+        self.assertTrue(status["lower_was_running"])
+        self.assertTrue(self.send({
+            "v": 1, "group": "resources", "instance": "b" * 32,
+            "label": "B", "op": "upgrade_result", "command_id": command_id,
+            "result": "started",
+        }, sender=12)["ok"])
+        status = self.send({
+            "v": 1, "group": "resources", "instance": "b" * 32,
+            "label": "B", "op": "upgrade_status", "command_id": command_id,
+        }, sender=12)["command"]
+        self.assertEqual(status["state"], "high_started")
+
     def test_missing_selected_specs_follow_coordinator_policy(self):
         unknown = file_row(effects=None)
         self.store = CoordinatorStore(
@@ -1306,7 +1349,7 @@ class PluginSetupTests(unittest.TestCase):
         p = self.plugin
         expected = policy(["resolution"], 3, RULE_DEFAULTS, {"TMDB 336181": 336292})
         p._shared_exchange = Mock(return_value={"ok": True, "policy": expected, "user_id": 11,
-                                              "authority_version": 3, "authority_id": "f" * 32})
+                                              "authority_version": 4, "authority_id": "f" * 32})
         p._sync_shared_policy()
         self.assertEqual(p._local_shared_policy(), expected)
         self.assertEqual(p.update_config.call_args.args[0]["channel_dedup_pack_policy"], "partial")
@@ -1330,7 +1373,7 @@ class PluginSetupTests(unittest.TestCase):
         p._sync_shared_history = Mock()
         p._audit_shared_links = Mock()
         reply = {"ok": True, "policy": p._local_shared_policy(),
-                 "authority_version": 3, "authority_id": "f" * 32}
+                 "authority_version": 4, "authority_id": "f" * 32}
         p._shared_exchange = Mock(return_value=reply)
         with patch("resourceflow.shared_plugin.time.time", return_value=1000):
             p._sync_shared_policy()

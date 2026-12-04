@@ -24,7 +24,10 @@ from .shared_protocol import ID_PATTERN, MAX_BYTES, SharedError, canonical, deco
 RPC_PATH = "/resourceflow-approval/v1/rpc"
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net")
-OPS = frozenset({"policy", "reserve", "records", "sync_records", "inspect", "update", "import_completed"})
+OPS = frozenset({
+    "policy", "reserve", "records", "sync_records", "inspect", "update", "import_completed",
+    "upgrade_commands", "upgrade_status", "upgrade_ack", "upgrade_result",
+})
 SOCKET_SUBDIRECTORY = "approval-private"
 SOCKET_NAME = "rpc.sock"
 CLIENT_TIMEOUT = 60
