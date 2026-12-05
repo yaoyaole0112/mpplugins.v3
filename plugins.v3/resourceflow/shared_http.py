@@ -319,6 +319,9 @@ class HTTPSApprovalRPC:
         if result.get("ok") is False:
             error = SharedError(str(result.get("error", "协调端拒绝申请"))[:240])
             error.definitive = True
+            error.policy_changed = result.get("policy_changed") is True
+            error.policy_unavailable = result.get("policy_unavailable") is True
+            error.policy = result.get("policy")
             raise error
         if result.get("ok") is not True or result.get("authority_id") != self.authority_id:
             raise SharedError("私网审批回执未确认或账本 ID 不匹配")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from hashlib import sha256
 import json
 from typing import Any
@@ -76,6 +77,41 @@ def selected_fingerprints(selected_groups: dict[str, str]) -> dict[str, str]:
     return result
 
 
+class _SnapshotRuleHelper(RuleHelper):
+    def __init__(self, groups):
+        self.groups = groups
+
+    def get_rule_groups(self):
+        return self.groups
+
+
+class PriorityRuleSnapshot:
+    """Keep MP's evaluator and applicability checks on the same immutable definitions."""
+
+    def __init__(self, selected_groups):
+        from app.application.rules import describe_rule_string_error
+
+        module = FilterModule()
+        module.init_module()
+        configured = RuleHelper.get_rule_groups()
+        groups = []
+        self.fingerprints = {}
+        for name in sorted(set(selected_groups.values())):
+            matches = [group for group in configured if group.name == name]
+            if len(matches) != 1:
+                raise ValueError(f"MoviePilot 优先级规则组不存在或名称重复：「{name}」")
+            group = deepcopy(matches[0])
+            issue = describe_rule_string_error(group.rule_string or "", list(module.rule_set))
+            if issue:
+                raise ValueError(f"MoviePilot 优先级规则组「{name}」无效：{issue}")
+            groups.append(group)
+            self.fingerprints[name] = rule_fingerprint(group, module)
+        module.rulehelper = _SnapshotRuleHelper(groups)
+        self.module = module
+        self.groups = groups
+        self.cache = {group.name: (group, module, self.fingerprints[group.name]) for group in groups}
+
+
 def evaluate(
     *,
     selected_groups: dict[str, str],
@@ -83,6 +119,7 @@ def evaluate(
     torrent_fields: dict[str, Any],
     group_cache: dict | None = None,
     preclassified: bool = False,
+    rule_snapshot: PriorityRuleSnapshot | None = None,
 ) -> dict | None:
     """Use MoviePilot's own filter engine and return its selected P-level and fingerprint."""
     if not isinstance(selected_groups, dict) or not selected_groups:
@@ -110,11 +147,12 @@ def evaluate(
         if not selected_names:
             return None
 
-        cache = group_cache if group_cache is not None else {}
-        filter_module_for_lookup = FilterModule()
-        filter_module_for_lookup.init_module()
+        cache = rule_snapshot.cache if rule_snapshot else (group_cache if group_cache is not None else {})
+        filter_module_for_lookup = rule_snapshot.module if rule_snapshot else FilterModule()
+        if not rule_snapshot:
+            filter_module_for_lookup.init_module()
         groups = [
-            group for group in RuleHelper.get_rule_groups()
+            group for group in (rule_snapshot.groups if rule_snapshot else RuleHelper.get_rule_groups())
             if getattr(group, "name", None) in selected_names
         ]
         applicable = filter_module_for_lookup.rulehelper.get_rule_group_by_media(
@@ -178,6 +216,7 @@ def evaluate(
         group_detail = f"规则组「{active_group}」评估失败" if active_group else "规则组准备阶段失败"
         return {
             "matched": False,
+            "evaluation_error": True,
             "group": "",
             "fingerprint": "",
             "reason": (
@@ -187,7 +226,7 @@ def evaluate(
         }
 
 
-def evaluate_context(*, selected_groups, media_context, torrent_fields, group_cache=None):
+def evaluate_context(*, selected_groups, media_context, torrent_fields, group_cache=None, rule_snapshot=None):
     """Evaluate a bounded RPC snapshot using the coordinator's active MP classification."""
     if not isinstance(media_context, dict):
         return {"matched": False, "reason": "缺少媒体分类上下文"}
@@ -219,6 +258,7 @@ def evaluate_context(*, selected_groups, media_context, torrent_fields, group_ca
         torrent_fields=torrent_fields,
         group_cache=group_cache,
         preclassified=bool(canonical_category),
+        rule_snapshot=rule_snapshot,
     )
 
 

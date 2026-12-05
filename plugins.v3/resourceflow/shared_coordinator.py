@@ -20,7 +20,7 @@ from .record_search import (
 from .shared_cache import (
     HIGH_RESOLUTION_PACK_WAIT, HIGH_RESOLUTION_WAIT,
     RECORD_COLUMNS, SYNC_BATCH, SYNC_MAX_PARTS, SYNC_VERSION, display_record, filter_records,
-    find_resource_conflict, same_media_file, same_resource,
+    find_resource_conflict, same_media_file, same_resource, _identity_query_keys,
 )
 from .shared_history import (
     AUTHORITY_VERSION, HISTORY_RETENTION_DAYS, SITE_METADATA_VERSION, site_label,
@@ -35,20 +35,36 @@ RPC_CLEANUP_INTERVAL = 60
 RPC_CLEANUP_BATCH = 500
 HISTORY_DISPLAY_DAYS = 5
 HISTORY_CLEANUP_BATCH = 500
+PRIORITY_REFRESH_INTERVAL = 15
+PRIORITY_RECHECK_LIMIT = 20
+PRIORITY_RECHECK_SECONDS = 0.5
+PRIORITY_RELATED_LIMIT = 200
 
 
 class CoordinatorStore:
     def __init__(self, path, group, attributes, tolerance, rules=None,
                  identity_aliases=None, movie_identity_aliases=None, priority_groups=None,
-                 priority_group_fingerprints=None, priority_modes=None):
+                 priority_group_fingerprints=None, priority_modes=None, *,
+                 priority_loader=None, priority_evidence_loader=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.group = group
         self.policy = policy(attributes, tolerance, rules, identity_aliases, movie_identity_aliases,
                              priority_groups, priority_group_fingerprints, priority_modes)
         self._rpc_cleanup_at = 0
+        self._policy_lock = threading.RLock()
+        self._priority_loader = priority_loader
+        self._priority_evidence_loader = priority_evidence_loader
+        self._priority_snapshot = None
+        self._priority_checked_at = 0
+        self._priority_error = ""
         with self.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS priority_evidence (
+                    claim_id TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS priority_rechecks (
+                    claim_id TEXT PRIMARY KEY, revision TEXT NOT NULL,
+                    evidence_hash TEXT NOT NULL, result TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS rpc (
                     sender INTEGER NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
                     response TEXT NOT NULL, created REAL NOT NULL,
@@ -153,6 +169,56 @@ class CoordinatorStore:
                 COMMIT;
             """)
         self.path.chmod(0o600)
+        if priority_loader:
+            self.refresh_priority_policy(force=True)
+
+    def refresh_priority_policy(self, *, force=False):
+        """Publish a validated MP snapshot without migrating claims or stopping the listener."""
+        with self._policy_lock:
+            if not self._priority_loader or not self.policy.get("priority_groups"):
+                return self.policy
+            now = time.monotonic()
+            if force or now - self._priority_checked_at >= PRIORITY_REFRESH_INTERVAL:
+                try:
+                    snapshot = self._priority_loader(self.policy["priority_groups"])
+                    previous = self.policy
+                    updated = policy(
+                        previous["attributes"], previous["size_tolerance_pct"], previous["rules"],
+                        previous["identity_aliases"], previous["movie_identity_aliases"],
+                        previous["priority_groups"], snapshot.fingerprints, previous["priority_modes"],
+                    )
+                except Exception as error:
+                    detail = str(error).replace("\n", " ")[:200]
+                    self._priority_error = f"协调端优先级规则暂不可用：{type(error).__name__}：{detail}"
+                else:
+                    self._priority_snapshot, self.policy = snapshot, updated
+                    self._priority_error = ""
+                    if previous != updated:
+                        names = [
+                            name for name, fingerprint in snapshot.fingerprints.items()
+                            if previous["priority_group_fingerprints"].get(name) != fingerprint
+                        ]
+                        logger.info(
+                            f"协调端规则自动更新：{'、'.join(names)}；版本 {updated['revision'][:12]}；"
+                            "已有下载保持运行，同集历史按需重评"
+                        )
+                self._priority_checked_at = now
+            if self._priority_error:
+                error = SharedError(self._priority_error)
+                error.policy_unavailable = True
+                raise error
+            return self.policy
+
+    @contextmanager
+    def _policy_guard(self, timeout):
+        if not self._policy_lock.acquire(timeout=timeout):
+            error = sqlite3.OperationalError("coordinator policy busy")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise error
+        try:
+            yield
+        finally:
+            self._policy_lock.release()
 
     @contextmanager
     def connect(self, *, timeout=30):
@@ -199,7 +265,7 @@ class CoordinatorStore:
 
     def handle(self, sender, request_id, body, *, timeout=30):
         fingerprint = digest(body)
-        with self.connect(timeout=timeout) as db:
+        with self._policy_guard(timeout), self.connect(timeout=timeout) as db:
             db.execute("BEGIN IMMEDIATE")
             self._prune_rpc(db)
             old = db.execute("SELECT * FROM rpc WHERE sender=? AND request_id=?",
@@ -210,11 +276,17 @@ class CoordinatorStore:
                 return json.loads(old["response"])
             db.execute("SAVEPOINT application")
             try:
+                if body.get("op") in {"policy", "reserve", "sync_records"}:
+                    self.refresh_priority_policy()
                 response = self._handle(db, int(sender), request_id, body)
             except (SharedError, ValueError, TypeError, KeyError) as error:
                 db.execute("ROLLBACK TO application")
                 response = {"ok": False, "error": str(error) if isinstance(error, SharedError)
                             else "申请字段无效", "policy": self.policy}
+                if getattr(error, "policy_changed", False):
+                    response["policy_changed"] = True
+                if getattr(error, "policy_unavailable", False):
+                    response["policy_unavailable"] = True
             db.execute("RELEASE application")
             db.execute("INSERT INTO rpc (sender,request_id,fingerprint,response,created,op) VALUES (?,?,?,?,?,?)",
                        (sender, request_id, fingerprint, canonical(response), time.time(), body.get("op", "")))
@@ -246,6 +318,12 @@ class CoordinatorStore:
             logger.info(
                 f"清理超过 {HISTORY_RETENTION_DAYS} 天的共享终态记录：{cursor.rowcount} 条"
             )
+            for table in ("priority_evidence", "priority_rechecks"):
+                db.execute(
+                    f"DELETE FROM {table} WHERE claim_id IN (SELECT claim_id FROM {table} "
+                    "WHERE NOT EXISTS (SELECT 1 FROM claims WHERE claims.id=claim_id) LIMIT ?)",
+                    (HISTORY_CLEANUP_BATCH,),
+                )
         self._rpc_cleanup_at = now + RPC_CLEANUP_INTERVAL
 
     def _handle(self, db, sender, request_id, body):
@@ -284,8 +362,12 @@ class CoordinatorStore:
             return self._upgrade_ack(db, sender, instance, body)
         if op == "upgrade_result":
             return self._upgrade_result(db, sender, instance, body)
-        if op != "reserve" or body.get("revision") != self.policy["revision"]:
+        if op != "reserve":
             raise SharedError("共享规则版本不一致，请同步协调端规格设置")
+        if body.get("revision") != self.policy["revision"]:
+            error = SharedError("协调端规则已更新，请同步后重新申请")
+            error.policy_changed = True
+            raise error
         files = body.get("files")
         if not isinstance(files, list) or not 1 <= len(files) <= 500:
             raise SharedError("每批申请须包含 1 至 500 个视频文件")
@@ -315,6 +397,7 @@ class CoordinatorStore:
                         "size": item["specs"].get("size") or priority_torrent["size"],
                     },
                     group_cache=priority_group_cache,
+                    rule_snapshot=self._priority_snapshot,
                 )
                 expected_fingerprint = self.policy["priority_group_fingerprints"].get(
                     (result or {}).get("group")
@@ -372,15 +455,21 @@ class CoordinatorStore:
         now = time.time()
         wait_for_2160p = False
         rows_by_scope = {}
+        recheck_budget = {"remaining": PRIORITY_RECHECK_LIMIT,
+                          "deadline": time.monotonic() + PRIORITY_RECHECK_SECONDS}
         for item in validated:
             scope = (item["media_type"], item["season"])
-            if scope not in rows_by_scope:
+            if self.policy.get("priority_groups"):
+                records = self._priority_records(db, item, priority_group_cache, recheck_budget)
+            elif scope not in rows_by_scope:
                 rows_by_scope[scope] = db.execute(
                     "SELECT * FROM claims WHERE group_id=? AND media_type=? "
                     "AND season IS ? AND state != 'released'",
                     (self.group, *scope),
                 ).fetchall()
-            conflict = find_resource_conflict(item, map(display_record, rows_by_scope[scope]), self.policy)
+            if not self.policy.get("priority_groups"):
+                records = map(display_record, rows_by_scope[scope])
+            conflict = find_resource_conflict(item, records, self.policy)
             if not conflict:
                 conflict = next((
                     row for row in pending
@@ -466,6 +555,9 @@ class CoordinatorStore:
                     "priority_fingerprint", "arbitration_mode", "upgrade_parent_claim", "state", "created", "updated",
                 )),
             )
+            item = next(item for item in validated if item["id"] == row["file_id"])
+            if self.policy.get("priority_groups") and item.get("priority_context"):
+                self._save_priority_evidence(db, row["id"], item, priority_torrent)
             command_id = row.get("_upgrade_command_id")
             parent_claim = row.get("upgrade_parent_claim")
             if command_id and parent_claim:
@@ -486,6 +578,116 @@ class CoordinatorStore:
                 )
         return {"ok": True, "approved": approved, "rejected": rejected,
                 "pack_rejected": False, "policy": self.policy, **self.authority(db=db)}
+
+    def _save_priority_evidence(self, db, claim, item, torrent, revision=None):
+        body = {
+            "media_context": item["priority_context"],
+            "torrent_fields": {
+                **torrent,
+                "title": item.get("priority_title") or torrent["title"],
+                "size": item["specs"].get("size") or torrent.get("size"),
+            },
+            "revision": revision or self.policy["revision"],
+        }
+        db.execute("INSERT OR IGNORE INTO priority_evidence VALUES (?,?)", (claim, canonical(body)))
+        return body
+
+    def _priority_records(self, db, candidate, group_cache, budget):
+        # A candidate has already passed its task's recent-air rules. Only its exact
+        # media/season/episodes can trigger rechecks, regardless of record creation date.
+        keys = _identity_query_keys(candidate, self.policy)
+        identity_filter, params = "", []
+        if keys is not None:
+            identity_filter = " AND (" + " OR ".join("(media_source=? AND media_id=?)" for _ in keys) + ")"
+            params = [value for key in keys for value in key]
+        rows = db.execute(
+            f"SELECT * FROM claims WHERE group_id=? AND media_type=?{identity_filter} AND season IS ? "
+            "AND state IN ('reserved','queued','completed')",
+            (self.group, candidate["media_type"], *params, candidate["season"]),
+        )
+        related = []
+        for raw in rows:
+            row = display_record(raw)
+            if not same_media_file(candidate, row, identity_rules=self.policy):
+                continue
+            if len(related) >= PRIORITY_RELATED_LIMIT:
+                row["_priority_recheck_reason"] = "同集历史记录较多，暂缓新增下载以避免重复"
+                related.append(row)
+                break
+            current = self._recheck_priority(db, row, group_cache, budget)
+            related.append(current)
+        return related
+
+    def _recheck_priority(self, db, row, group_cache, budget):
+        source = db.execute("SELECT body FROM priority_evidence WHERE claim_id=?", (row["id"],)).fetchone()
+        evidence = json.loads(source["body"]) if source else None
+        same_fingerprint = (
+            row.get("priority_group")
+            and row.get("priority_fingerprint")
+            == self.policy["priority_group_fingerprints"].get(row["priority_group"])
+        )
+        if ((evidence and evidence.get("revision") == self.policy["revision"])
+                or (not evidence and same_fingerprint)):
+            return row
+        if not evidence and self._priority_evidence_loader:
+            saved = self._priority_evidence_loader(row)
+            if saved:
+                try:
+                    item = self._file(saved["file"])
+                    torrent = self._priority_torrent(saved["torrent"])
+                    evidence = self._save_priority_evidence(
+                        db, row["id"], item, torrent, saved.get("revision"),
+                    )
+                except (SharedError, TypeError, KeyError, ValueError):
+                    evidence = None
+        evidence_hash = digest(evidence)
+        cached = db.execute(
+            "SELECT * FROM priority_rechecks WHERE claim_id=? AND revision=? AND evidence_hash=?",
+            (row["id"], self.policy["revision"], evidence_hash),
+        ).fetchone()
+        if cached:
+            result = json.loads(cached["result"])
+        elif not evidence:
+            result = {"state": "unavailable", "reason": "历史记录缺少原始规则评估资料，保留原占位"}
+        else:
+            if budget["remaining"] <= 0 or time.monotonic() >= budget["deadline"]:
+                return {**row, "_priority_recheck_reason": "同集历史重评本轮预算已用尽，下轮继续"}
+            budget["remaining"] -= 1
+            evaluated = evaluate_priority_context(
+                selected_groups=self.policy["priority_groups"],
+                media_context=evidence["media_context"],
+                torrent_fields=evidence["torrent_fields"],
+                group_cache=group_cache,
+                rule_snapshot=self._priority_snapshot,
+            ) or {}
+            if evaluated.get("evaluation_error"):
+                return {**row, "_priority_recheck_reason": "历史资源按新规则评估失败，保留原占位"}
+            if not evaluated.get("matched"):
+                result = {"state": "unmatched", "reason": "历史资源在新规则下未命中，保留原占位"}
+            elif (evaluated.get("media_type") != row["media_type"]
+                  or type(evaluated.get("order")) is not int
+                  or not 1 <= evaluated["order"] <= 100
+                  or evaluated.get("priority") != 101 - evaluated["order"]
+                  or evaluated.get("fingerprint") != self.policy["priority_group_fingerprints"].get(
+                      evaluated.get("group"))):
+                return {**row, "_priority_recheck_reason": "历史资源的新规则评估证据无效，保留原占位"}
+            else:
+                result = {"state": "matched", **evaluated}
+        if not cached:
+            db.execute("INSERT OR REPLACE INTO priority_rechecks VALUES (?,?,?,?)", (
+                row["id"], self.policy["revision"], evidence_hash, canonical(result),
+            ))
+            logger.info(
+                f"共享历史按需重评 {row['media_title'] or row['title']}："
+                f"占位 {row['id']}；{result['state']}；规则 {self.policy['revision'][:12]}"
+            )
+        if result["state"] != "matched":
+            return {**row, "_priority_recheck_reason": result["reason"]}
+        return {
+            **row, "priority_group": result["group"], "priority_order": result["order"],
+            "priority_level": result["priority"], "priority_fingerprint": result["fingerprint"],
+            # Re-evaluation changes comparison evidence, never the existing download mode/state.
+        }
 
     @staticmethod
     def _priority_torrent(value):
@@ -577,8 +779,8 @@ class CoordinatorStore:
 
     def seed_completed(self, instance, label, files):
         """Import the coordinator's own verified legacy evidence before accepting requests."""
-        body = {"files": files, "label": label, "revision": self.policy["revision"]}
-        with self.connect() as db:
+        with self._policy_lock, self.connect() as db:
+            body = {"files": files, "label": label, "revision": self.policy["revision"]}
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT sender FROM owners WHERE instance=?", (instance,)).fetchone()
             return self._import_completed(db, owner["sender"] if owner else 0, instance,

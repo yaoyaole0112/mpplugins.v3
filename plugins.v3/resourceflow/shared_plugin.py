@@ -34,7 +34,7 @@ from .shared_history import (
 from .shared_http import ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, approval_socket
 from .shared_models import SharedSettingsPayload
 from .shared_protocol import RULE_DEFAULTS, SharedError, digest, policy
-from .priority_rules import selected_fingerprints
+from .priority_rules import PriorityRuleSnapshot, selected_fingerprints
 
 
 QB_FILE_RETRY_INTERVAL = 3
@@ -103,6 +103,9 @@ class SharedResourceMixin:
         probe_policy = (getattr(self, "_shared_probe", None) or {}).get("policy")
         if shared and not shared.host_coordinator and isinstance(probe_policy, dict):
             return probe_policy
+        store = getattr(self, "_shared_store", None)
+        if shared and shared.host_coordinator and isinstance(getattr(store, "policy", None), dict):
+            return store.policy
         try:
             if shared and not shared.host_coordinator:
                 fingerprints = getattr(self, "_shared_priority_fingerprints", None)
@@ -145,16 +148,9 @@ class SharedResourceMixin:
             and (self._channel_dedup_attributes or getattr(self, "_channel_dedup_priority_groups", {}))
         ) else None
         if self._shared_settings.host_coordinator:
-            try:
-                local_fingerprints = selected_fingerprints(priority_groups)
-            except Exception as error:
-                raise SharedError(f"协调端 MoviePilot 优先级规则组不可用：{type(error).__name__}") from None
-            local_policy = policy(
-                value.get("attributes", []), value.get("size_tolerance_pct", 5), value["rules"],
-                value.get("identity_aliases", {}), value.get("movie_identity_aliases", {}),
-                priority_groups, local_fingerprints, value.get("priority_modes", {}),
-            )
-            if local_policy != expected or current and current != expected:
+            # A response can legitimately reference a just-replaced snapshot; the
+            # live coordinator remains authoritative and must never adopt it back.
+            if not getattr(self, "_shared_store", None) and current and current != expected:
                 raise SharedError("协调端规则与本机设置不一致")
             return
         self._shared_priority_fingerprints = coordinator_fingerprints
@@ -180,9 +176,11 @@ class SharedResourceMixin:
             self._check_shared_available()
             if self._shared_settings.host_coordinator:
                 self._ensure_shared_worker()
+                self._shared_store.refresh_priority_policy()
                 self._apply_shared_policy(self._shared_store.policy)
                 response = getattr(self, "_shared_probe", None)
-                if not response or time.time() - getattr(self, "_shared_policy_checked_at", 0) >= 600:
+                if (not response or response.get("policy") != self._shared_store.policy
+                        or time.time() - getattr(self, "_shared_policy_checked_at", 0) >= 600):
                     response = self._shared_exchange(uuid.uuid4().hex, {"op": "policy"})
                     self._shared_policy_checked_at = time.time()
             else:
@@ -318,7 +316,7 @@ class SharedResourceMixin:
         response = store.authority() if store else getattr(self, "_shared_probe", None) or {}
         self._require_shared_authority(response)
         scope = digest([self._shared_legacy_namespace.lower(), self._shared_settings.group,
-                        response["authority_id"], self._local_shared_policy()["revision"],
+                        response["authority_id"], self._shared_history_policy_scope(),
                         self._shared_instance_id])
         progress = getattr(self, "_shared_history", {})
         previous = digest({key: value for key, value in progress.items() if key != "last_sync_at"})
@@ -397,6 +395,27 @@ class SharedResourceMixin:
         self._shared_history = progress
         if waiting or previous != digest({key: value for key, value in progress.items() if key != "last_sync_at"}):
             self.save_data("shared_history", progress)
+
+    def _shared_history_policy_scope(self):
+        # MP priority edits do not change completion evidence or its acknowledgement.
+        return digest({
+            key: value for key, value in self._local_shared_policy().items()
+            if key not in {"revision", "priority_group_fingerprints"}
+        })
+
+    def _shared_priority_evidence(self, row):
+        entry = getattr(self, "_shared_claims", {}).get(row["request_id"])
+        if not entry or row["instance"] != self._shared_instance_id:
+            return None
+        body = entry.get("body") or {}
+        file = next((file for file in body.get("files", []) if file.get("id") == row["file_id"]), None)
+        if not file or not file.get("priority_context") or not body.get("priority_torrent"):
+            return None
+        file = {**file, "specs": {
+            **file.get("specs", {}),
+            **({"size": row["specs"]["size"]} if row.get("specs", {}).get("size") else {}),
+        }}
+        return {"file": file, "torrent": body["priority_torrent"], "revision": body.get("revision")}
 
     def _shared_approved_paths(self, task, torrent_hash):
         with self._shared_lock:
@@ -660,6 +679,8 @@ class SharedResourceMixin:
                 selected_fingerprints(getattr(self, "_channel_dedup_priority_groups", {}))
                 if getattr(self, "_channel_dedup_priority_groups", {}) else {},
                 getattr(self, "_channel_dedup_priority_modes", {}),
+                priority_loader=PriorityRuleSnapshot,
+                priority_evidence_loader=self._shared_priority_evidence,
             )
             self._sync_shared_history(store=self._shared_store)
         except Exception as error:
@@ -1059,6 +1080,33 @@ class SharedResourceMixin:
                     self._save_shared_backoff(time.time() + max(15, getattr(error, "retry_after", 15)),
                                               self._shared_error)
                 raise
+
+    def _exchange_shared_reservation(self, entry):
+        """Only a definitive stale-policy rejection permits a new request ID."""
+        for attempt in range(2):
+            try:
+                return self._shared_exchange(entry["request_id"], entry["body"])
+            except SharedError as error:
+                if (attempt or not getattr(error, "definitive", False)
+                        or not getattr(error, "policy_changed", False)
+                        or entry.get("attempted_add") or entry.get("approved")):
+                    raise
+                updated = getattr(error, "policy", None)
+                self._apply_shared_policy(updated)
+                probe = getattr(self, "_shared_probe", None)
+                if probe:
+                    self._shared_probe = {**probe, "policy": updated}
+                self._shared_policy_checked_at = 0
+                previous = entry["request_id"]
+                entry["request_id"] = uuid.uuid4().hex
+                entry["body"] = {
+                    **entry["body"], "revision": updated["revision"],
+                    "pack_policy": updated["rules"]["pack_policy"],
+                }
+                self._shared_claims.pop(previous, None)
+                self._shared_claims[entry["request_id"]] = entry
+                self._save_shared()
+                logger.info(f"共享审批自动同步新规则后重试 {entry['title']}：{updated['revision'][:12]}")
 
     def _save_shared(self):
         self.save_data("shared_claims", self._shared_claims)
@@ -1543,6 +1591,9 @@ class SharedResourceMixin:
                                    "specs": {
                                        **{key: row["specs"].get(key) for key in current_policy["attributes"]},
                                        "resolution": row["specs"].get("resolution"),
+                                       **({"size": row["specs"]["size"]}
+                                          if current_policy.get("priority_groups")
+                                          and row["specs"].get("size") else {}),
                                    }}
                                   for row in candidates]}
                 if site_name:
@@ -1554,7 +1605,8 @@ class SharedResourceMixin:
                          "created": time.time(), "attempted_add": False}
                 self._shared_claims[request_id] = entry
                 self._save_shared()
-                reply = self._shared_exchange(request_id, body)
+                reply = self._exchange_shared_reservation(entry)
+                request_id = entry["request_id"]
                 self._accept_shared_reply(entry, reply)
                 if not entry["approved"]:
                     self._shared_phase(entry, "rejected")
@@ -2153,7 +2205,10 @@ class SharedResourceMixin:
                 if self._shared_settings.enabled:
                     try:
                         response = getattr(self, "_shared_probe", None)
-                        if not response or time.time() - getattr(self, "_shared_policy_checked_at", 0) >= 600:
+                        store = getattr(self, "_shared_store", None)
+                        if (not response
+                                or store and response.get("policy") != store.policy
+                                or time.time() - getattr(self, "_shared_policy_checked_at", 0) >= 600):
                             response = self._shared_exchange(uuid.uuid4().hex, {"op": "policy"})
                             self._shared_policy_checked_at = time.time()
                         self._apply_shared_policy(response.get("policy"))
@@ -2165,7 +2220,14 @@ class SharedResourceMixin:
                         self._poll_shared_upgrade_commands()
                     except SharedError as error:
                         self._shared_error = str(error)
-                        return
+                        if not getattr(error, "policy_unavailable", False):
+                            return
+                        # Invalid new rules block admissions, not completion reports or
+                        # an already-approved high/low replacement's pause/resume protocol.
+                        try:
+                            self._poll_shared_upgrade_commands()
+                        except SharedError:
+                            pass
                 pending = [row for row in self._shared_claims.values()
                            if row["phase"] not in {"released", "completed", "rejected"}
                            and time.time() - row.get("checked_at", 0) >= 30]
@@ -2181,7 +2243,7 @@ class SharedResourceMixin:
     def _reconcile_shared_entry(self, entry):
         self._flush_shared_action(entry)
         if not entry.get("approved"):
-            response = self._shared_exchange(entry["request_id"], entry["body"])
+            response = self._exchange_shared_reservation(entry)
             self._accept_shared_reply(entry, response)
             if not entry["approved"]:
                 self._shared_phase(entry, "rejected", error="")

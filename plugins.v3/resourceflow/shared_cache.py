@@ -196,7 +196,7 @@ def find_resource_conflict(candidate, records, rules):
     prefer_2160p = rules.get("rules", {}).get("prefer_2160p", True)
     identity_index = _identity_alias_index(rules, candidate.get("media_type"))
     candidate_identity = _canonical_media_identity(candidate, rules, identity_index)
-    temporary = ordinary = None
+    temporary = ordinary = upgrade = None
     for row in records:
         state = row["state"]
         if state not in {"reserved", "queued", "completed"}:
@@ -204,6 +204,8 @@ def find_resource_conflict(candidate, records, rules):
         if candidate.get("priority_group") and same_media_file(
             candidate, row, identity_rules=rules,
         ):
+            if row.get("_priority_recheck_reason"):
+                return {**row, "_match_reason": row["_priority_recheck_reason"]}
             same_priority_policy = (
                 row.get("priority_group") == candidate.get("priority_group")
                 and row.get("priority_fingerprint") == candidate.get("priority_fingerprint")
@@ -219,7 +221,9 @@ def find_resource_conflict(candidate, records, rules):
                 if state in {"reserved", "queued"}:
                     if (mode == "strict_upgrade" and previous_mode == "strict_upgrade"
                             and candidate.get("priority_order", 0) > row["priority_order"]):
-                        return {**row, "_upgrade": True, "_match_reason": "高优先级候选接管低优先级在途下载"}
+                        upgrade = {**row, "_upgrade": True,
+                                   "_match_reason": "高优先级候选接管低优先级在途下载"}
+                        continue
                     return {**row, "_match_reason": "同集已有在途下载，暂不重复申请"}
                 if candidate.get("priority_order", 0) <= row["priority_order"]:
                     return {**row, "_match_reason": (
@@ -244,7 +248,7 @@ def find_resource_conflict(candidate, records, rules):
                 return row
             if ordinary is None:
                 ordinary = row
-    return temporary or ordinary
+    return temporary or ordinary or upgrade
 
 
 class SharedRecordCache:
