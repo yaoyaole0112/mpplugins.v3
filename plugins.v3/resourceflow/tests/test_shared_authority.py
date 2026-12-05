@@ -99,6 +99,22 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(peer["rejected"][0]["state"], "completed")
         self.assertEqual(peer["rejected"][0]["owner"], "设备A")
 
+    def test_legacy_history_without_priority_context_imports_but_new_reserve_requires_it(self):
+        fingerprint = "a" * 64
+        self.store = CoordinatorStore(
+            self.path, "resources", ["resolution", "effects"], 5, RULE_DEFAULTS,
+            priority_groups={"tv|国产剧": "📺国产剧"},
+            priority_group_fingerprints={"📺国产剧": fingerprint},
+            priority_modes={"📺国产剧": "strict_upgrade"},
+        )
+        imported, rows = self.import_rows()
+        self.assertTrue(imported["ok"], imported)
+        self.assertEqual(len(imported["imported"]), len(rows))
+
+        rejected = self.send("reserve", files=[self.media_file(279155, "2" * 24)])
+        self.assertFalse(rejected["ok"])
+        self.assertIn("媒体上下文", rejected["error"])
+
     def test_douban_only_completion_evidence_imports_and_blocks_peer(self):
         douban_evidence = evidence(
             tmdb_id=None, media_source="douban", media_id="9876543", media_title="豆瓣独有剧",

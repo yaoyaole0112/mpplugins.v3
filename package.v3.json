@@ -84,7 +84,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.87",
+    "version": "1.0.88",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -92,6 +92,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.88": "修复优先级规则启用时，缺少历史优先级上下文的旧完成证据阻断协调端启动和新增下载；新下载仍强制要求上下文。",
       "v1.0.87": "修复严格优先级模式下的批内同集聚合：不依赖共享规格勾选项，确保同一批次只提交最高档候选。",
       "v1.0.86": "补齐跨设备、跨站点、跨任务严格升级：协调端持久化暂停命令，低档设备确认暂停后高档才启动；高档完成后远端删除低档任务但保留已下载文件，高档失败时远端恢复原先运行中的低档任务。",
       "v1.0.85": "新增优先级规则组仲裁模式：严格逐级升级或多档并行下载；同一 reserve 批次按规范身份、季集聚合并并保留历史优先级证据。",

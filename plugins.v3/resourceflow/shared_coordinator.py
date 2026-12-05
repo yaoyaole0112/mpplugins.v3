@@ -578,7 +578,11 @@ class CoordinatorStore:
                 original and self.policy.get("rules", {}).get("unknown_policy") == "allow"
                 or isinstance(source, dict) and source.get("priority_group")
             )
-            item = self._file(source, allow_missing=allow_missing)
+            # Historical completion evidence may predate priority-group metadata.
+            # It is used for duplicate blocking, not for evaluating a new tier.
+            item = self._file(
+                source, allow_missing=allow_missing, require_priority_context=False,
+            )
             completed_at = source.get("completed_at")
             if (type(completed_at) not in {int, float} or not math.isfinite(completed_at)
                     or not 0 < completed_at <= time.time() + 300
@@ -696,7 +700,7 @@ class CoordinatorStore:
             results.append({"claim": item.get("claim"), "state": row["state"] if row else "missing"})
         return {"ok": True, "claims": results, **self.authority(db=db)}
 
-    def _file(self, row, *, allow_missing=None):
+    def _file(self, row, *, allow_missing=None, require_priority_context=True):
         if not isinstance(row, dict) or not re.fullmatch(r"[a-f0-9]{24}", str(row.get("id", ""))):
             raise SharedError("文件编号无效")
         media_type = row.get("media_type")
@@ -775,7 +779,8 @@ class CoordinatorStore:
             if any(value is not None and (not isinstance(value, (str, int)) or len(str(value)) > 300)
                    for value in priority_context.values()):
                 raise SharedError("优先级媒体上下文字段无效")
-        if self.policy.get("priority_groups") and not isinstance(priority_context, dict):
+        if (require_priority_context and self.policy.get("priority_groups")
+                and not isinstance(priority_context, dict)):
             raise SharedError("候选缺少协调端优先级评估所需的媒体上下文")
         priority_title = row.get("priority_title")
         if priority_title is not None and (
