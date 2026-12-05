@@ -1229,6 +1229,21 @@ class PluginSetupTests(unittest.TestCase):
         self.assertEqual(self.plugin._channel_dedup_channels, [])
         self.assertEqual(self.plugin._shared_claims, {})
 
+    def test_shared_client_does_not_require_coordinator_priority_group_locally(self):
+        from resourceflow.models import ChannelDedupSettingsPayload
+
+        p = self.plugin
+        p._shared_settings = SharedSettingsPayload(
+            enabled=True, bot_username="@testbot", instance_label="设备B",
+        )
+        p._channel_dedup_priority_groups = {"tv|国产剧": "📺国产剧"}
+        with patch("resourceflow.groups_payload", return_value=[]) as local_groups:
+            response = p.update_channel_dedup_settings(ChannelDedupSettingsPayload(
+                priority_groups={"tv|国产剧": "📺国产剧"},
+            ))
+        self.assertTrue(response.success)
+        local_groups.assert_not_called()
+
     def test_local_coordinator_is_recreated_before_admission_when_missing(self):
         p = self.plugin
         p._shared_settings = SharedSettingsPayload(
