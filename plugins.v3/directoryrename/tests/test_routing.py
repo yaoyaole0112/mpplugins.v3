@@ -251,6 +251,10 @@ class HookTests(unittest.TestCase):
                     result /= mediainfo.type.value
                 return result
 
+            @staticmethod
+            def get_rename_path(template_string, rename_dict, path=None):
+                return template_string
+
         class Manager:
             def plan_transfer(
                 self, fileitem, media_type, target_directory=None,
@@ -348,6 +352,20 @@ class HookTests(unittest.TestCase):
             }
         ]))
         self.assertEqual(self.plan(path=SHARE), template)
+
+    def test_render_boundary_replaces_already_resolved_global_template(self):
+        global_template = "global/{{title}}-test{{fileExt}}"
+        expected = defaults.SHARE_TEMPLATE
+        self.state.target.set((STORAGE, SHARE, self.state.rules, MediaType.TV))
+        try:
+            actual = self.handler_module.TransHandler.get_rename_path(
+                template_string=global_template,
+                rename_dict={"title": "测试剧"},
+                path=SHARE,
+            )
+        finally:
+            self.state.target.set(None)
+        self.assertEqual(actual, expected)
 
     def test_storage_alias_routes_stable_instance_id(self):
         self.state.same_storage = lambda actual, configured: (

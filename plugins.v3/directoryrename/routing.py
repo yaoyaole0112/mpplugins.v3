@@ -126,7 +126,11 @@ def _install_handler_plan_scope(handler, state):
             or "local"
         )
         path = arguments.get("target_path")
-        token = state.target.set((storage, path, rules))
+        media_type = (
+            arguments.get("media_type")
+            or getattr(planning_input, "media_type", None)
+        )
+        token = state.target.set((storage, path, rules, media_type))
         try:
             return original(*args, **kwargs)
         finally:
@@ -155,8 +159,10 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
         original_lookup = manager.media_files
         original_destination = handler.get_dest_dir
         original_explicit_destination = handler.get_dest_path
+        original_rename_path = handler.get_rename_path
         plan_signature = signature(original_plan)
         destination_signature = signature(original_destination)
+        rename_path_signature = signature(original_rename_path)
         if not {"fileitem", "target_directory", "target_storage", "target_path"} <= set(
             plan_signature.parameters
         ):
@@ -178,26 +184,18 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
                 target = state.target.get()
                 if name != "RENAME_FORMAT" or target is None:
                     return value
-                storage, path, rules = target
+                storage, path, rules, _ = target
 
                 def resolve(media_type):
                     rule = select_rule(
                         rules, storage, path, media_type, state.same_storage
                     )
-                    media_name = getattr(media_type, "value", media_type)
                     if rule:
-                        if state.log:
-                            state.log.info(
-                                f"目标目录命名命中规则“{rule.name}”："
-                                f"存储={storage}，目录={path}，类型={media_name}"
-                            )
-                        kind = {"电影": "movie", "电视剧": "tv"}[media_name]
+                        kind = {
+                            "电影": "movie",
+                            "电视剧": "tv",
+                        }[getattr(media_type, "value", media_type)]
                         return getattr(rule, kind)
-                    if state.log:
-                        state.log.warning(
-                            f"目标目录命名未命中规则，回退全局模板："
-                            f"存储={storage}，目录={path}，类型={media_name}"
-                        )
                     return value(media_type)
 
                 return resolve
@@ -223,9 +221,9 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
                 if directory is not None
                 else bound.arguments.get("target_path")
             )
-            token = state.target.set(
-                (storage, path, rules)
-            )
+            media_type = bound.arguments.get("mediainfo")
+            media_type = getattr(media_type, "type", None)
+            token = state.target.set((storage, path, rules, media_type))
             lookup_token = state.lookup.set(None)
             try:
                 return original_plan(*args, **kwargs)
@@ -251,22 +249,54 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
             result = original_destination(*args, **kwargs)
             rules = state.lookup.get()
             if rules is not None:
-                directory = destination_signature.bind(
+                destination_arguments = destination_signature.bind(
                     *args, **kwargs
-                ).arguments["target_dir"]
-                state.target.set((directory.library_storage, result, rules))
+                ).arguments
+                directory = destination_arguments["target_dir"]
+                media_type = getattr(
+                    destination_arguments.get("mediainfo"), "type", None
+                )
+                state.target.set(
+                    (directory.library_storage, result, rules, media_type)
+                )
             elif state.target.get() is not None:
-                storage, _, rules = state.target.get()
-                state.target.set((storage, result, rules))
+                storage, _, rules, media_type = state.target.get()
+                state.target.set((storage, result, rules, media_type))
             return result
 
         @wraps(original_explicit_destination)
         def get_dest_path(*args, **kwargs):
             result = original_explicit_destination(*args, **kwargs)
             if state.target.get() is not None:
-                storage, _, rules = state.target.get()
-                state.target.set((storage, result, rules))
+                storage, _, rules, media_type = state.target.get()
+                state.target.set((storage, result, rules, media_type))
             return result
+
+        @wraps(original_rename_path)
+        def get_rename_path(*args, **kwargs):
+            bound = rename_path_signature.bind(*args, **kwargs)
+            target = state.target.get()
+            if target is not None:
+                storage, scoped_path, rules, media_type = target
+                path = bound.arguments.get("path") or scoped_path
+                rule = select_rule(
+                    rules, storage, path, media_type, state.same_storage
+                )
+                media_name = getattr(media_type, "value", media_type)
+                if rule:
+                    kind = {"电影": "movie", "电视剧": "tv"}[media_name]
+                    bound.arguments["template_string"] = getattr(rule, kind)
+                    if state.log:
+                        state.log.info(
+                            f"目标目录命名命中规则“{rule.name}”："
+                            f"存储={storage}，目录={path}，类型={media_name}"
+                        )
+                elif state.log:
+                    state.log.warning(
+                        f"目标目录命名未命中规则，回退全局模板："
+                        f"存储={storage}，目录={path}，类型={media_name}"
+                    )
+            return original_rename_path(*bound.args, **bound.kwargs)
 
         handler_module.get_runtime_setting = scoped_getter(
             handler_module.get_runtime_setting
@@ -278,6 +308,7 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
         _install_handler_plan_scope(handler, state)
         handler.get_dest_dir = staticmethod(get_dest_dir)
         handler.get_dest_path = staticmethod(get_dest_path)
+        handler.get_rename_path = staticmethod(get_rename_path)
         manager.media_files = media_files
         setattr(handler_module, _STATE_ATTRIBUTE, state)
         return state
