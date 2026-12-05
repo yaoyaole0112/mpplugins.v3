@@ -338,6 +338,24 @@ class HookTests(unittest.TestCase):
             defaults.LIBRARY_TV_TEMPLATE,
         )
 
+    def test_hot_reload_installs_render_hook_on_existing_legacy_state(self):
+        current = self.handler_module.TransHandler.get_rename_path
+        self.handler_module.TransHandler.get_rename_path = staticmethod(
+            current.__wrapped__
+        )
+        state = routing.install_hooks(self.handler_module, self.manager_module)
+        self.assertIs(state, self.state)
+        self.state.target.set((STORAGE, SHARE, self.state.rules, MediaType.TV))
+        try:
+            actual = self.handler_module.TransHandler.get_rename_path(
+                template_string="global/{{title}}-test{{fileExt}}",
+                rename_dict={"title": "测试剧"},
+                path=SHARE,
+            )
+        finally:
+            self.state.target.set(None)
+        self.assertEqual(actual, defaults.SHARE_TEMPLATE)
+
     def test_custom_share_template_is_used_for_manual_target(self):
         template = (
             "custom/{{title}}{% if miSubtitle %}.{{miSubtitle}}{% endif %}"
