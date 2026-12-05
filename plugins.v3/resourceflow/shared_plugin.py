@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -27,7 +28,9 @@ from .shared_cache import (
     SharedRecordCache, find_resource_conflict, is_2160p_downgrade, same_media_file, same_resource,
 )
 from .shared_coordinator import CoordinatorStore
-from .shared_history import AUTHORITY_VERSION, SITE_METADATA_VERSION, completion_rows, site_label
+from .shared_history import (
+    AUTHORITY_VERSION, HISTORY_RETENTION_DAYS, SITE_METADATA_VERSION, completion_rows, site_label,
+)
 from .shared_http import ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, approval_socket
 from .shared_models import SharedSettingsPayload
 from .shared_protocol import RULE_DEFAULTS, SharedError, digest, policy
@@ -295,8 +298,17 @@ class SharedResourceMixin:
                     })
             if changed:
                 self._save_shared()
+        cutoff = time.time() - HISTORY_RETENTION_DAYS * 24 * 60 * 60
+        recent_records = []
+        for record in records:
+            if not isinstance(record, dict) or record.get("evidence_source") != "completed":
+                continue
+            timestamp = record.get("remembered_at", record.get("updated", 0))
+            if (type(timestamp) in {int, float} and math.isfinite(timestamp)
+                    and cutoff <= timestamp <= time.time() + 300):
+                recent_records.append(record)
         return completion_rows(
-            records, self._channel_dedup_attributes or [],
+            recent_records, self._channel_dedup_attributes or [],
             allow_missing_linked=getattr(self, "_channel_dedup_unknown_policy", "exclude") == "allow",
         )
 
@@ -313,6 +325,15 @@ class SharedResourceMixin:
             progress = self._shared_history = {"scope": scope, "acknowledged": {},
                                                "repair": progress.get("repair", "")}
         rows, skipped = self._shared_history_rows()
+        current_ids = {row["id"] for row in rows}
+        progress["acknowledged"] = {
+            key: value for key, value in progress.get("acknowledged", {}).items()
+            if key in current_ids
+        }
+        progress["acknowledged_sites"] = {
+            key: value for key, value in progress.get("acknowledged_sites", {}).items()
+            if key in current_ids
+        }
         progress["unverified"] = skipped
         supports_site = response.get("site_metadata_version") == SITE_METADATA_VERSION
         acknowledged_sites = progress.get("acknowledged_sites") or {}

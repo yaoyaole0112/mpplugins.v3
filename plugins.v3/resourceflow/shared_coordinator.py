@@ -22,7 +22,9 @@ from .shared_cache import (
     RECORD_COLUMNS, SYNC_BATCH, SYNC_MAX_PARTS, SYNC_VERSION, display_record, filter_records,
     find_resource_conflict, same_media_file, same_resource,
 )
-from .shared_history import AUTHORITY_VERSION, SITE_METADATA_VERSION, site_label
+from .shared_history import (
+    AUTHORITY_VERSION, HISTORY_RETENTION_DAYS, SITE_METADATA_VERSION, site_label,
+)
 from .shared_protocol import (
     MAX_PARTS, SharedError, canonical, decode, digest, encode, parse_part, policy,
 )
@@ -32,6 +34,7 @@ RPC_RETENTION_SECONDS = 7 * 24 * 60 * 60
 RPC_CLEANUP_INTERVAL = 60
 RPC_CLEANUP_BATCH = 500
 HISTORY_DISPLAY_DAYS = 5
+HISTORY_CLEANUP_BATCH = 500
 
 
 class CoordinatorStore:
@@ -227,6 +230,22 @@ class CoordinatorStore:
         )
         if cursor.rowcount:
             logger.info(f"清理过期共享审批幂等回执：{cursor.rowcount} 条（保留 {RPC_RETENTION_SECONDS // 86400} 天）")
+        cutoff = time.time() - HISTORY_RETENTION_DAYS * 24 * 60 * 60
+        cursor = db.execute(
+            "DELETE FROM claims WHERE rowid IN ("
+            "SELECT rowid FROM claims WHERE group_id=? AND state IN ('completed','released') "
+            "AND updated<? ORDER BY updated LIMIT ?)",
+            (self.group, cutoff, HISTORY_CLEANUP_BATCH),
+        )
+        if cursor.rowcount:
+            db.execute(
+                "DELETE FROM completion_imports WHERE group_id=? AND NOT EXISTS "
+                "(SELECT 1 FROM claims WHERE claims.id=completion_imports.claim_id)",
+                (self.group,),
+            )
+            logger.info(
+                f"清理超过 {HISTORY_RETENTION_DAYS} 天的共享终态记录：{cursor.rowcount} 条"
+            )
         self._rpc_cleanup_at = now + RPC_CLEANUP_INTERVAL
 
     def _handle(self, db, sender, request_id, body):

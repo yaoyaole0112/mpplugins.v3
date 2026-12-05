@@ -9,6 +9,7 @@ from .shared_protocol import digest
 
 AUTHORITY_VERSION = 4
 SITE_METADATA_VERSION = 1
+HISTORY_RETENTION_DAYS = 30
 
 
 def site_label(value):

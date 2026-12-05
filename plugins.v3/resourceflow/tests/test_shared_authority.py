@@ -287,11 +287,50 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(reply["rejected"][0]["claim"], self.store.recent()[-1]["id"])
         self.assertEqual(len(self.store.recent()), 2)
 
-    def test_completion_older_than_72_hours_is_retained_and_blocks(self):
-        _, rows = self.import_rows([evidence(remembered_at=time.time() - 90 * 86400)])
-        reopened = CoordinatorStore(self.path, "resources", ["resolution", "effects"], 5, RULE_DEFAULTS)
-        self.assertEqual(reopened.recent()[0]["state"], "completed")
-        self.assertEqual(self.send("reserve", 22, "b" * 32, files=rows)["approved"], [])
+    def test_history_retention_prunes_old_terminal_claims_but_keeps_active_claims(self):
+        imported, _ = self.import_rows([evidence(remembered_at=time.time() - 31 * 86400)])
+        old_claim_id = imported["imported"][0]["claim"]
+        active = self.send("reserve", files=[self.media_file(279155, "e" * 24)])
+        active_id = active["approved"][0]["claim"]
+        with self.store.connect() as db:
+            old = time.time() - 31 * 86400
+            db.execute("UPDATE claims SET created=?,updated=? WHERE id=?",
+                       (old, old, old_claim_id))
+            db.execute("UPDATE claims SET created=?,updated=? WHERE id=?",
+                       (old, old, active_id))
+
+        self.store._rpc_cleanup_at = 0
+        response = self.send("sync_records", cursor=0,
+                             authority_id=self.store.authority()["authority_id"])
+        tombstones = [change for change in response["changes"]
+                      if change["id"] == old_claim_id and change["record"] is None]
+        self.assertEqual(len(tombstones), 1)
+        with self.store.connect() as db:
+            states = {row["id"]: row["state"] for row in db.execute("SELECT id,state FROM claims")}
+        self.assertNotIn(old_claim_id, states)
+        self.assertEqual(states[active_id], "reserved")
+        self.assertEqual(self.store.recent(), [])
+
+    def test_local_history_backfill_skips_old_and_undated_evidence(self):
+        p = self.make_plugin()
+        p._resource_ledger = {
+            "recent": evidence(episode=21, remembered_at=time.time() - 29 * 86400),
+            "old": evidence(episode=22, remembered_at=time.time() - 31 * 86400),
+            "undated": evidence(episode=23, remembered_at=None, updated=None),
+        }
+        rows, skipped = p._shared_history_rows()
+        self.assertEqual(skipped, 0)
+        self.assertEqual([row["episodes"] for row in rows], [[21]])
+
+    def test_shared_history_acknowledgements_drop_when_evidence_expires(self):
+        p = self.make_plugin()
+        p._resource_ledger = {"recent": evidence()}
+        p._sync_shared_history()
+        p._shared_history["acknowledged"]["f" * 24] = "a" * 32
+        p._shared_history["acknowledged_sites"]["f" * 24] = True
+        p._sync_shared_history()
+        self.assertNotIn("f" * 24, p._shared_history["acknowledged"])
+        self.assertNotIn("f" * 24, p._shared_history["acknowledged_sites"])
 
     def test_authority_id_survives_reopen_but_not_a_new_database(self):
         same = CoordinatorStore(self.path, "resources", ["resolution"], 5)
