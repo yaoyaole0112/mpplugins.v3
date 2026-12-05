@@ -71,7 +71,7 @@ def parse_rules(raw: str) -> tuple[Rule, ...]:
     return tuple(sorted(rules, key=lambda rule: len(rule.path.parts), reverse=True))
 
 
-def select_template(rules, storage, path, media_type):
+def select_template(rules, storage, path, media_type, same_storage=None):
     kind = {"电影": "movie", "电视剧": "tv"}.get(
         getattr(media_type, "value", media_type)
     )
@@ -82,7 +82,12 @@ def select_template(rules, storage, path, media_type):
     except ValueError:
         return None
     for rule in rules:
-        if storage == rule.storage and (
+        storage_matches = (
+            same_storage(storage, rule.storage)
+            if same_storage is not None
+            else storage == rule.storage
+        )
+        if storage_matches and (
             target == rule.path or rule.path in target.parents
         ):
             template = getattr(rule, kind)
@@ -91,11 +96,13 @@ def select_template(rules, storage, path, media_type):
     return None
 
 
-def install_hooks(handler_module, filemanager_module):
+def install_hooks(handler_module, filemanager_module, same_storage=None):
     """Keep one shared state across hot reloads and third-party wrapper chains."""
     with _INSTALL_LOCK:
         existing = getattr(handler_module, _STATE_ATTRIBUTE, None)
         if existing is not None:
+            if same_storage is not None:
+                existing.same_storage = same_storage
             return existing
 
         handler = handler_module.TransHandler
@@ -115,6 +122,7 @@ def install_hooks(handler_module, filemanager_module):
         state = SimpleNamespace(
             rules=(),
             owner=None,
+            same_storage=same_storage,
             target=ContextVar("directory_rename_target", default=None),
             lookup=ContextVar("directory_rename_lookup", default=None),
         )
@@ -130,7 +138,9 @@ def install_hooks(handler_module, filemanager_module):
 
                 def resolve(media_type):
                     return (
-                        select_template(rules, storage, path, media_type)
+                        select_template(
+                            rules, storage, path, media_type, state.same_storage
+                        )
                         or value(media_type)
                     )
 

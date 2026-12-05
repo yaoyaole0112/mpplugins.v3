@@ -106,6 +106,31 @@ class RuleTests(unittest.TestCase):
                     routing.select_template(self.rules, storage, SHARE, MediaType.TV)
                 )
 
+    def test_storage_alias_matches_its_stable_instance_id(self):
+        self.assertEqual(
+            routing.select_template(
+                self.rules,
+                "storage-115-instance",
+                SHARE,
+                MediaType.TV,
+                same_storage=lambda actual, configured: (
+                    actual == "storage-115-instance" and configured == STORAGE
+                ) or actual == configured,
+            ),
+            defaults.SHARE_TEMPLATE,
+        )
+
+    def test_storage_alias_does_not_match_another_instance(self):
+        self.assertIsNone(
+            routing.select_template(
+                self.rules,
+                "storage-another-account",
+                SHARE,
+                MediaType.TV,
+                same_storage=lambda actual, configured: actual == configured,
+            )
+        )
+
     def test_other_paths_never_match(self):
         for path in (
             "/影视资源/已整理/电影",
@@ -279,6 +304,15 @@ class HookTests(unittest.TestCase):
 
     def test_planning_receives_selected_template(self):
         self.assertEqual(self.plan(), defaults.LIBRARY_TV_TEMPLATE)
+
+    def test_storage_alias_routes_stable_instance_id(self):
+        self.state.same_storage = lambda actual, configured: (
+            actual == "storage-115-instance" and configured == STORAGE
+        ) or actual == configured
+        self.assertEqual(
+            self.plan(storage="storage-115-instance"),
+            defaults.LIBRARY_TV_TEMPLATE,
+        )
 
     def test_nonmatching_plan_preserves_original(self):
         self.assertEqual(self.plan(storage="local"), "native:电视剧")
