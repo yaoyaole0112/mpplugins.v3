@@ -290,6 +290,7 @@ class HookTests(unittest.TestCase):
 
         handler_module.TransHandler = Handler
         manager_module.FileManagerModule = Manager
+        self.native_handler_plan = Handler.plan_transfer
         self.state = routing.install_hooks(handler_module, manager_module)
         self.state.rules = routing.parse_rules(
             defaults.default_config()["rules_json"]
@@ -314,6 +315,24 @@ class HookTests(unittest.TestCase):
         )
         self.assertEqual(result, defaults.LIBRARY_TV_TEMPLATE)
         self.assertIsNone(self.state.target.get())
+
+    def test_hot_reload_reattaches_missing_handler_boundary_hook(self):
+        previous_wrapper = self.handler_module.TransHandler.plan_transfer
+        self.handler_module.TransHandler.plan_transfer = self.native_handler_plan
+        state = routing.install_hooks(self.handler_module, self.manager_module)
+        self.assertIs(state, self.state)
+        self.assertIsNot(
+            self.handler_module.TransHandler.plan_transfer, previous_wrapper
+        )
+        self.assertEqual(
+            self.handler_module.TransHandler().plan_transfer(
+                None,
+                target_storage=STORAGE,
+                target_path=LIBRARY / "国产剧",
+                media_type=MediaType.TV,
+            ),
+            defaults.LIBRARY_TV_TEMPLATE,
+        )
 
     def test_custom_share_template_is_used_for_manual_target(self):
         template = (
