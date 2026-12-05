@@ -400,6 +400,18 @@ class HookTests(unittest.TestCase):
             self.state.target.set(None)
         self.assertEqual(actual, expected)
 
+    def test_render_boundary_accepts_legacy_three_value_target_scope(self):
+        self.state.target.set((STORAGE, SHARE, self.state.rules))
+        try:
+            actual = self.handler_module.TransHandler.get_rename_path(
+                template_string="global/{{title}}-test{{fileExt}}",
+                rename_dict={"title": "测试剧", "season_episode": "S01E02"},
+                path=SHARE,
+            )
+        finally:
+            self.state.target.set(None)
+        self.assertEqual(actual, defaults.SHARE_TEMPLATE)
+
     def test_storage_alias_routes_stable_instance_id(self):
         self.state.same_storage = lambda actual, configured: (
             actual == "storage-115-instance" and configured == STORAGE

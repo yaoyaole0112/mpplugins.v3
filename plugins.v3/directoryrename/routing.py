@@ -162,7 +162,20 @@ def _install_render_scope(handler, state):
         bound = render_signature.bind(*args, **kwargs)
         target = state.target.get()
         if target is not None:
-            storage, scoped_path, rules, media_type = target
+            if len(target) == 4:
+                storage, scoped_path, rules, media_type = target
+            elif len(target) == 3:
+                storage, scoped_path, rules = target
+                rename_dict = bound.arguments.get("rename_dict") or {}
+                media_type = (
+                    "电视剧"
+                    if rename_dict.get("season_episode")
+                    or rename_dict.get("season")
+                    or rename_dict.get("episode")
+                    else "电影"
+                )
+            else:
+                return original(*bound.args, **bound.kwargs)
             path = bound.arguments.get("path") or scoped_path
             rule = select_rule(rules, storage, path, media_type, state.same_storage)
             media_name = getattr(media_type, "value", media_type)

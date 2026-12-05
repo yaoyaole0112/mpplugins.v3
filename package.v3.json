@@ -20,7 +20,7 @@
     "name": "目标目录重命名",
     "description": "按目标存储和目录为电影、电视剧选择独立模板，保留原生整理计划及媒体库文件反查。",
     "labels": "整理,重命名",
-    "version": "1.1.9",
+    "version": "1.1.10",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot/v3/docs/images/moviepilot.png",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -28,6 +28,7 @@
     "system_version": ">=3.2.6",
     "level": 1,
     "history": {
+      "v1.1.10": "兼容热更新后残留的旧三项命名上下文，避免整理任务因解包异常失败。",
       "v1.1.9": "修复实际整理时目标目录未从规划输入传入命名路由、导致回退 MP 全局模板的问题。",
       "v1.1.8": "修复旧版插件热重载复用共享状态时未补装最终命名钩子的问题；新增旧状态升级回归测试。",
       "v1.1.7": "在文件名实际渲染入口按整理目标存储、目录和媒体类型替换已读取的全局模板，兼容第三方上传流程绕过原生计划设置钩子的情况。",
