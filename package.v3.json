@@ -88,7 +88,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.91",
+    "version": "1.0.92",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -96,6 +96,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.92": "修复共享客户端错误校验本机 MoviePilot 优先级规则组；规则组由协调端统一提供和评估。",
       "v1.0.91": "修复优先级规则评估的 MoviePilot 对象类型不匹配并增强规则组错误详情；历史证据按小批次同步，逐条隔离无法核验的旧记录，降低审批账本锁等待。",
       "v1.0.90": "历史完成证据按条目核验，身份或原占位关联无法确认时跳过该旧记录，不再让单条异常阻塞协调服务与新申请；审批记录在站点后显示媒体类别，并展示跳过的历史证据数量。",
       "v1.0.89": "协调端只保留近30天已完成/已释放记录，超期或时间无效的本机历史证据不再回填；前端继续只展示近5天，进行中的占位不受清理。",
