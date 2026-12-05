@@ -1247,9 +1247,11 @@ function episodeLabel(row) {
     `E${pad(first)}${first === last ? '' : `-${pad(last)}`}`).join(',')}`
 }
 
-function releaseDetails(row) {
+function releaseDetails(row, { omit = [], order } = {}) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认'];
-  const specs = Object.entries(specLabels).flatMap(([key, label]) => {
+  const specKeys = order || Object.keys(specLabels);
+  const specs = specKeys.filter(key => !omit.includes(key)).flatMap(key => {
+    const label = specLabels[key];
     const value = row.specs?.[key];
     if (value === undefined || value === null || value === '') return []
     return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? `${value} FPS` : value}`]
@@ -1297,7 +1299,7 @@ function requestMediaSummaries(row) {
     const size = Number.isFinite(total) && total > 0 ? total : null;
     return releaseDetails({
       ...group.file, episodes: [...group.episodes], specs: { ...group.file.specs, size },
-    })
+    }, { omit: ['codec', 'source'] })
   });
   return [...new Set(summaries)]
 }
@@ -2043,7 +2045,7 @@ return (_ctx, _cache) => {
                       _createElementVNode$1("div", _hoisted_32$1, [
                         _createElementVNode$1("div", _hoisted_33$1, [
                           _createElementVNode$1("div", _hoisted_34$1, [
-                            _createElementVNode$1("span", null, _toDisplayString$1(_unref$1(releaseDetails)(row)), 1)
+                            _createElementVNode$1("span", null, _toDisplayString$1(_unref$1(releaseDetails)(row, { order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'] })), 1)
                           ])
                         ]),
                         _createElementVNode$1("span", {
@@ -2097,7 +2099,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-8b5b412f"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-bb3fbd7d"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

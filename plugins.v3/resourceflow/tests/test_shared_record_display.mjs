@@ -21,6 +21,17 @@ test('single release puts episode before TMDB without a first-file label', () =>
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
 })
 
+test('request summary omits codec and source while shared-record summary puts effects and size after resolution', async () => {
+  const row = file()
+  assert.equal(requestMediaSummaries({ files: [row] })[0],
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
+  assert.equal(releaseDetails(row, {
+    order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'],
+  }), '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 大小 1.0 GB · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS')
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /releaseDetails\(row, \{ order: \['resolution', 'effects', 'size'/)
+})
+
 test('record heading omits category and priority while details expose both after the site', async () => {
   const row = file(1, { media_category: '国产剧', priority_level: 2 })
   assert.doesNotMatch(releaseDetails(row), /命中 P2|国产剧/)
@@ -49,7 +60,7 @@ test('five-file request shows the range and total once even with repeated file r
     specs: { ...file().specs, fps: index % 2 ? '' : null, size: 3543348019 },
   }))
   assert.deepEqual(requestMediaSummaries({ files: [...files, ...files] }), [
-    '走马上任 · S01E36-40 · TMDB 275297 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 大小 16.5 GB',
+    '走马上任 · S01E36-40 · TMDB 275297 · 分辨率 2160p · 特效 HDR · 大小 16.5 GB',
   ])
 })
 

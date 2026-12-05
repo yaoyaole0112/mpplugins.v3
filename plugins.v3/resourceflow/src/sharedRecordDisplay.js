@@ -18,9 +18,11 @@ export function episodeLabel(row) {
     `E${pad(first)}${first === last ? '' : `-${pad(last)}`}`).join(',')}`
 }
 
-export function releaseDetails(row) {
+export function releaseDetails(row, { omit = [], order } = {}) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认']
-  const specs = Object.entries(specLabels).flatMap(([key, label]) => {
+  const specKeys = order || Object.keys(specLabels)
+  const specs = specKeys.filter(key => !omit.includes(key)).flatMap(key => {
+    const label = specLabels[key]
     const value = row.specs?.[key]
     if (value === undefined || value === null || value === '') return []
     return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? `${value} FPS` : value}`]
@@ -68,7 +70,7 @@ export function requestMediaSummaries(row) {
     const size = Number.isFinite(total) && total > 0 ? total : null
     return releaseDetails({
       ...group.file, episodes: [...group.episodes], specs: { ...group.file.specs, size },
-    })
+    }, { omit: ['codec', 'source'] })
   })
   return [...new Set(summaries)]
 }

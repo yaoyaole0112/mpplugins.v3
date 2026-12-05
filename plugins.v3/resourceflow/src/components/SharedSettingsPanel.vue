@@ -354,7 +354,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         <div class="shared-settings__record-head">
           <div class="shared-settings__heading">
             <div class="shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2">
-              <span>{{ releaseDetails(row) }}</span>
+              <span>{{ releaseDetails(row, { order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'] }) }}</span>
             </div>
           </div>
           <span class="shared-settings__badge" :data-tone="phaseColors[row.state] || 'secondary'">
