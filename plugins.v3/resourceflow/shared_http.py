@@ -31,7 +31,7 @@ OPS = frozenset({
 SOCKET_SUBDIRECTORY = "approval-private"
 SOCKET_NAME = "rpc.sock"
 CLIENT_TIMEOUT = 60
-LEDGER_WAIT = 3
+LEDGER_WAIT = 15
 MAX_HANDLERS = 8
 BUSY_RESPONSE = b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 

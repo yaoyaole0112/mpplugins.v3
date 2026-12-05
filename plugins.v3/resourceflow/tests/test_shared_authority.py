@@ -201,12 +201,17 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(result["approved"], [])
         self.assertEqual(result["rejected"][0]["reason"], "已有2160p/4K高分辨率资源")
 
-    def test_invalid_import_batch_rolls_back_all_evidence(self):
+    def test_invalid_history_evidence_is_skipped_without_rejecting_valid_batch_items(self):
         _, rows = self.import_rows()
         bad = {**rows[0], "id": "f" * 24, "completed_at": time.time() + 600}
         result = self.send("import_completed", files=[{**rows[0], "id": "e" * 24, "episodes": [22]}, bad])
-        self.assertFalse(result["ok"])
-        self.assertEqual(len(self.store.recent()), 1)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([row["id"] for row in result["imported"]], ["e" * 24])
+        self.assertEqual(result["skipped"], [{
+            "id": "f" * 24,
+            "reason": "历史完成证据的时间或逐集信息无法核验",
+        }])
+        self.assertEqual(len(self.store.recent()), 2)
 
     def test_legacy_completion_does_not_release_or_reassign_an_existing_queue(self):
         _, rows = self.import_rows([evidence(episodes=[22])])

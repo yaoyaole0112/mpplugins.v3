@@ -8,7 +8,8 @@ from typing import Any
 
 from app.application.rules import RuleHelper
 from app.modules.filter import FilterModule
-from app.schemas import MediaInfo, TorrentInfo
+from app.domain.context import MediaInfo, TorrentInfo
+from app.schemas.types import MediaType
 
 
 def _dump(value: Any) -> dict:
@@ -85,6 +86,7 @@ def evaluate(
     if not isinstance(selected_groups, dict) or not selected_groups:
         return None
 
+    active_group = ""
     try:
         from app.sdk.classification import classify_media
 
@@ -115,6 +117,7 @@ def evaluate(
             selected_name = str(getattr(group, "name", "") or "")
             if selected_name not in applicable_names:
                 continue
+            active_group = selected_name
             if selected_name in cache:
                 _, filter_module, fingerprint = cache[selected_name]
             else:
@@ -150,11 +153,17 @@ def evaluate(
             "priority": 101 - raw_order,
         }
     except Exception as error:
+        detail = str(error).strip()
+        suffix = f"：{detail[:180]}" if detail else ""
+        group_detail = f"规则组「{active_group}」评估失败" if active_group else "规则组准备阶段失败"
         return {
             "matched": False,
             "group": "",
             "fingerprint": "",
-            "reason": f"MoviePilot 优先级规则评估失败（{type(error).__name__}）",
+            "reason": (
+                f"MoviePilot 优先级规则评估失败：{group_detail} "
+                f"（{type(error).__name__}{suffix}）；P档未确定"
+            ),
         }
 
 
@@ -167,6 +176,13 @@ def evaluate_context(*, selected_groups, media_context, torrent_fields, group_ca
         "category", "library_category", "metadata_category",
     }
     values = {key: value for key, value in media_context.items() if key in allowed}
+    raw_type = values.get("type")
+    if isinstance(raw_type, str):
+        aliases = {"tv": MediaType.TV.value, "movie": MediaType.MOVIE.value}
+        try:
+            values["type"] = MediaType(aliases.get(raw_type.lower(), raw_type))
+        except ValueError:
+            return {"matched": False, "reason": f"媒体类型无效：{raw_type}"}
     try:
         media = MediaInfo(**values)
     except Exception as error:

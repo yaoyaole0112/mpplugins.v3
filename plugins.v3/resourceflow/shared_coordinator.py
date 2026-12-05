@@ -601,8 +601,6 @@ class CoordinatorStore:
             except SharedError as error:
                 db.execute("ROLLBACK TO completion_evidence")
                 db.execute("RELEASE completion_evidence")
-                if str(error) != "历史完成证据与原占位身份或归属不一致":
-                    raise
                 skipped.append({
                     "id": evidence_id,
                     "reason": str(error),

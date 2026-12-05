@@ -46,6 +46,7 @@ QB_SPEED_OBSERVATION_STATES = {"downloading", "stalleddl", "forceddl"}
 SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
 SHARED_AUDIT_BATCH_SIZE = 100
+HISTORY_IMPORT_BATCH_SIZE = 10
 
 
 class SharedResourceMixin:
@@ -347,8 +348,8 @@ class SharedResourceMixin:
                    and row["id"] not in acknowledged_sites
                    and row["id"] not in progress["ignored"]]
         progress["pending"] = len(waiting)
-        for start in range(0, len(waiting), 100):
-            batch = waiting[start:start + 100]
+        for start in range(0, len(waiting), HISTORY_IMPORT_BATCH_SIZE):
+            batch = waiting[start:start + HISTORY_IMPORT_BATCH_SIZE]
             body = {"op": "import_completed", "revision": self._local_shared_policy()["revision"],
                     "files": batch, "repair": progress.get("repair", "")}
             if store:
@@ -359,12 +360,26 @@ class SharedResourceMixin:
             imported = result.get("imported")
             ignored = result.get("skipped") or []
             batch_ids = {row["id"] for row in batch}
-            imported_ids = {row.get("id") for row in imported} if isinstance(imported, list) else set()
-            ignored_ids = {row.get("id") for row in ignored} if isinstance(ignored, list) else set()
+            imported_rows = imported if isinstance(imported, list) else []
+            ignored_rows = ignored if isinstance(ignored, list) else []
+            imported_ids = {row.get("id") for row in imported_rows if isinstance(row, dict)}
+            ignored_ids = {row.get("id") for row in ignored_rows if isinstance(row, dict)}
+            invalid_claims = sum(
+                not isinstance(row, dict)
+                or not re.fullmatch(r"[a-f0-9]{32}", str(row.get("claim", "")))
+                for row in imported_rows
+            )
             if (not isinstance(imported, list) or not isinstance(ignored, list)
                     or imported_ids & ignored_ids or imported_ids | ignored_ids != batch_ids
-                    or any(not re.fullmatch(r"[a-f0-9]{32}", str(row.get("claim", ""))) for row in imported)):
-                raise SharedError("历史完成证据回执不完整，暂缓新增下载")
+                    or invalid_claims):
+                missing = batch_ids - imported_ids - ignored_ids
+                extra = (imported_ids | ignored_ids) - batch_ids
+                raise SharedError(
+                    "历史完成证据回执不完整，暂缓新增下载"
+                    f"（本批 {len(batch)} 条，导入 {len(imported_ids)} 条，跳过 {len(ignored_ids)} 条，"
+                    f"缺失 {len(missing)} 条，重复 {len(imported_ids & ignored_ids)} 条，"
+                    f"多余 {len(extra)} 条，无效 claim {invalid_claims} 条）"
+                )
             progress["acknowledged"].update({row["id"]: row["claim"] for row in imported})
             progress["ignored"].update({
                 row["id"]: str(row.get("reason") or "历史证据无法核验")[:160]
