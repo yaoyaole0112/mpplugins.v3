@@ -161,7 +161,9 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(skipped, 1)
         self.assertEqual(len(rows), 1)
         mismatched = self.send("import_completed", files=[{**rows[0], "episodes": [22]}])
-        self.assertFalse(mismatched["ok"], mismatched)
+        self.assertTrue(mismatched["ok"], mismatched)
+        self.assertEqual(len(mismatched["skipped"]), 1)
+        self.assertEqual(self.store.recent()[0]["state"], "reserved")
         recovered = self.send("import_completed", files=rows)
         self.assertTrue(recovered["ok"], recovered)
         self.assertEqual(recovered["imported"][0]["claim"], claim)
@@ -244,7 +246,8 @@ class SharedAuthorityTests(unittest.TestCase):
             linked = dict(db.execute("SELECT * FROM claims WHERE id=?", (claim,)).fetchone())
         result, _ = self.import_rows([evidence(original_claim=claim, original_request=linked["request_id"],
                                               original_file=linked["file_id"])])
-        self.assertFalse(result["ok"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(result["skipped"]), 1)
         self.assertEqual(self.store.recent()[0]["state"], "reserved")
 
     def test_local_seed_is_bound_to_telegram_owner_on_first_policy_request(self):
@@ -275,7 +278,8 @@ class SharedAuthorityTests(unittest.TestCase):
             db.execute("UPDATE claims SET state='released' WHERE id=?", (claim,))
         result, _ = self.import_rows([evidence(original_claim=claim, original_request=linked["request_id"],
                                               original_file=linked["file_id"])])
-        self.assertFalse(result["ok"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(result["skipped"]), 1)
         self.assertEqual(self.store.recent()[0]["state"], "released")
 
     def test_partial_pack_has_claims_only_for_approved_files(self):
@@ -321,6 +325,54 @@ class SharedAuthorityTests(unittest.TestCase):
         rows, skipped = p._shared_history_rows()
         self.assertEqual(skipped, 0)
         self.assertEqual([row["episodes"] for row in rows], [[21]])
+
+    def test_unverifiable_linked_history_is_skipped_without_rejecting_valid_batch_items(self):
+        request_id, file_id = "c" * 32, "d" * 24
+        request = {
+            "v": 1, "group": "resources", "instance": self.instance, "op": "reserve",
+            "revision": self.store.policy["revision"], "pack_policy": "partial",
+            "files": [{**self.media_file(279155, file_id), "episodes": [21]}],
+        }
+        claim = self.store.handle(11, request_id, request)["approved"][0]["claim"]
+        self.send("update", updates=[{"claim": claim, "state": "queued"}])
+        self.send("update", updates=[{"claim": claim, "state": "completed"}])
+        mismatched, _ = completion_rows([{
+            **evidence(episode=22), "id": file_id, "original_claim": claim,
+            "original_request": request_id, "original_file": file_id,
+        }], self.store.policy["attributes"])
+        valid, _ = completion_rows([evidence(episode=23)], self.store.policy["attributes"])
+
+        result = self.send("import_completed", files=[mismatched[0], valid[0]])
+        self.assertEqual([row["id"] for row in result["imported"]], [valid[0]["id"]])
+        self.assertEqual(result["skipped"], [{
+            "id": mismatched[0]["id"],
+            "reason": "历史完成证据与原占位身份或归属不一致",
+        }])
+        self.assertEqual(len(self.store.recent()), 2)
+
+    def test_history_sync_acknowledges_skipped_evidence_without_retrying_or_blocking(self):
+        p = self.make_plugin()
+        p._resource_ledger = {
+            "one": evidence(episode=21),
+            "two": evidence(episode=22),
+        }
+        rows, _ = p._shared_history_rows()
+
+        def exchange(request_id, body):
+            batch = body["files"]
+            return {
+                "imported": [{"id": batch[0]["id"], "claim": "a" * 32}],
+                "skipped": [{"id": batch[1]["id"], "reason": "身份关联无法核验"}],
+            }
+
+        p._shared_exchange = Mock(side_effect=exchange)
+        p._sync_shared_history()
+        self.assertEqual(p._shared_history["pending"], 0)
+        self.assertEqual(len(p._shared_history["ignored"]), 1)
+        calls = p._shared_exchange.call_count
+        p._sync_shared_history()
+        self.assertEqual(p._shared_exchange.call_count, calls)
+        self.assertEqual(len(self.store.recent()), 0)
 
     def test_shared_history_acknowledgements_drop_when_evidence_expires(self):
         p = self.make_plugin()

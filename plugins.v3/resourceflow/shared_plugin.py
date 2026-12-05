@@ -334,12 +334,18 @@ class SharedResourceMixin:
             key: value for key, value in progress.get("acknowledged_sites", {}).items()
             if key in current_ids
         }
+        progress["ignored"] = {
+            key: value for key, value in progress.get("ignored", {}).items()
+            if key in current_ids
+        }
         progress["unverified"] = skipped
         supports_site = response.get("site_metadata_version") == SITE_METADATA_VERSION
         acknowledged_sites = progress.get("acknowledged_sites") or {}
         waiting = [row for row in rows if row["id"] not in progress["acknowledged"]
+                   and row["id"] not in progress["ignored"]
                    or supports_site and row.get("site_name")
-                   and row["id"] not in acknowledged_sites]
+                   and row["id"] not in acknowledged_sites
+                   and row["id"] not in progress["ignored"]]
         progress["pending"] = len(waiting)
         for start in range(0, len(waiting), 100):
             batch = waiting[start:start + 100]
@@ -351,13 +357,24 @@ class SharedResourceMixin:
             else:
                 result = self._shared_exchange(digest([scope, body])[:32], body)
             imported = result.get("imported")
-            if (not isinstance(imported, list) or len(imported) != len(batch)
-                    or {row.get("id") for row in imported} != {row["id"] for row in batch}
+            ignored = result.get("skipped") or []
+            batch_ids = {row["id"] for row in batch}
+            imported_ids = {row.get("id") for row in imported} if isinstance(imported, list) else set()
+            ignored_ids = {row.get("id") for row in ignored} if isinstance(ignored, list) else set()
+            if (not isinstance(imported, list) or not isinstance(ignored, list)
+                    or imported_ids & ignored_ids or imported_ids | ignored_ids != batch_ids
                     or any(not re.fullmatch(r"[a-f0-9]{32}", str(row.get("claim", ""))) for row in imported)):
                 raise SharedError("历史完成证据回执不完整，暂缓新增下载")
             progress["acknowledged"].update({row["id"]: row["claim"] for row in imported})
+            progress["ignored"].update({
+                row["id"]: str(row.get("reason") or "历史证据无法核验")[:160]
+                for row in ignored
+            })
             if supports_site:
-                acknowledged_sites.update({row["id"]: True for row in batch if row.get("site_name")})
+                acknowledged_sites.update({
+                    row["id"]: True for row in batch
+                    if row.get("site_name") and row["id"] in imported_ids
+                })
                 progress["acknowledged_sites"] = acknowledged_sites
             progress["pending"] -= len(batch)
             self.save_data("shared_history", progress)
@@ -702,6 +719,10 @@ class SharedResourceMixin:
         task = getattr(self, "_task_configs", {}).get(row.get("task_id"))
         phase = row["phase"]
         release_reason = row.get("release_reason", "")
+        media_categories = sorted({
+            str(item.get("media_category") or "").strip()
+            for item in files if isinstance(item, dict) and item.get("media_category")
+        }, key=str.casefold)
         if phase == "released" and not release_reason:
             release_reason = (row.get("slow_cancel_reason") or row.get("timeout_reason")
                               or row.get("error") or "旧版本记录未保存具体释放原因，无法追溯")
@@ -711,6 +732,7 @@ class SharedResourceMixin:
             "request_id": row["request_id"], "title": row["title"], "phase": phase,
             "task_id": row["task_id"], "task_name": row.get("task_name") or getattr(task, "name", None),
             "site_name": self._shared_request_site(row, sites if sites is not None else {}),
+            "media_category": "、".join(media_categories),
             "download_owners": sorted({
                 *([getattr(getattr(self, "_shared_settings", None), "instance_label", "")]
                   if approved else []),
@@ -770,8 +792,11 @@ class SharedResourceMixin:
                          )[:100]],
             "records": self._shared_store.recent() if self._shared_store else [],
             "probe": self._shared_probe,
-            "history_sync": {key: value for key, value in getattr(self, "_shared_history", {}).items()
-                             if key != "acknowledged"},
+            "history_sync": {
+                **{key: value for key, value in getattr(self, "_shared_history", {}).items()
+                   if key not in {"acknowledged", "ignored"}},
+                "ignored": len(getattr(self, "_shared_history", {}).get("ignored", {})),
+            },
             "integrity_error": getattr(self, "_shared_integrity_error", ""),
         })
 

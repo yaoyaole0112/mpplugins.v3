@@ -1467,18 +1467,21 @@ const mediaTypeOptions = [
 let searchTimer;
 let recordsGeneration = 0;
 const phaseNames = {
-  requesting: '等待审批', reserved: '已获准', adding: '暂停添加中', awaiting_start: '等待入队确认', awaiting_upgrade_pause: '等待远端低档暂停',
+  requesting: '等待审批', reserved: '已获准', adding: '暂停添加中', awaiting_start: '等待入队确认',
+  awaiting_upgrade_pause: '等待远端低档暂停',
   awaiting_qb_files: '等待 QB 文件清单', timeout_cancel_pending: '超时取消中', slow_cancel_pending: '低速处理中',
   queued: '已入队', completed: '已完成', released: '已释放', rejected: '已过滤', uncertain: '待核验',
 };
 const phaseColors = {
-  requesting: 'info', reserved: 'success', adding: 'info', awaiting_start: 'warning', awaiting_upgrade_pause: 'warning', awaiting_qb_files: 'warning',
+  requesting: 'info', reserved: 'success', adding: 'info', awaiting_start: 'warning',
+  awaiting_upgrade_pause: 'warning', awaiting_qb_files: 'warning',
   queued: 'info', timeout_cancel_pending: 'warning', slow_cancel_pending: 'warning',
   completed: 'success', released: 'secondary', rejected: 'error', uncertain: 'warning',
 };
 const phaseIcons = {
   requesting: 'mdi-clock-outline', reserved: 'mdi-check-circle-outline', adding: 'mdi-clock-outline',
-  awaiting_start: 'mdi-clock-outline', awaiting_upgrade_pause: 'mdi-pause-circle-outline', awaiting_qb_files: 'mdi-clock-outline', timeout_cancel_pending: 'mdi-clock-alert-outline',
+  awaiting_start: 'mdi-clock-outline', awaiting_upgrade_pause: 'mdi-pause-circle-outline',
+  awaiting_qb_files: 'mdi-clock-outline', timeout_cancel_pending: 'mdi-clock-alert-outline',
   slow_cancel_pending: 'mdi-speedometer-slow',
   queued: 'mdi-check-circle-outline', completed: 'mdi-check-circle-outline',
   released: 'mdi-minus-circle-outline', rejected: 'mdi-close-circle-outline', uncertain: 'mdi-help-circle-outline',
@@ -1695,8 +1698,21 @@ return (_ctx, _cache) => {
           _: 1
         }))
       : _createCommentVNode$1("", true),
+    (state.value.history_sync?.ignored)
+      ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
+          key: 4,
+          type: "info",
+          variant: "tonal",
+          density: "compact"
+        }, {
+          default: _withCtx$1(() => [
+            _createTextVNode$1(" 有 " + _toDisplayString$1(state.value.history_sync.ignored) + " 条历史证据无法核验，已跳过，不参与重复判定。 ", 1)
+          ]),
+          _: 1
+        }))
+      : _createCommentVNode$1("", true),
     (__props.mode === 'settings')
-      ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 4 }, [
+      ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 5 }, [
           (state.value.https_listener_error)
             ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
                 key: 0,
@@ -1849,7 +1865,7 @@ return (_ctx, _cache) => {
             ])
           ])
         ], 64))
-      : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 5 }, [
+      : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 6 }, [
           (activeFilter.value)
             ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_9$1, [
                 _createVNode$1(_component_VTextField, {
@@ -1941,7 +1957,8 @@ return (_ctx, _cache) => {
                       (row.timeout_at)
                         ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_20$1, "超时处理：" + _toDisplayString$1(timestamp(row.timeout_at)), 1))
                         : _createCommentVNode$1("", true),
-                      _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1)
+                      _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
+                      _createElementVNode$1("span", null, "媒体类别：" + _toDisplayString$1(row.media_category || '-'), 1)
                     ]),
                     (row.phase === 'released')
                       ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_21$1, " 释放原因：" + _toDisplayString$1(row.release_reason || '旧版本记录未保存具体释放原因，无法追溯') + "。未完成文件占位已释放，已完成文件记录保留。 ", 1))
@@ -2002,6 +2019,7 @@ return (_ctx, _cache) => {
                         _createElementVNode$1("span", null, "下载时间：" + _toDisplayString$1(timestamp(row.created)), 1),
                         _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                         _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
+                        _createElementVNode$1("span", null, "媒体类别：" + _toDisplayString$1(row.media_category || '-'), 1),
                         _createElementVNode$1("span", _hoisted_34$1, "下载方：" + _toDisplayString$1(row.label || '-'), 1)
                       ]),
                       _createElementVNode$1("div", _hoisted_35$1, [
@@ -2031,7 +2049,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5995b35f"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-bc7d7c24"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

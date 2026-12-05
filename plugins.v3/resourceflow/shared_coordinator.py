@@ -590,8 +590,35 @@ class CoordinatorStore:
         files = body.get("files")
         if not isinstance(files, list) or not 1 <= len(files) <= 100:
             raise SharedError("每批历史完成证据须包含 1 至 100 个文件")
-        imported = []
+        imported, skipped = [], []
         for source in files:
+            evidence_id = source.get("id") if isinstance(source, dict) else None
+            if not re.fullmatch(r"[a-f0-9]{24}", str(evidence_id or "")):
+                raise SharedError("历史完成证据缺少有效文件编号")
+            db.execute("SAVEPOINT completion_evidence")
+            try:
+                claim = self._import_completed_item(db, sender, instance, request_id, body, source)
+            except SharedError as error:
+                db.execute("ROLLBACK TO completion_evidence")
+                db.execute("RELEASE completion_evidence")
+                if str(error) != "历史完成证据与原占位身份或归属不一致":
+                    raise
+                skipped.append({
+                    "id": evidence_id,
+                    "reason": str(error),
+                })
+                continue
+            except (ValueError, TypeError, KeyError, sqlite3.Error):
+                db.execute("ROLLBACK TO completion_evidence")
+                db.execute("RELEASE completion_evidence")
+                raise
+            db.execute("RELEASE completion_evidence")
+            imported.append({"id": evidence_id, "claim": claim})
+        if skipped:
+            logger.warning(f"跳过无法核验的历史完成证据：{len(skipped)} 条；有效历史证据仍继续导入")
+        return {"ok": True, "imported": imported, "skipped": skipped, **self.authority(db=db)}
+
+    def _import_completed_item(self, db, sender, instance, request_id, body, source):
             original = source.get("original_claim") if isinstance(source, dict) else None
             allow_missing = bool(
                 original and self.policy.get("rules", {}).get("unknown_policy") == "allow"
@@ -607,7 +634,7 @@ class CoordinatorStore:
                     or not 0 < completed_at <= time.time() + 300
                     or item["media_type"] == "tv" and len(item["episodes"]) != 1
                     and not source.get("original_claim")):
-                raise SharedError("历史完成证据的时间或逐集信息无效")
+                raise SharedError("历史完成证据的时间或逐集信息无法核验")
             old = db.execute(
                 "SELECT claim_id FROM completion_imports WHERE group_id=? AND instance=? AND evidence_id=? AND revision=?",
                 (self.group, instance, item["id"], self.policy["revision"])).fetchone()
@@ -672,8 +699,7 @@ class CoordinatorStore:
                             source.get("original_file") if linked else item["id"]))
             db.execute("INSERT OR REPLACE INTO completion_imports VALUES (?,?,?,?,?)",
                        (self.group, instance, item["id"], self.policy["revision"], claim))
-            imported.append({"id": item["id"], "claim": claim})
-        return {"ok": True, "imported": imported, **self.authority(db=db)}
+            return claim
 
     def _same_identity_file(self, item, row, overlap=False):
         stored = dict(row)
