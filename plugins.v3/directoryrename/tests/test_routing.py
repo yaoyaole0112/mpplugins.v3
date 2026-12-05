@@ -305,6 +305,16 @@ class HookTests(unittest.TestCase):
     def test_planning_receives_selected_template(self):
         self.assertEqual(self.plan(), defaults.LIBRARY_TV_TEMPLATE)
 
+    def test_handler_boundary_routes_categorized_descendant_path(self):
+        result = self.handler_module.TransHandler().plan_transfer(
+            None,
+            target_storage=STORAGE,
+            target_path=LIBRARY / "国产剧",
+            media_type=MediaType.TV,
+        )
+        self.assertEqual(result, defaults.LIBRARY_TV_TEMPLATE)
+        self.assertIsNone(self.state.target.get())
+
     def test_custom_share_template_is_used_for_manual_target(self):
         template = (
             "custom/{{title}}{% if miSubtitle %}.{{miSubtitle}}{% endif %}"

@@ -118,10 +118,12 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
         manager = filemanager_module.FileManagerModule
         # Use the outer module boundary, not the 115 plugin's batch-plan hook.
         original_plan = manager.plan_transfer
+        original_handler_plan = handler.plan_transfer
         original_lookup = manager.media_files
         original_destination = handler.get_dest_dir
         original_explicit_destination = handler.get_dest_path
         plan_signature = signature(original_plan)
+        handler_plan_signature = signature(original_handler_plan)
         destination_signature = signature(original_destination)
         if not {"fileitem", "target_directory", "target_storage", "target_path"} <= set(
             plan_signature.parameters
@@ -199,6 +201,28 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
                 state.lookup.reset(lookup_token)
                 state.target.reset(token)
 
+        @wraps(original_handler_plan)
+        def handler_plan_transfer(*args, **kwargs):
+            rules = state.rules
+            if not rules:
+                return original_handler_plan(*args, **kwargs)
+            bound = handler_plan_signature.bind(*args, **kwargs)
+            arguments = bound.arguments
+            planning_input = arguments.get("planning_input")
+            source = getattr(planning_input, "source_fileitem", None)
+            storage = (
+                arguments.get("target_storage")
+                or getattr(planning_input, "target_storage", None)
+                or (source.get("storage") if isinstance(source, dict) else None)
+                or "local"
+            )
+            path = arguments.get("target_path")
+            token = state.target.set((storage, path, rules))
+            try:
+                return original_handler_plan(*args, **kwargs)
+            finally:
+                state.target.reset(token)
+
         @wraps(original_lookup)
         def media_files(*args, **kwargs):
             rules = state.rules
@@ -241,6 +265,7 @@ def install_hooks(handler_module, filemanager_module, same_storage=None, log=Non
             filemanager_module.get_runtime_setting
         )
         manager.plan_transfer = plan_transfer
+        handler.plan_transfer = handler_plan_transfer
         handler.get_dest_dir = staticmethod(get_dest_dir)
         handler.get_dest_path = staticmethod(get_dest_path)
         manager.media_files = media_files
