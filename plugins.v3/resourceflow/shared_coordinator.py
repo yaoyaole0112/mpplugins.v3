@@ -328,7 +328,9 @@ class CoordinatorStore:
             # the best tier per normalized episode; parallel mode keeps one candidate per tier.
             selected = []
             for item in sorted(evaluated, key=lambda row: row["priority_order"], reverse=True):
-                conflict = next((row for row in selected if self._same_identity_file(item, row, overlap=True)
+                conflict = next((row for row in selected if same_media_file(
+                                     item, row, overlap=True, identity_rules=self.policy,
+                                 )
                                  and row.get("priority_group") == item.get("priority_group")
                                  and row.get("priority_fingerprint") == item.get("priority_fingerprint")
                                  and (item["arbitration_mode"] == "strict_upgrade"
