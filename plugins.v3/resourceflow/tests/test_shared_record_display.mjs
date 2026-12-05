@@ -18,10 +18,12 @@ test('single release puts episode before TMDB without a first-file label', () =>
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
 })
 
-test('priority records show the resolved category and winning priority tier', () => {
+test('priority records show the winning priority tier without repeating media category', () => {
   const row = file(1, { media_category: '国产剧', priority_level: 2 })
-  assert.match(releaseDetails(row), /TMDB 342129 · 国产剧 · 命中 P2/)
-  assert.match(requestMediaSummaries({ files: [row] })[0], /国产剧 · 命中 P2/)
+  assert.match(releaseDetails(row), /TMDB 342129 · 命中 P2/)
+  assert(!releaseDetails(row).includes('国产剧'))
+  assert.match(requestMediaSummaries({ files: [row] })[0], /TMDB 342129 · 命中 P2/)
+  assert(!requestMediaSummaries({ files: [row] })[0].includes('国产剧'))
 })
 
 test('six physical files show real range and total size', () => {
@@ -72,8 +74,15 @@ test('global settings hide fixed dedup policy controls and pause status polling 
   ]) assert(!source.includes(label), `unexpected visible setting: ${label}`)
   assert.match(source, /!editorOpen\.value && !settingsDialog\.value/)
   assert.match(source, /global-settings__progress--idle/)
-  assert.match(source, /v-model="channelDedupDraft\.priority_groups" :value="option\.name"/)
+  assert.match(source, /v-model="channelDedupDraft\.priority_groups" :items="priorityGroupOptions"/)
+  assert.match(source, /过滤优先级规则/)
   assert(!source.includes('国产剧仅下载 4K 及以上'))
+})
+
+test('shared approval record summaries omit media category and ignored-history alert', async () => {
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert(!source.includes('媒体类别：{{ row.media_category'))
+  assert(!source.includes('state.history_sync?.ignored'))
 })
 
 test('timezone and subtitle grace defaults to two days and supports disabling', () => {

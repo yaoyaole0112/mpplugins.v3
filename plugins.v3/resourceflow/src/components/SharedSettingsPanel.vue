@@ -228,9 +228,6 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
     <VAlert v-if="state.history_sync?.pending" type="warning" variant="tonal" density="compact">
       历史完成证据待同步：{{ state.history_sync.pending }} 条；同步确认前暂缓新增下载。
     </VAlert>
-    <VAlert v-if="state.history_sync?.ignored" type="info" variant="tonal" density="compact">
-      有 {{ state.history_sync.ignored }} 条历史证据无法核验，已跳过，不参与重复判定。
-    </VAlert>
     <template v-if="mode === 'settings'">
     <VAlert v-if="state.https_listener_error" type="warning" variant="tonal" density="compact">
       {{ state.https_listener_error }}
@@ -314,7 +311,6 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
           <span v-if="row.slow_cancel_at">低速处理：{{ timestamp(row.slow_cancel_at) }}</span>
           <span v-if="row.timeout_at">超时处理：{{ timestamp(row.timeout_at) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
-          <span>媒体类别：{{ row.media_category || '-' }}</span>
         </div>
         <p v-if="row.phase === 'released'" class="shared-settings__release-reason text-body-2">
           释放原因：{{ row.release_reason || '旧版本记录未保存具体释放原因，无法追溯' }}。未完成文件占位已释放，已完成文件记录保留。
@@ -355,7 +351,6 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         <div class="shared-settings__meta shared-settings__claim-meta text-caption">
           <span>下载时间：{{ timestamp(row.created) }}</span><span>最近更新：{{ timestamp(row.updated) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
-          <span>媒体类别：{{ row.media_category || '-' }}</span>
           <span class="shared-settings__claim-owner">下载方：{{ row.label || '-' }}</span>
         </div>
         <div class="shared-settings__ids">
@@ -386,7 +381,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 .shared-settings__grid--switches { align-items: center; }
 .shared-settings__grid--identity { padding-block-start: 2px; }
 .shared-settings__credentials { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 12px 24px; min-inline-size: 0; }
-.shared-settings__grid--token { padding-block-start: 2px; }
+.shared-settings__grid--token { grid-template-columns: minmax(0, 1fr); padding-block-start: 2px; }
 .shared-settings--compact { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .shared-settings__grid--coordinator :deep(textarea) { overflow-wrap: anywhere; word-break: break-word; }
 .shared-settings__instance :deep(input) { font-family: monospace; font-size: 11px; }

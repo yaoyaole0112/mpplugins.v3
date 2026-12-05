@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from app.application.rules import RuleHelper
+from app.application.classification.reference import classification_category_resolver_snapshot
 from app.modules.filter import FilterModule
 from app.domain.context import MediaInfo, TorrentInfo
 from app.schemas.types import MediaType
@@ -93,7 +94,16 @@ def evaluate(
         classified_media = classify_media(media)
         media_type = str(getattr(getattr(classified_media, "type", None), "value",
                                  getattr(classified_media, "type", "")) or "")
-        category = str(getattr(classified_media, "category", "") or "")
+        try:
+            category_result = classification_category_resolver_snapshot().resolve_media(classified_media)
+            category = (
+                "/".join(category_result.path or [])
+                if category_result.state in {"resolved", "legacy"} else ""
+            )
+        except Exception:
+            category = ""
+        if not category:
+            category = str(getattr(classified_media, "category", "") or "")
         media_kind = {"电视剧": "tv", "tv": "tv", "电影": "movie", "movie": "movie"}.get(media_type.lower())
         selected_names = sorted(set(selected_groups.values()))
         if not selected_names:

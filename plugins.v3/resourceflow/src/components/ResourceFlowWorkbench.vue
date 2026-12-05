@@ -1030,7 +1030,7 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
             </div>
           </section>
           <section class="global-settings__section">
-            <h3><VIcon icon="mdi-filter-check-outline" />选种与去重</h3>
+            <h3><VIcon icon="mdi-filter-check-outline" />过滤优先级规则</h3>
             <div class="global-settings__grid global-settings__selection">
               <VSwitch v-model="settingsDraft.global_torrent_blacklist_enabled" label="种子黑名单"
                 hint="开启共享下载审批的任务站点之间，按完整种子名称排重"
@@ -1042,14 +1042,12 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
             <template v-if="sharedHost">
               <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
               <p class="text-body-2 text-medium-emphasis">
-                勾选规则组即可；协调端会按 MoviePilot 识别出的媒体类型和类别自动应用适用规则。
+                选择规则组即可；协调端会按 MoviePilot 识别出的媒体类型和整理类别自动应用适用规则。
               </p>
-              <div v-if="priorityGroupOptions.length" class="global-settings__priority-list">
-                <VCheckbox v-for="option in priorityGroupOptions" :key="option.name"
-                  v-model="channelDedupDraft.priority_groups" :value="option.name"
-                  :label="option.name" :hint="[option.media_type, option.category].filter(Boolean).join(' / ') || '全部媒体类别'"
-                  persistent-hint color="primary" density="compact" hide-details="auto" />
-              </div>
+              <VSelect v-if="priorityGroupOptions.length"
+                v-model="channelDedupDraft.priority_groups" :items="priorityGroupOptions"
+                item-title="name" item-value="name" label="MoviePilot 优先级规则组"
+                multiple chips closable-chips density="comfortable" hide-details />
               <div v-if="priorityGroupOptions.some(option => channelDedupDraft.priority_groups.includes(option.name))"
                 class="global-settings__priority-modes">
                 <VSelect v-for="option in priorityGroupOptions.filter(item => channelDedupDraft.priority_groups.includes(item.name))"
@@ -1404,6 +1402,13 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
   min-inline-size: 0;
 }
 
+.global-settings__priority-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  min-inline-size: 0;
+}
+
 .global-settings__attributes > * {
   flex: 0 0 auto;
 }
@@ -1469,6 +1474,7 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
 
 @container global-settings (min-width: 480px) {
   .global-settings__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .global-settings__selection { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @container global-settings (min-width: 800px) {
@@ -1478,13 +1484,14 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
 }
 
 @container global-settings (min-width: 480px) {
-  .global-settings__selection-policy { grid-column: 1 / -1; max-inline-size: 32rem; }
+  .global-settings__selection-policy { max-inline-size: 32rem; }
 }
 
 @container global-settings (max-width: 479px) {
   .global-settings__section { gap: 12px; padding-block: 12px; }
   .global-settings__grid { gap: 12px; }
   .global-settings__selection-policy { inline-size: 100%; }
+  .global-settings__priority-modes { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 599px) {

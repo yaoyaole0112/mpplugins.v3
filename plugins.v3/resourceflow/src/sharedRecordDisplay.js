@@ -20,7 +20,6 @@ export function episodeLabel(row) {
 
 export function releaseDetails(row) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认']
-  if (row.media_category) identity.push(row.media_category)
   if (Number.isInteger(row.priority_level)) identity.push(`命中 P${row.priority_level}`)
   const specs = Object.entries(specLabels).flatMap(([key, label]) => {
     const value = row.specs?.[key]

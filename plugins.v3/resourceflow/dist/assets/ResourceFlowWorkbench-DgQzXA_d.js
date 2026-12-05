@@ -1249,7 +1249,6 @@ function episodeLabel(row) {
 
 function releaseDetails(row) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认'];
-  if (row.media_category) identity.push(row.media_category);
   if (Number.isInteger(row.priority_level)) identity.push(`命中 P${row.priority_level}`);
   const specs = Object.entries(specLabels).flatMap(([key, label]) => {
     const value = row.specs?.[key];
@@ -1698,21 +1697,8 @@ return (_ctx, _cache) => {
           _: 1
         }))
       : _createCommentVNode$1("", true),
-    (state.value.history_sync?.ignored)
-      ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
-          key: 4,
-          type: "info",
-          variant: "tonal",
-          density: "compact"
-        }, {
-          default: _withCtx$1(() => [
-            _createTextVNode$1(" 有 " + _toDisplayString$1(state.value.history_sync.ignored) + " 条历史证据无法核验，已跳过，不参与重复判定。 ", 1)
-          ]),
-          _: 1
-        }))
-      : _createCommentVNode$1("", true),
     (__props.mode === 'settings')
-      ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 5 }, [
+      ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 4 }, [
           (state.value.https_listener_error)
             ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
                 key: 0,
@@ -1865,7 +1851,7 @@ return (_ctx, _cache) => {
             ])
           ])
         ], 64))
-      : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 6 }, [
+      : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 5 }, [
           (activeFilter.value)
             ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_9$1, [
                 _createVNode$1(_component_VTextField, {
@@ -1957,8 +1943,7 @@ return (_ctx, _cache) => {
                       (row.timeout_at)
                         ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_20$1, "超时处理：" + _toDisplayString$1(timestamp(row.timeout_at)), 1))
                         : _createCommentVNode$1("", true),
-                      _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
-                      _createElementVNode$1("span", null, "媒体类别：" + _toDisplayString$1(row.media_category || '-'), 1)
+                      _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1)
                     ]),
                     (row.phase === 'released')
                       ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_21$1, " 释放原因：" + _toDisplayString$1(row.release_reason || '旧版本记录未保存具体释放原因，无法追溯') + "。未完成文件占位已释放，已完成文件记录保留。 ", 1))
@@ -2019,7 +2004,6 @@ return (_ctx, _cache) => {
                         _createElementVNode$1("span", null, "下载时间：" + _toDisplayString$1(timestamp(row.created)), 1),
                         _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                         _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
-                        _createElementVNode$1("span", null, "媒体类别：" + _toDisplayString$1(row.media_category || '-'), 1),
                         _createElementVNode$1("span", _hoisted_34$1, "下载方：" + _toDisplayString$1(row.label || '-'), 1)
                       ]),
                       _createElementVNode$1("div", _hoisted_35$1, [
@@ -2049,7 +2033,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-bc7d7c24"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-7b23917b"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 
@@ -2143,21 +2127,17 @@ const _hoisted_59 = {
 const _hoisted_60 = { class: "global-settings__section" };
 const _hoisted_61 = { class: "global-settings__grid global-settings__selection" };
 const _hoisted_62 = {
-  key: 0,
-  class: "global-settings__priority-list"
-};
-const _hoisted_63 = {
   key: 1,
   class: "global-settings__priority-modes"
 };
+const _hoisted_63 = { class: "global-settings__section" };
 const _hoisted_64 = { class: "global-settings__section" };
-const _hoisted_65 = { class: "global-settings__section" };
-const _hoisted_66 = { class: "global-settings__grid global-settings__aliases" };
-const _hoisted_67 = { class: "global-settings__footer" };
-const _hoisted_68 = { class: "global-settings__footer-group" };
-const _hoisted_69 = ["data-tone"];
-const _hoisted_70 = { class: "global-settings__footer-group" };
-const _hoisted_71 = { class: "channel-dedup__tab-content" };
+const _hoisted_65 = { class: "global-settings__grid global-settings__aliases" };
+const _hoisted_66 = { class: "global-settings__footer" };
+const _hoisted_67 = { class: "global-settings__footer-group" };
+const _hoisted_68 = ["data-tone"];
+const _hoisted_69 = { class: "global-settings__footer-group" };
+const _hoisted_70 = { class: "channel-dedup__tab-content" };
 
 const {computed,inject,onMounted,onUnmounted,ref,watch} = await importShared('vue');
 
@@ -3835,7 +3815,7 @@ return (_ctx, _cache) => {
                 _createElementVNode("section", _hoisted_60, [
                   _createElementVNode("h3", null, [
                     _createVNode(_component_VIcon, { icon: "mdi-filter-check-outline" }),
-                    _cache[111] || (_cache[111] = _createTextVNode("选种与去重", -1))
+                    _cache[111] || (_cache[111] = _createTextVNode("过滤优先级规则", -1))
                   ]),
                   _createElementVNode("div", _hoisted_61, [
                     _createVNode(_component_VSwitch, {
@@ -3861,27 +3841,25 @@ return (_ctx, _cache) => {
                   (sharedHost.value)
                     ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
                         _cache[113] || (_cache[113] = _createElementVNode("h4", { class: "text-subtitle-2" }, "MoviePilot 优先级规则组", -1)),
-                        _cache[114] || (_cache[114] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 勾选规则组即可；协调端会按 MoviePilot 识别出的媒体类型和类别自动应用适用规则。 ", -1)),
+                        _cache[114] || (_cache[114] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 选择规则组即可；协调端会按 MoviePilot 识别出的媒体类型和整理类别自动应用适用规则。 ", -1)),
                         (priorityGroupOptions.value.length)
-                          ? (_openBlock(), _createElementBlock("div", _hoisted_62, [
-                              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value, (option) => {
-                                return (_openBlock(), _createBlock(_component_VCheckbox, {
-                                  key: option.name,
-                                  modelValue: channelDedupDraft.value.priority_groups,
-                                  "onUpdate:modelValue": _cache[29] || (_cache[29] = $event => ((channelDedupDraft.value.priority_groups) = $event)),
-                                  value: option.name,
-                                  label: option.name,
-                                  hint: [option.media_type, option.category].filter(Boolean).join(' / ') || '全部媒体类别',
-                                  "persistent-hint": "",
-                                  color: "primary",
-                                  density: "compact",
-                                  "hide-details": "auto"
-                                }, null, 8, ["modelValue", "value", "label", "hint"]))
-                              }), 128))
-                            ]))
+                          ? (_openBlock(), _createBlock(_component_VSelect, {
+                              key: 0,
+                              modelValue: channelDedupDraft.value.priority_groups,
+                              "onUpdate:modelValue": _cache[29] || (_cache[29] = $event => ((channelDedupDraft.value.priority_groups) = $event)),
+                              items: priorityGroupOptions.value,
+                              "item-title": "name",
+                              "item-value": "name",
+                              label: "MoviePilot 优先级规则组",
+                              multiple: "",
+                              chips: "",
+                              "closable-chips": "",
+                              density: "comfortable",
+                              "hide-details": ""
+                            }, null, 8, ["modelValue", "items"]))
                           : _createCommentVNode("", true),
                         (priorityGroupOptions.value.some(option => channelDedupDraft.value.priority_groups.includes(option.name)))
-                          ? (_openBlock(), _createElementBlock("div", _hoisted_63, [
+                          ? (_openBlock(), _createElementBlock("div", _hoisted_62, [
                               (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value.filter(item => channelDedupDraft.value.priority_groups.includes(item.name)), (option) => {
                                 return (_openBlock(), _createBlock(_component_VSelect, {
                                   key: `mode-${option.name}`,
@@ -3910,7 +3888,7 @@ return (_ctx, _cache) => {
                       ], 64))
                     : _createCommentVNode("", true)
                 ]),
-                _createElementVNode("section", _hoisted_64, [
+                _createElementVNode("section", _hoisted_63, [
                   _createElementVNode("h3", null, [
                     _createVNode(_component_VIcon, { icon: "mdi-shield-link-variant-outline" }),
                     _cache[115] || (_cache[115] = _createTextVNode("共享下载审批", -1))
@@ -3930,12 +3908,12 @@ return (_ctx, _cache) => {
                       }, null, 8, ["api", "plugin-base"]))
                     : _createCommentVNode("", true)
                 ]),
-                _createElementVNode("section", _hoisted_65, [
+                _createElementVNode("section", _hoisted_64, [
                   _createElementVNode("h3", null, [
                     _createVNode(_component_VIcon, { icon: "mdi-tag-multiple-outline" }),
                     _cache[116] || (_cache[116] = _createTextVNode("规范媒体身份绑定", -1))
                   ]),
-                  _createElementVNode("div", _hoisted_66, [
+                  _createElementVNode("div", _hoisted_65, [
                     _createVNode(_component_VTextarea, {
                       modelValue: channelDedupDraft.value.identity_aliases,
                       "onUpdate:modelValue": _cache[34] || (_cache[34] = $event => ((channelDedupDraft.value.identity_aliases) = $event)),
@@ -3967,8 +3945,8 @@ return (_ctx, _cache) => {
               ]),
               _: 1
             }),
-            _createElementVNode("footer", _hoisted_67, [
-              _createElementVNode("div", _hoisted_68, [
+            _createElementVNode("footer", _hoisted_66, [
+              _createElementVNode("div", _hoisted_67, [
                 (settingsTestFeedback.value)
                   ? (_openBlock(), _createElementBlock("div", {
                       key: 0,
@@ -3981,7 +3959,7 @@ return (_ctx, _cache) => {
                         size: "18"
                       }, null, 8, ["icon"]),
                       _createElementVNode("span", null, _toDisplayString(settingsTestFeedback.value.message), 1)
-                    ], 8, _hoisted_69))
+                    ], 8, _hoisted_68))
                   : _createCommentVNode("", true),
                 _createVNode(_component_VTooltip, { text: "测试审批连接" }, {
                   activator: _withCtx(({ props: tip }) => [
@@ -4022,7 +4000,7 @@ return (_ctx, _cache) => {
                   _: 1
                 })
               ]),
-              _createElementVNode("div", _hoisted_70, [
+              _createElementVNode("div", _hoisted_69, [
                 _createVNode(_component_VBtn, {
                   variant: "text",
                   disabled: saving.value || sharedSettingsPanel.value?.busy,
@@ -4170,7 +4148,7 @@ return (_ctx, _cache) => {
                   ]),
                   _: 1
                 }, 8, ["modelValue"]),
-                _createElementVNode("div", _hoisted_71, [
+                _createElementVNode("div", _hoisted_70, [
                   (channelDedupDialog.value)
                     ? (_openBlock(), _createBlock(SharedSettingsPanel, {
                         key: 0,
@@ -4290,6 +4268,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-0d643062"]]);
+const ResourceFlowWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-d95d5ae0"]]);
 
 export { ResourceFlowWorkbench as R };

@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.domain.context import MediaInfo, TorrentInfo
 from app.schemas.types import MediaType
@@ -28,6 +28,14 @@ class PriorityRuleTests(unittest.TestCase):
             patch.object(priority_rules.RuleHelper, "get_rule_group_by_media", return_value=[group]),
             patch.object(priority_rules.FilterModule, "init_module"),
             patch.object(priority_rules.FilterModule, "filter_torrents", new=filter_torrents),
+            patch.object(
+                priority_rules.classification_category_resolver_snapshot,
+                return_value=SimpleNamespace(
+                    resolve_media=Mock(return_value=SimpleNamespace(
+                        path=["电视节目", "综艺"], state="resolved",
+                    ))
+                ),
+            ),
         ):
             result = priority_rules.evaluate(
                 selected_groups={"电视剧|动漫": "Anime"},
@@ -38,6 +46,7 @@ class PriorityRuleTests(unittest.TestCase):
         self.assertTrue(result["matched"], result)
         self.assertEqual(result["priority"], 1)
         self.assertEqual(result["group"], "Anime")
+        self.assertEqual(result["category"], "电视节目/综艺")
 
 
 if __name__ == "__main__":
