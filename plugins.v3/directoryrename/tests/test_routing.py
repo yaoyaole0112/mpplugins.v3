@@ -320,6 +320,21 @@ class HookTests(unittest.TestCase):
         self.assertEqual(result, defaults.LIBRARY_TV_TEMPLATE)
         self.assertIsNone(self.state.target.get())
 
+    def test_handler_boundary_reads_target_path_from_planning_input(self):
+        planning_input = SimpleNamespace(
+            target_storage=STORAGE,
+            target_path=SHARE,
+            media_type=MediaType.TV,
+        )
+        result = self.handler_module.TransHandler().plan_transfer(
+            planning_input,
+            target_storage=STORAGE,
+            target_path=None,
+            media_type=MediaType.TV,
+        )
+        self.assertEqual(result, defaults.SHARE_TEMPLATE)
+        self.assertIsNone(self.state.target.get())
+
     def test_hot_reload_reattaches_missing_handler_boundary_hook(self):
         previous_wrapper = self.handler_module.TransHandler.plan_transfer
         self.handler_module.TransHandler.plan_transfer = self.native_handler_plan

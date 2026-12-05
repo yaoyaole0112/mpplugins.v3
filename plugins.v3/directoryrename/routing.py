@@ -118,18 +118,27 @@ def _install_handler_plan_scope(handler, state):
             return original(*args, **kwargs)
         arguments = handler_plan_signature.bind(*args, **kwargs).arguments
         planning_input = arguments.get("planning_input")
+        active_target = state.target.get()
         source = getattr(planning_input, "source_fileitem", None)
         storage = (
             arguments.get("target_storage")
             or getattr(planning_input, "target_storage", None)
             or (source.get("storage") if isinstance(source, dict) else None)
+            or (active_target[0] if active_target else None)
             or "local"
         )
-        path = arguments.get("target_path")
+        path = (
+            arguments.get("target_path")
+            or getattr(planning_input, "target_path", None)
+            or (active_target[1] if active_target else None)
+        )
         media_type = (
             arguments.get("media_type")
             or getattr(planning_input, "media_type", None)
+            or (active_target[3] if active_target else None)
         )
+        if path is None:
+            return original(*args, **kwargs)
         token = state.target.set((storage, path, rules, media_type))
         try:
             return original(*args, **kwargs)
