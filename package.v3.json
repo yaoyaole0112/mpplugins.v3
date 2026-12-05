@@ -93,7 +93,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.94",
+    "version": "1.0.95",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -101,6 +101,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.95": "修复共享审批记录的 MoviePilot 媒体类别丢失：传递有效分类路径给协调端，避免综艺、国产剧等被回退显示为其他剧；优先级规则未命中仅显示简短提示，不再展开逐档原因。",
       "v1.0.94": "修正共享申请记录展示：标题摘要不再混入媒体类别与命中档位，详情在站点后依次显示媒体类别和命中 P 档；MoviePilot 优先级未命中时给出具体档位及未满足条件；调整私网协调端设置布局与状态单行显示。",
       "v1.0.93": "媒体类别改用 MoviePilot 有效整理分类解析，避免综艺等错误显示为其他剧；简化审批记录摘要并移除旧证据跳过提示；全局设置改为优先级规则多选下拉并整理豆瓣策略和仲裁模式布局。",
       "v1.0.92": "修复共享客户端错误校验本机 MoviePilot 优先级规则组；规则组由协调端统一提供和评估。",

@@ -1224,6 +1224,11 @@ class SharedResourceMixin:
                 media_type_name = {"tv": "电视剧", "movie": "电影"}.get(media_kind)
                 if media_type_name:
                     media_source = getattr(media, "media_source", None)
+                    classified_category = self._mp_media_category(
+                        media, str(getattr(media, "title", "") or item["path"])
+                    ) or ""
+                    canonical_category = classified_category.partition(":")[2]
+                    category_label = canonical_category.rsplit("/", 1)[-1]
                     candidate["priority_context"] = {
                         "type": media_type_name,
                         "title": str(getattr(media, "title", "") or "")[:200],
@@ -1232,11 +1237,12 @@ class SharedResourceMixin:
                         "tmdb_id": self._mp_tmdb_id(media),
                         "media_id": str(getattr(media, "media_id", "") or "")[:64],
                         "media_source": str(getattr(media_source, "value", media_source) or "")[:40],
-                        "category": str(getattr(media, "category", "") or "")[:200],
-                        "library_category": str(getattr(media, "library_category", "") or "")[:200],
+                        "category": canonical_category[:200],
+                        "library_category": canonical_category[:200],
                         "metadata_category": str(getattr(media, "metadata_category", "") or "")[:200],
+                        "canonical_category": canonical_category[:300],
                     }
-                    candidate["media_category"] = str(getattr(media, "category", "") or "")[:200]
+                    candidate["media_category"] = category_label[:120]
             if getattr(self, "_channel_dedup_priority_groups", {}) and not candidate.get("priority_context"):
                 reason = reason or "MoviePilot 未提供协调端优先级评估所需的媒体上下文"
             if (not reason and candidate.get("media_source") == "douban"

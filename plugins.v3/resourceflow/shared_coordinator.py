@@ -338,7 +338,7 @@ class CoordinatorStore:
                     priority_order=result["order"],
                     priority_fingerprint=result["fingerprint"],
                     priority_level=result["priority"],
-                    media_category=result.get("category", ""),
+                    media_category=item.get("media_category") or result.get("category", ""),
                     arbitration_mode=self.policy["priority_modes"].get(result["group"], "strict_upgrade"),
                 )
                 evaluated.append(item)
@@ -815,7 +815,7 @@ class CoordinatorStore:
         if priority_context is not None:
             allowed_context = {
                 "type", "title", "en_title", "year", "tmdb_id", "media_id", "media_source",
-                "category", "library_category", "metadata_category",
+                "category", "library_category", "metadata_category", "canonical_category",
             }
             if not isinstance(priority_context, dict) or set(priority_context) - allowed_context:
                 raise SharedError("优先级媒体上下文无效")
