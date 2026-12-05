@@ -72,6 +72,14 @@ def parse_rules(raw: str) -> tuple[Rule, ...]:
 
 
 def select_template(rules, storage, path, media_type, same_storage=None):
+    rule = select_rule(rules, storage, path, media_type, same_storage)
+    kind = {"电影": "movie", "电视剧": "tv"}.get(
+        getattr(media_type, "value", media_type)
+    )
+    return getattr(rule, kind) if rule else None
+
+
+def select_rule(rules, storage, path, media_type, same_storage=None):
     kind = {"电影": "movie", "电视剧": "tv"}.get(
         getattr(media_type, "value", media_type)
     )
@@ -90,19 +98,20 @@ def select_template(rules, storage, path, media_type, same_storage=None):
         if storage_matches and (
             target == rule.path or rule.path in target.parents
         ):
-            template = getattr(rule, kind)
-            if template:
-                return template
+            if getattr(rule, kind):
+                return rule
     return None
 
 
-def install_hooks(handler_module, filemanager_module, same_storage=None):
+def install_hooks(handler_module, filemanager_module, same_storage=None, log=None):
     """Keep one shared state across hot reloads and third-party wrapper chains."""
     with _INSTALL_LOCK:
         existing = getattr(handler_module, _STATE_ATTRIBUTE, None)
         if existing is not None:
             if same_storage is not None:
                 existing.same_storage = same_storage
+            if log is not None:
+                existing.log = log
             return existing
 
         handler = handler_module.TransHandler
@@ -123,6 +132,7 @@ def install_hooks(handler_module, filemanager_module, same_storage=None):
             rules=(),
             owner=None,
             same_storage=same_storage,
+            log=log,
             target=ContextVar("directory_rename_target", default=None),
             lookup=ContextVar("directory_rename_lookup", default=None),
         )
@@ -137,12 +147,24 @@ def install_hooks(handler_module, filemanager_module, same_storage=None):
                 storage, path, rules = target
 
                 def resolve(media_type):
-                    return (
-                        select_template(
-                            rules, storage, path, media_type, state.same_storage
-                        )
-                        or value(media_type)
+                    rule = select_rule(
+                        rules, storage, path, media_type, state.same_storage
                     )
+                    media_name = getattr(media_type, "value", media_type)
+                    if rule:
+                        if state.log:
+                            state.log.info(
+                                f"目标目录命名命中规则“{rule.name}”："
+                                f"存储={storage}，目录={path}，类型={media_name}"
+                            )
+                        kind = {"电影": "movie", "电视剧": "tv"}[media_name]
+                        return getattr(rule, kind)
+                    if state.log:
+                        state.log.warning(
+                            f"目标目录命名未命中规则，回退全局模板："
+                            f"存储={storage}，目录={path}，类型={media_name}"
+                        )
+                    return value(media_type)
 
                 return resolve
 

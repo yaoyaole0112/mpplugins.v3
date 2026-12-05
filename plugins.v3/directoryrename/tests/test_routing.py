@@ -305,6 +305,21 @@ class HookTests(unittest.TestCase):
     def test_planning_receives_selected_template(self):
         self.assertEqual(self.plan(), defaults.LIBRARY_TV_TEMPLATE)
 
+    def test_custom_share_template_is_used_for_manual_target(self):
+        template = (
+            "custom/{{title}}{% if miSubtitle %}.{{miSubtitle}}{% endif %}"
+            "{{fileExt}}"
+        )
+        self.state.rules = routing.parse_rules(json.dumps([
+            {
+                "name": "分享池自定义",
+                "storage": STORAGE,
+                "path": str(SHARE),
+                "tv": template,
+            }
+        ]))
+        self.assertEqual(self.plan(path=SHARE), template)
+
     def test_storage_alias_routes_stable_instance_id(self):
         self.state.same_storage = lambda actual, configured: (
             actual == "storage-115-instance" and configured == STORAGE

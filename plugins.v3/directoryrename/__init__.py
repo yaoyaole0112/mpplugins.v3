@@ -14,7 +14,7 @@ from .routing import install_hooks, parse_rules
 class DirectoryRename(_PluginBase):
     plugin_name = "目标目录重命名"
     plugin_desc = "按目标存储和目录为电影、电视剧选择独立重命名模板。"
-    plugin_version = "1.1.3"
+    plugin_version = "1.1.4"
     plugin_author = "helios"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot/v3/docs/images/moviepilot.png"
     plugin_config_prefix = "directoryrename_"
@@ -36,7 +36,10 @@ class DirectoryRename(_PluginBase):
         from app.modules.filemanager import module, transhandler
 
         self._routing_state = install_hooks(
-            transhandler, module, same_storage=StorageHelper().is_same_storage
+            transhandler,
+            module,
+            same_storage=StorageHelper().is_same_storage,
+            log=logger,
         )
         self._routing_state.owner = self
         self._routing_state.rules = rules
