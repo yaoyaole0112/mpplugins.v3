@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import re
 from typing import Any
 
-from app.application.rules import RuleHelper
+from app.application.rules import RuleHelper, RuleParser
 from app.application.classification.reference import classification_category_resolver_snapshot
 from app.modules.filter import FilterModule
 from app.domain.context import MediaInfo, TorrentInfo
@@ -76,6 +77,159 @@ def selected_fingerprints(selected_groups: dict[str, str]) -> dict[str, str]:
     return result
 
 
+_RULE_LABELS = {
+    "4K": "4K/2160p",
+    "CNSUB": "中文字幕",
+    "HDR": "HDR",
+    "DV": "杜比视界",
+    "BLU": "蓝光",
+}
+
+
+def _rule_names(filter_module: FilterModule) -> dict[str, str]:
+    names = {key: str(value.get("name") or "") for key, value in filter_module.rule_set.items()}
+    try:
+        for rule in RuleHelper().get_custom_rules():
+            if getattr(rule, "id", None):
+                names[str(rule.id)] = str(getattr(rule, "name", "") or names.get(str(rule.id), ""))
+    except Exception:
+        pass
+    return names
+
+
+def _as_rule_tree(value):
+    if isinstance(value, (list, tuple)) or hasattr(value, "as_list"):
+        items = value.as_list() if hasattr(value, "as_list") else value
+        return [_as_rule_tree(item) for item in items]
+    return value
+
+
+def _failed_rule_detail(rule_id: str, torrent: TorrentInfo, media, filter_module: FilterModule, names: dict) -> str:
+    label = names.get(rule_id) or _RULE_LABELS.get(rule_id) or rule_id
+    rule = filter_module.rule_set.get(rule_id) or {}
+    matcher = getattr(filter_module, "_FilterModule__match_rule")
+    if matcher(torrent, rule_id, media):
+        return ""
+
+    reasons = []
+
+    content = f"{torrent.title} {torrent.description or ''} {' '.join(torrent.labels or [])}"
+    match_fields = rule.get("match") or []
+    if not isinstance(match_fields, list):
+        match_fields = [match_fields]
+    selected = []
+    for field in match_fields:
+        value = getattr(torrent, field, None)
+        if isinstance(value, list):
+            selected.extend(str(item) for item in value if item)
+        elif value:
+            selected.append(str(value))
+    if selected:
+        content = " ".join(selected)
+
+    includes = rule.get("include") or []
+    if not isinstance(includes, list):
+        includes = [includes]
+    try:
+        if includes and not any(re.search(str(pattern), content, re.IGNORECASE) for pattern in includes):
+            field_names = {
+                "title": "标题", "description": "简介", "labels": "标签",
+                "subtitle": "副标题", "enclosure": "种子文件名",
+            }
+            search_fields = "、".join(dict.fromkeys(
+                field_names.get(str(field), str(field)) for field in (match_fields or ["title", "description", "labels"])
+            ))
+            reasons.append(f"未匹配包含关键词（搜索字段：{search_fields}）")
+    except re.error:
+        reasons.append("包含条件正则无效")
+
+    excludes = rule.get("exclude") or []
+    if not isinstance(excludes, list):
+        excludes = [excludes]
+    try:
+        if any(re.search(str(pattern), content, re.IGNORECASE) for pattern in excludes):
+            reasons.append("命中排除关键词")
+    except re.error:
+        reasons.append("排除条件正则无效")
+
+    if rule.get("size_range") and not filter_module._FilterModule__match_size(torrent, rule["size_range"]):
+        reasons.append(f"大小不符合 {rule['size_range']} MB")
+    if rule.get("seeders") and torrent.seeders < int(rule["seeders"]):
+        reasons.append(f"做种数 {torrent.seeders} 低于 {rule['seeders']}")
+    factor = rule.get("downloadvolumefactor")
+    if factor is not None and torrent.downloadvolumefactor != factor:
+        reasons.append(f"促销倍率 {torrent.downloadvolumefactor} 不等于 {factor}")
+    publish_time = rule.get("publish_time")
+    if publish_time:
+        from app.modules.filter import _parse_publish_time
+
+        minutes = torrent.pub_minutes()
+        bounds = _parse_publish_time(str(publish_time))
+        if len(bounds) == 1 and minutes < bounds[0]:
+            reasons.append(f"发布时间不足 {bounds[0]:g} 分钟")
+        elif len(bounds) > 1 and not bounds[0] <= minutes <= bounds[1]:
+            reasons.append(f"发布时间不在 {bounds[0]:g}-{bounds[1]:g} 分钟内")
+
+    detail = "、".join(dict.fromkeys(reasons)) or "未满足该规则条件"
+    return f"{label}未命中（{detail}）"
+
+
+def _failed_expression_details(tree, torrent: TorrentInfo, media, filter_module: FilterModule, names: dict) -> list[str]:
+    matcher = getattr(filter_module, "_FilterModule__match_group")
+
+    def visit(node):
+        if not isinstance(node, list):
+            detail = _failed_rule_detail(str(node), torrent, media, filter_module, names)
+            return [detail] if detail else []
+        if not node:
+            return []
+        if len(node) == 1:
+            return visit(node[0])
+        if node[0] == "not":
+            child = node[1] if len(node) == 2 else node[1:]
+            if matcher(torrent, child, media):
+                atoms = _tree_atoms(child)
+                return [f"排除规则 {names.get(atom) or _RULE_LABELS.get(atom) or atom} 命中" for atom in atoms[:3]]
+            return []
+        if len(node) >= 3 and node[1] == "and":
+            return visit(node[0]) + visit(node[2:])
+        if len(node) >= 3 and node[1] == "or":
+            if matcher(torrent, node, media):
+                return []
+            return visit(node[0]) + visit(node[2:])
+        return []
+
+    return visit(tree)
+
+
+def _tree_atoms(tree) -> list[str]:
+    if isinstance(tree, list):
+        return [atom for item in tree for atom in _tree_atoms(item)]
+    return [] if tree in {"and", "or", "not"} else [str(tree)]
+
+
+def _priority_miss_reason(group, torrent: TorrentInfo, media, filter_module: FilterModule) -> str:
+    parser = RuleParser()
+    names = _rule_names(filter_module)
+    tier_reasons = []
+    for index, expression in enumerate(str(getattr(group, "rule_string", "") or "").split(">"), start=1):
+        expression = expression.strip()
+        if not expression:
+            continue
+        try:
+            tree = _as_rule_tree(parser.parse(expression))
+            if isinstance(tree, list) and len(tree) == 1:
+                tree = tree[0]
+            if getattr(filter_module, "_FilterModule__match_group")(torrent, tree, media):
+                break
+            details = _failed_expression_details(tree, torrent, media, filter_module, names)
+        except Exception:
+            details = []
+        detail = "；".join(dict.fromkeys(details)) or "未满足该档规则条件"
+        tier_reasons.append(f"P{index}：{detail}")
+    return "；".join(tier_reasons)[:500]
+
+
 def evaluate(
     *,
     selected_groups: dict[str, str],
@@ -123,6 +277,7 @@ def evaluate(
             str(getattr(group, "name", "") or "") for group in (applicable or [])
         }
         evaluations = []
+        miss_reasons = []
         for group in groups:
             selected_name = str(getattr(group, "name", "") or "")
             if selected_name not in applicable_names:
@@ -138,18 +293,32 @@ def evaluate(
             torrent = TorrentInfo(**torrent_fields)
             matched = filter_module.filter_torrents([selected_name], [torrent], classified_media)
             if not matched:
+                miss_reasons.append(
+                    _priority_miss_reason(group, torrent, classified_media, filter_module)
+                )
                 continue
             raw_order = getattr(matched[0], "pri_order", None)
             if type(raw_order) is int and 1 <= raw_order <= 100:
                 evaluations.append((raw_order, selected_name, fingerprint))
-        if not evaluations:
+        if not evaluations and not applicable_names:
             return {
                 "matched": False,
                 "group": "",
                 "fingerprint": "",
                 "media_type": media_kind,
                 "category": category,
-                "reason": "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
+                "reason": "已选 MoviePilot 优先级规则组均不适用于当前媒体类型/类别",
+            }
+        if not evaluations:
+            detail = "；".join(reason for reason in miss_reasons if reason)
+            suffix = f"；未命中原因：{detail}" if detail else ""
+            return {
+                "matched": False,
+                "group": "",
+                "fingerprint": "",
+                "media_type": media_kind,
+                "category": category,
+                "reason": f"未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则{suffix}",
             }
         # MoviePilot uses 100 for P1, 99 for P2, etc.; higher values are better.
         raw_order, selected_name, fingerprint = max(evaluations, key=lambda item: (item[0], item[1]))

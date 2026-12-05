@@ -2,7 +2,10 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import SharedRecordPagination from './SharedRecordPagination.vue'
 import { unwrapResponse } from '../utils'
-import { claimLinkSummary, releaseDetails, requestMediaSummaries, rejectionSummaries, uniqueRequestRows } from '../sharedRecordDisplay'
+import {
+  claimLinkSummary, releaseDetails, requestMediaCategory, requestMediaSummaries,
+  requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
+} from '../sharedRecordDisplay'
 
 const props = defineProps({
   api: { type: Object, required: true },
@@ -246,12 +249,22 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
       <VSwitch v-model="draft.https_listener" label="提供私网 HTTPS 审批入口"
         color="primary" density="compact" hide-details inset />
       <div v-if="draft.https_listener" class="shared-settings__grid shared-settings__grid--coordinator">
-        <VTextField :model-value="state.coordinator_authority_id || ''" label="共享账本 ID"
-          class="shared-settings__instance" readonly density="comfortable" hide-details />
+        <div class="shared-settings__coordinator-left">
+          <VTextField :model-value="state.coordinator_authority_id || ''" label="共享账本 ID"
+            class="shared-settings__instance" readonly density="comfortable" hide-details />
+          <VTextField v-model="draft.https_token" type="password" autocomplete="new-password"
+            :label="state.https_token_configured ? '本机私网审批密钥（已保存）' : '本机私网审批密钥'"
+            density="comfortable" hide-details />
+        </div>
         <VTextarea v-model="draft.https_peers" label="允许的私网设备"
-          hint="每行：实例 ID、账本所有者 ID、密钥指纹（空格分隔）" persistent-hint
-          rows="2" max-rows="6" density="comfortable" auto-grow />
+          hint="每行：实例 ID、账本所有者 ID、密钥指纹（空格分隔）"
+          rows="4" max-rows="4" density="comfortable" />
       </div>
+      <dl v-if="draft.https_listener" class="shared-settings__status shared-settings__status--inline">
+        <div><dt>协调端：</dt><dd>{{ state.host_coordinator ? state.coordinator_running ? '本机运行中' : '本机未运行' : '远端' }}</dd></div>
+        <div><dt>最近审批确认：</dt><dd>{{ timestamp(state.last_ok) }}</dd></div>
+        <div><dt>协调端规则版本：</dt><dd>{{ state.probe?.policy?.revision?.slice(0, 12) || '-' }}</dd></div>
+      </dl>
     </div>
     <div v-else class="shared-settings__grid shared-settings__grid--remote">
       <VTextField v-model="draft.https_host" label="协调端 Tailscale HTTPS 域名"
@@ -262,7 +275,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
     <VTextField v-if="!draft.host_coordinator" v-model="draft.https_proxy"
       label="私网审批 SOCKS5 代理（可选）" placeholder="socks5h://tailscale-resourceflow:1055"
       hint="仅本机访问协调端时使用；留空则直连" persistent-hint density="comfortable" hide-details="auto" />
-    <div class="shared-settings__credentials">
+    <div v-if="!draft.host_coordinator || !draft.https_listener" class="shared-settings__credentials">
       <div class="shared-settings__grid shared-settings__grid--token">
         <VTextField v-model="draft.https_token" type="password" autocomplete="new-password"
           :label="state.https_token_configured ? '本机私网审批密钥（已保存）' : '本机私网审批密钥'"
@@ -311,6 +324,8 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
           <span v-if="row.slow_cancel_at">低速处理：{{ timestamp(row.slow_cancel_at) }}</span>
           <span v-if="row.timeout_at">超时处理：{{ timestamp(row.timeout_at) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
+          <span v-if="requestMediaCategory(row)">媒体类别：{{ requestMediaCategory(row) }}</span>
+          <span v-if="requestPriorityLevels(row)">命中档位：{{ requestPriorityLevels(row) }}</span>
         </div>
         <p v-if="row.phase === 'released'" class="shared-settings__release-reason text-body-2">
           释放原因：{{ row.release_reason || '旧版本记录未保存具体释放原因，无法追溯' }}。未完成文件占位已释放，已完成文件记录保留。
@@ -351,6 +366,8 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         <div class="shared-settings__meta shared-settings__claim-meta text-caption">
           <span>下载时间：{{ timestamp(row.created) }}</span><span>最近更新：{{ timestamp(row.updated) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
+          <span v-if="row.media_category">媒体类别：{{ row.media_category }}</span>
+          <span v-if="Number.isInteger(row.priority_level)">命中档位：P{{ row.priority_level }}</span>
           <span class="shared-settings__claim-owner">下载方：{{ row.label || '-' }}</span>
         </div>
         <div class="shared-settings__ids">
@@ -380,6 +397,11 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 .shared-settings__subsection { display: grid; gap: 16px; min-inline-size: 0; }
 .shared-settings__grid--switches { align-items: center; }
 .shared-settings__grid--identity { padding-block-start: 2px; }
+.shared-settings__coordinator-left { display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 8px; min-inline-size: 0; }
+.shared-settings__grid--coordinator :deep(.v-input) { min-inline-size: 0; }
+.shared-settings__grid--coordinator :deep(.v-input__control),
+.shared-settings__grid--coordinator :deep(.v-field),
+.shared-settings__grid--coordinator :deep(.v-field__field) { block-size: 100%; }
 .shared-settings__credentials { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 12px 24px; min-inline-size: 0; }
 .shared-settings__grid--token { grid-template-columns: minmax(0, 1fr); padding-block-start: 2px; }
 .shared-settings--compact { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -414,6 +436,17 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 }
 .shared-settings--compact .shared-settings__status dt { flex-shrink: 0; }
 .shared-settings--compact .shared-settings__status dd { text-align: start; }
+.shared-settings--compact .shared-settings__status--inline {
+  flex-wrap: nowrap;
+  gap: 8px 0;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.shared-settings--compact .shared-settings__status--inline > div {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
 @container shared-panel (min-width: 480px) {
   .shared-settings__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .shared-settings--compact .shared-settings__status { grid-template-columns: none; }
@@ -421,8 +454,11 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 @container shared-panel (min-width: 920px) {
   .shared-settings__grid--identity { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .shared-settings__grid--coordinator { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); }
+  .shared-settings__grid--coordinator > :deep(.v-input) { min-block-size: 120px; }
+  .shared-settings__coordinator-left { grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .shared-settings__credentials { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .shared-settings--compact .shared-settings__status { justify-content: flex-start; }
+  .shared-settings--compact .shared-settings__status--inline { inline-size: 100%; }
 }
 .shared-settings__records { min-inline-size: 0; }
 .shared-settings__record > * { margin-inline-start: 0; }
@@ -467,6 +503,8 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
   .shared-settings__meta { flex-direction: column; align-items: flex-start; gap: 4px; }
   .shared-settings__media-summary { font-size: 15px; }
   .shared-settings__status dd { margin-inline-start: auto; }
+  .shared-settings--compact .shared-settings__status--inline { flex-wrap: nowrap; }
+  .shared-settings--compact .shared-settings__status--inline > div { flex-wrap: nowrap; white-space: nowrap; }
 }
 @container shared-panel (max-width: 479px) {
   .shared-settings--compact { gap: 10px; }

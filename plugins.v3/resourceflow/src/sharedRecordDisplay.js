@@ -20,13 +20,26 @@ export function episodeLabel(row) {
 
 export function releaseDetails(row) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认']
-  if (Number.isInteger(row.priority_level)) identity.push(`命中 P${row.priority_level}`)
   const specs = Object.entries(specLabels).flatMap(([key, label]) => {
     const value = row.specs?.[key]
     if (value === undefined || value === null || value === '') return []
     return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? `${value} FPS` : value}`]
   })
   return [...identity.filter(Boolean), ...specs].join(' · ')
+}
+
+function uniqueMediaValues(row, key, format = value => value) {
+  const values = (row.files || []).map(file => file?.[key]).filter(value => value !== undefined && value !== null && value !== '')
+  if (!values.length && row[key] !== undefined && row[key] !== null && row[key] !== '') values.push(row[key])
+  return [...new Set(values.map(format))].filter(Boolean).join('、')
+}
+
+export function requestMediaCategory(row) {
+  return uniqueMediaValues(row, 'media_category')
+}
+
+export function requestPriorityLevels(row) {
+  return uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '')
 }
 
 export function requestMediaSummaries(row) {

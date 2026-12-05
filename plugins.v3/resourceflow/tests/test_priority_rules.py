@@ -9,6 +9,38 @@ from resourceflow import priority_rules
 
 
 class PriorityRuleTests(unittest.TestCase):
+    def test_priority_miss_explains_rule_name_and_failed_condition(self):
+        group = SimpleNamespace(rule_string="SUBS")
+        torrent = TorrentInfo(title="测试剧 S01E01 1080p", description="", labels=[], size=1024, seeders=2)
+        filter_module = priority_rules.FilterModule()
+        filter_module.rule_set = {
+            "SUBS": {"name": "中文字幕", "include": ["CHS|简体中文"], "exclude": []},
+        }
+        filter_module._FilterModule__match_group = Mock(return_value=False)
+        filter_module._FilterModule__match_rule = Mock(return_value=False)
+
+        reason = priority_rules._priority_miss_reason(group, torrent, None, filter_module)
+
+        self.assertIn("P1", reason)
+        self.assertIn("中文字幕未命中", reason)
+        self.assertIn("未匹配包含关键词（搜索字段：标题、简介、标签）", reason)
+
+    def test_priority_miss_explains_resolution_and_exclusion(self):
+        group = SimpleNamespace(rule_string="UHD|!BAD")
+        torrent = TorrentInfo(title="测试剧 S01E01 1080p BAD", description="", labels=[], size=1024, seeders=2)
+        filter_module = priority_rules.FilterModule()
+        filter_module.rule_set = {
+            "UHD": {"name": "4K", "include": ["4K|2160p"], "exclude": []},
+            "BAD": {"name": "不含压制", "include": [], "exclude": ["BAD"]},
+        }
+        filter_module._FilterModule__match_group = Mock(side_effect=lambda _torrent, tree, _media: tree == "BAD")
+        filter_module._FilterModule__match_rule = Mock(return_value=False)
+
+        reason = priority_rules._priority_miss_reason(group, torrent, None, filter_module)
+
+        self.assertIn("4K未命中（未匹配包含关键词（搜索字段：标题、简介、标签））", reason)
+        self.assertIn("排除规则 不含压制 命中", reason)
+
     def test_evaluation_uses_moviepilot_domain_torrent_model(self):
         group = SimpleNamespace(
             name="Anime",
@@ -29,7 +61,8 @@ class PriorityRuleTests(unittest.TestCase):
             patch.object(priority_rules.FilterModule, "init_module"),
             patch.object(priority_rules.FilterModule, "filter_torrents", new=filter_torrents),
             patch.object(
-                priority_rules.classification_category_resolver_snapshot,
+                priority_rules,
+                "classification_category_resolver_snapshot",
                 return_value=SimpleNamespace(
                     resolve_media=Mock(return_value=SimpleNamespace(
                         path=["电视节目", "综艺"], state="resolved",

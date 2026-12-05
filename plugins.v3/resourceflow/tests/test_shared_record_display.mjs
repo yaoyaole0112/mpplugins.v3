@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { claimLinkSummary, episodeLabel, releaseDetails, requestMediaSummaries, rejectionSummaries, uniqueRequestRows } from '../src/sharedRecordDisplay.js'
+import {
+  claimLinkSummary, episodeLabel, releaseDetails, requestMediaCategory, requestMediaSummaries,
+  requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
+} from '../src/sharedRecordDisplay.js'
 import { normalizeSettings } from '../src/utils.js'
 
 function file(episode = 1, extra = {}) {
@@ -18,12 +21,17 @@ test('single release puts episode before TMDB without a first-file label', () =>
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
 })
 
-test('priority records show the winning priority tier without repeating media category', () => {
+test('record heading omits category and priority while details expose both after the site', async () => {
   const row = file(1, { media_category: '国产剧', priority_level: 2 })
-  assert.match(releaseDetails(row), /TMDB 342129 · 命中 P2/)
+  assert.doesNotMatch(releaseDetails(row), /命中 P2|国产剧/)
   assert(!releaseDetails(row).includes('国产剧'))
-  assert.match(requestMediaSummaries({ files: [row] })[0], /TMDB 342129 · 命中 P2/)
+  assert.doesNotMatch(requestMediaSummaries({ files: [row] })[0], /命中 P2|国产剧/)
   assert(!requestMediaSummaries({ files: [row] })[0].includes('国产剧'))
+  assert.equal(requestMediaCategory({ files: [row] }), '国产剧')
+  assert.equal(requestPriorityLevels({ files: [row] }), 'P2')
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /站点：\{\{ row\.site_name \|\| '-' \}\}<\/span>\s*<span v-if="requestMediaCategory\(row\)">媒体类别：/)
+  assert.match(source, /requestMediaCategory\(row\)[\s\S]*requestPriorityLevels\(row\)/)
 })
 
 test('six physical files show real range and total size', () => {
@@ -79,9 +87,10 @@ test('global settings hide fixed dedup policy controls and pause status polling 
   assert(!source.includes('国产剧仅下载 4K 及以上'))
 })
 
-test('shared approval record summaries omit media category and ignored-history alert', async () => {
+test('shared approval record details include category and P tier but omit ignored-history alert', async () => {
   const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
-  assert(!source.includes('媒体类别：{{ row.media_category'))
+  assert(source.includes('媒体类别：{{ row.media_category'))
+  assert(source.includes('命中档位：P{{ row.priority_level }}'))
   assert(!source.includes('state.history_sync?.ignored'))
 })
 
