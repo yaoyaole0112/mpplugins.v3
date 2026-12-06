@@ -379,6 +379,27 @@ class CoordinatorStore:
             raise SharedError("整包处理策略无效")
         if self.policy.get("rules") and body["pack_policy"] != self.policy["rules"]["pack_policy"]:
             raise SharedError("整包处理策略与协调端不一致")
+        reserve_started = time.monotonic()
+        priority_seconds = 0.0
+        batch_seconds = 0.0
+        history_seconds = 0.0
+        conflict_seconds = 0.0
+        persist_seconds = 0.0
+        history_queries = 0
+        history_rows = 0
+
+        def log_reserve_timing(outcome):
+            elapsed = time.monotonic() - reserve_started
+            if elapsed >= 0.5:
+                logger.info(
+                    f"共享审批 reserve 耗时：{elapsed:.2f} 秒；候选 {len(files)}，"
+                    f"优先级评估 {priority_seconds:.2f} 秒，批内比较 {batch_seconds:.2f} 秒，"
+                    f"历史查询/重评 {history_seconds:.2f} 秒（候选查找 {history_queries} 次，"
+                    f"SQL {len(priority_rows_cache)} 次，关联记录 {history_rows} 条），"
+                    f"冲突比较 {conflict_seconds:.2f} 秒，"
+                    f"写入 {persist_seconds:.2f} 秒；结果 {outcome}"
+                )
+
         site_name = site_label(body.get("site_name"))
         priority_torrent = body.get("priority_torrent")
         rejected = []
@@ -386,6 +407,7 @@ class CoordinatorStore:
             priority_torrent = self._priority_torrent(priority_torrent)
         priority_group_cache = {}
         if self.policy.get("priority_groups"):
+            phase_started = time.monotonic()
             evaluated = []
             for item in validated:
                 result = evaluate_priority_context(
@@ -426,8 +448,10 @@ class CoordinatorStore:
                 )
                 evaluated.append(item)
 
+            priority_seconds = time.monotonic() - phase_started
             # The reserve request is an atomic candidate batch. In strict mode retain only
             # the best tier per normalized episode; parallel mode keeps one candidate per tier.
+            phase_started = time.monotonic()
             selected = []
             for item in sorted(evaluated, key=lambda row: row["priority_order"], reverse=True):
                 conflict = next((row for row in selected if same_media_file(
@@ -449,18 +473,28 @@ class CoordinatorStore:
                 else:
                     selected.append(item)
             validated = selected
+            batch_seconds = time.monotonic() - phase_started
         approved, pending = [], []
         upgrade_of = {}
         remote_upgrades = {}
         now = time.time()
         wait_for_2160p = False
         rows_by_scope = {}
+        priority_rows_cache = {}
+        priority_rechecked_cache = {}
         recheck_budget = {"remaining": PRIORITY_RECHECK_LIMIT,
                           "deadline": time.monotonic() + PRIORITY_RECHECK_SECONDS}
         for item in validated:
             scope = (item["media_type"], item["season"])
             if self.policy.get("priority_groups"):
-                records = self._priority_records(db, item, priority_group_cache, recheck_budget)
+                phase_started = time.monotonic()
+                records = self._priority_records(
+                    db, item, priority_group_cache, recheck_budget,
+                    rows_cache=priority_rows_cache, rechecked_cache=priority_rechecked_cache,
+                )
+                history_seconds += time.monotonic() - phase_started
+                history_queries += 1
+                history_rows += len(records)
             elif scope not in rows_by_scope:
                 rows_by_scope[scope] = db.execute(
                     "SELECT * FROM claims WHERE group_id=? AND media_type=? "
@@ -469,8 +503,11 @@ class CoordinatorStore:
                 ).fetchall()
             if not self.policy.get("priority_groups"):
                 records = map(display_record, rows_by_scope[scope])
+            phase_started = time.monotonic()
             conflict = find_resource_conflict(item, records, self.policy)
+            conflict_seconds += time.monotonic() - phase_started
             if not conflict:
+                phase_started = time.monotonic()
                 conflict = next((
                     row for row in pending
                     if self._same_identity_file(item, row, overlap=True)
@@ -481,6 +518,7 @@ class CoordinatorStore:
                         or row.get("priority_order") == item.get("priority_order")
                     )
                 ), None)
+                conflict_seconds += time.monotonic() - phase_started
             if conflict:
                 if conflict.get("_upgrade"):
                     upgrade_of[item["id"]] = conflict["id"]
@@ -536,11 +574,14 @@ class CoordinatorStore:
         if wait_for_2160p:
             # A partial add would prevent a later retry of the same torrent hash.
             rejected.extend({"id": item["id"], "reason": HIGH_RESOLUTION_PACK_WAIT} for item in approved)
+            log_reserve_timing("高分辨率占位暂缓")
             return {"ok": True, "approved": [], "rejected": rejected,
                     "pack_rejected": False, "policy": self.policy, **self.authority(db=db)}
         if rejected and body["pack_policy"] == "exclude":
+            log_reserve_timing("整包排除")
             return {"ok": True, "approved": [], "rejected": rejected,
                     "pack_rejected": True, "policy": self.policy, **self.authority(db=db)}
+        phase_started = time.monotonic()
         for row in pending:
             db.execute(
                 "INSERT INTO claims "
@@ -576,6 +617,8 @@ class CoordinatorStore:
                      lower["sender"], row["instance"], row["sender"], "pause_requested",
                      now, now, now + 24 * 60 * 60),
                 )
+        persist_seconds = time.monotonic() - phase_started
+        log_reserve_timing(f"批准 {len(approved)} / 排除 {len(rejected)}")
         return {"ok": True, "approved": approved, "rejected": rejected,
                 "pack_rejected": False, "policy": self.policy, **self.authority(db=db)}
 
@@ -592,29 +635,46 @@ class CoordinatorStore:
         db.execute("INSERT OR IGNORE INTO priority_evidence VALUES (?,?)", (claim, canonical(body)))
         return body
 
-    def _priority_records(self, db, candidate, group_cache, budget):
+    def _priority_records(self, db, candidate, group_cache, budget, *, rows_cache=None,
+                          rechecked_cache=None):
         # A candidate has already passed its task's recent-air rules. Only its exact
         # media/season/episodes can trigger rechecks, regardless of record creation date.
         keys = _identity_query_keys(candidate, self.policy)
+        query_key = (
+            candidate["media_type"], candidate["season"],
+            tuple(keys) if keys is not None else None,
+        )
         identity_filter, params = "", []
         if keys is not None:
             identity_filter = " AND (" + " OR ".join("(media_source=? AND media_id=?)" for _ in keys) + ")"
             params = [value for key in keys for value in key]
-        rows = db.execute(
-            f"SELECT * FROM claims WHERE group_id=? AND media_type=?{identity_filter} AND season IS ? "
-            "AND state IN ('reserved','queued','completed')",
-            (self.group, candidate["media_type"], *params, candidate["season"]),
-        )
+        if rows_cache is not None and query_key in rows_cache:
+            rows = rows_cache[query_key]
+        else:
+            rows = [
+                display_record(row) for row in db.execute(
+                    f"SELECT * FROM claims WHERE group_id=? AND media_type=?{identity_filter} AND season IS ? "
+                    "AND state IN ('reserved','queued','completed')",
+                    (self.group, candidate["media_type"], *params, candidate["season"]),
+                )
+            ]
+            if rows_cache is not None:
+                rows_cache[query_key] = rows
         related = []
-        for raw in rows:
-            row = display_record(raw)
+        for row in rows:
             if not same_media_file(candidate, row, identity_rules=self.policy):
                 continue
             if len(related) >= PRIORITY_RELATED_LIMIT:
-                row["_priority_recheck_reason"] = "同集历史记录较多，暂缓新增下载以避免重复"
-                related.append(row)
+                related.append({
+                    **row, "_priority_recheck_reason": "同集历史记录较多，暂缓新增下载以避免重复",
+                })
                 break
-            current = self._recheck_priority(db, row, group_cache, budget)
+            if rechecked_cache is not None and row["id"] in rechecked_cache:
+                current = rechecked_cache[row["id"]]
+            else:
+                current = self._recheck_priority(db, row, group_cache, budget)
+                if rechecked_cache is not None:
+                    rechecked_cache[row["id"]] = current
             related.append(current)
         return related
 

@@ -1,4 +1,5 @@
 import copy
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
@@ -145,6 +146,49 @@ class PriorityHotReloadTests(unittest.TestCase):
         with self.store.connect() as db:
             cached = db.execute("SELECT claim_id FROM priority_rechecks").fetchall()
         self.assertEqual([row["claim_id"] for row in cached], [low])
+
+    def test_reserve_reuses_history_query_and_recheck_for_same_media_season(self):
+        low = self.send("reserve", priority_torrent={
+            "title": "low", "description": "CHS source evidence", "size": 2000, "labels": ["CHS"],
+        }, files=[{
+            "id": uuid.uuid4().hex[:24], "title": "low", "priority_title": "low",
+            "media_title": "Drama", "media_type": "tv", "tmdb_id": 123,
+            "season": 1, "episodes": [1], "specs": {"resolution": "2160p", "size": 1000},
+            "priority_context": {"type": "电视剧", "title": "Drama", "canonical_category": "国产剧"},
+        }])["approved"][0]["claim"]
+        self.send("update", updates=[{"claim": low, "state": "completed"}])
+        self.change_rules()
+        self.evaluator.reset_mock()
+
+        statements = []
+        original_connect = self.store.connect
+
+        @contextmanager
+        def traced_connect(*args, **kwargs):
+            with original_connect(*args, **kwargs) as db:
+                db.set_trace_callback(statements.append)
+                yield db
+
+        files = [{
+            "id": uuid.uuid4().hex[:24], "title": f"high E{episode}", "priority_title": f"high E{episode}",
+            "media_title": "Drama", "media_type": "tv", "tmdb_id": 123,
+            "season": 1, "episodes": [episode], "specs": {"resolution": "2160p", "size": 1000},
+            "priority_context": {"type": "电视剧", "title": "Drama", "canonical_category": "国产剧"},
+        } for episode in (1, 2)]
+        with patch.object(self.store, "connect", side_effect=traced_connect):
+            reply = self.send("reserve", priority_torrent={
+                "title": "high batch", "description": "CHS source evidence", "size": 2000,
+                "labels": ["CHS"],
+            }, files=files)
+
+        self.assertEqual(len(reply["approved"]), 2, reply)
+        self.assertEqual(self.evaluator.call_count, 3)  # two candidates plus one historical recheck
+        claim_queries = [
+            statement for statement in statements
+            if "SELECT * FROM claims WHERE group_id=" in statement
+            and "media_source=" in statement
+        ]
+        self.assertEqual(len(claim_queries), 1)
 
     def test_recheck_preserves_original_file_size_labels_and_description(self):
         self.reserve()
