@@ -1006,7 +1006,7 @@ class CoordinatorStore:
             if not isinstance(effects, str) or not 0 < len(effects) <= 80:
                 raise SharedError("特效规格无效")
             specs["effects"] = normalize_specs({"effects": effects})["effects"]
-        if "size" not in specs:
+        if specs.get("size") in (None, ""):
             display_size = raw_specs.get("size")
             if (isinstance(display_size, (int, float)) and not isinstance(display_size, bool)
                     and math.isfinite(display_size) and display_size > 0):

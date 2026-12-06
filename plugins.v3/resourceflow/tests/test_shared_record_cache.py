@@ -8,7 +8,8 @@ from unittest.mock import Mock
 import uuid
 
 from resourceflow.shared_cache import (
-    ACTIVE_MAX_AGE, COMPLETED_MAX_AGE, HIGH_RESOLUTION_WAIT, SYNC_MAX_PARTS, SharedRecordCache,
+    ACTIVE_MAX_AGE, COMPLETED_MAX_AGE, HIGH_RESOLUTION_WAIT, SYNC_MAX_PARTS, SYNC_VERSION,
+    SharedRecordCache,
 )
 from resourceflow.shared_coordinator import CoordinatorStore
 from resourceflow.shared_protocol import RULE_DEFAULTS, SharedError, canonical, encode
@@ -49,6 +50,10 @@ class SharedRecordCacheTests(unittest.TestCase):
         duplicate = self.reserve(file_row(2, size=3.2 * 1024 ** 3), instance="b" * 32, sender=22)
         self.assertEqual(duplicate["approved"], [])
         self.assertEqual(duplicate["rejected"][0]["claim"], first)
+
+    def test_record_sync_version_is_bumped_for_display_spec_cache_refresh(self):
+        self.assertEqual(SYNC_VERSION, 5)
+        self.assertEqual(self.store.authority()["record_sync_version"], SYNC_VERSION)
 
     def sync(self, **kwargs):
         cursor = self.cache.progress(self.scope)["cursor"]

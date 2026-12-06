@@ -93,7 +93,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.0.98",
+    "version": "1.0.99",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -101,6 +101,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.99": "修复共享记录本地缓存未刷新新展示字段：提升同步版本，强制客户端重建记录缓存；补齐未勾选或缺失大小字段的展示值回填。",
       "v1.0.98": "修复共享下载记录标题缺少特效与大小：申请端始终传递展示规格，协调端保留未勾选的特效和大小用于展示，不影响去重判定。",
       "v1.0.97": "调整共享审批记录标题：本机下载申请隐藏编码和来源；共享下载记录在分辨率后显示特效与文件大小。",
       "v1.0.96": "协调端自动检测 MoviePilot 优先级规则变化并原子热更新，客户端遇旧版本自动同步重试；不重启私网入口、不改动在途下载、不因规则指纹变化重导全部历史。同剧同集历史按新规则有界按需重评并缓存，保留原始档位与占位；资料不足、重评失败或新规则未命中时保守去重。",

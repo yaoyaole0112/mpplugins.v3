@@ -14,7 +14,7 @@ from .record_search import (
 from .shared_protocol import ID_PATTERN, SharedError, canonical
 
 
-SYNC_VERSION = 4
+SYNC_VERSION = 5
 SYNC_BATCH = 100
 SYNC_MAX_PARTS = 4
 ACTIVE_MAX_AGE = 120
