@@ -30,11 +30,22 @@ class TestV3TransferHookLifecycle(TestCase):
             TransferOverwriteCheckEventData=SimpleNamespace,
             RenameDictUtils=MagicMock(),
             StorageChain=MagicMock(),
+            StorageHelper=MagicMock(
+                return_value=SimpleNamespace(
+                    get_storage_type=MagicMock(side_effect=lambda storage: storage)
+                )
+            ),
+            pantransfercacher=SimpleNamespace(file_item_dict={}),
             DirectoryHelper=MagicMock(),
             MediaType=SimpleNamespace(TV="TV"),
             UrlUtils=MagicMock(),
             sharestrmcacher=SimpleNamespace(file_item_dict={}),
-            settings=SimpleNamespace(RMT_MEDIAEXT=[".mkv"], RMT_SUBEXT=[".srt"], RMT_AUDIOEXT=[".mka"]),
+            settings=SimpleNamespace(
+                RMT_MEDIAEXT=[".mkv"],
+                RMT_SUBEXT=[".srt"],
+                RMT_AUDIOEXT=[".mka"],
+                PORT=3001,
+            ),
             re_search=search,
         )
         self.namespace["UrlUtils"].parse_query_params.return_value = {
@@ -170,3 +181,33 @@ class TestV3TransferHookLifecycle(TestCase):
                     self.assertIsNone(getattr(self.plugin, name)(event))
                 self.assertEqual(self.service._sync_operations, {})
                 boundary.side_effect = None
+
+    def test_metadata_supplement_resolves_storage_instance_id(self) -> None:
+        """
+        MoviePilot 传入 storage 实例 ID 时按提供方类型继续使用 115 直链探测
+        """
+        storage_id = "storage-115-instance"
+        self.source.storage = storage_id
+        self.source.fileid = "115-file-id"
+        self.rename.source_path = "/115/video.mkv"
+        self.source.path = self.rename.source_path
+        storage_helper = SimpleNamespace(
+            get_storage_type=MagicMock(return_value="u115")
+        )
+        self.namespace["StorageHelper"].return_value = storage_helper
+        self.config.rename_dict_supplement_overwrite_mode = "always"
+        self.namespace["RenameDictUtils"].ffprobe_get_media_info.return_value = (
+            {"videoCodec": "H265", "fps": "24"},
+            "",
+        )
+
+        self.plugin.rename_dict_supplement(SimpleNamespace(event_data=self.rename))
+
+        self.namespace["StorageHelper"].assert_called_once_with()
+        storage_helper.get_storage_type.assert_called_once_with(
+            storage_id
+        )
+        self.namespace[
+            "RenameDictUtils"
+        ].ffprobe_get_media_info.assert_called_once()
+        self.assertEqual(self.rename.rename_dict["videoCodec"], "H265")

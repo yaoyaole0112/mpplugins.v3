@@ -21,6 +21,11 @@ from app.application.directory import DirectoryHelper
 from app.chain.storage import StorageChain
 
 try:
+    from app.application.storage import StorageHelper
+except ImportError:
+    StorageHelper = None
+
+try:
     from app.schemas import TransferRenameBuildEventData
 except ImportError:
     TransferRenameBuildEventData = None
@@ -1976,9 +1981,20 @@ class P115StrmHelper(_PluginBase):
                 resolved_info: Dict[str, Any] = {}
                 params: Dict[str, Any] = {"strm_resolve_media_info": share_strm_center}
                 need_ffprobe = True
-                if media_item.storage == "local":
+                storage_type = media_item.storage
+                if StorageHelper is not None:
+                    try:
+                        storage_type = StorageHelper().get_storage_type(
+                            media_item.storage
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"【媒体数据补充】无法解析存储实例类型 "
+                            f"{media_item.storage}: {e}"
+                        )
+                if storage_type == "local":
                     params["source_path"] = media_path
-                elif media_item.storage in ["u115", "115网盘Plus"]:
+                elif storage_type in ["u115", "115网盘Plus"]:
                     if media_item.fileid in pantransfercacher.file_item_dict:
                         client = P115Center()
                         data_dict = pantransfercacher.file_item_dict[media_item.fileid]
@@ -2009,7 +2025,7 @@ class P115StrmHelper(_PluginBase):
                         f"http://127.0.0.1:{settings.PORT}/api/v1/plugin/"
                         f"P115StrmHelper/redirect_url/{media_item.fileid}"
                     )
-                elif media_item.storage == "CloudDrive储存":
+                elif storage_type == "CloudDrive储存":
                     params["url"] = (
                         f"http://127.0.0.1:{settings.PORT}/api/v1/plugin/"
                         f"P115StrmHelper/redirect_url/{media_item.fileid}"
