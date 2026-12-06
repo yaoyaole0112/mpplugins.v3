@@ -539,7 +539,7 @@
     "name": "115网盘STRM助手",
     "description": "115网盘STRM生成一条龙服务",
     "labels": "云盘",
-    "version": "3.1.1",
+    "version": "3.1.2",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
     "author": "DDSRem",
     "release": true,
@@ -547,6 +547,7 @@
     "v3t": false,
     "level": 1,
     "history": {
+      "v3.1.2": "修复媒体元数据补充未识别 MoviePilot 存储实例 ID，正确解析存储类型后继续执行媒体信息探测。",
       "v3.1.1": "恢复完整 V3 前端构建资源，修复 remoteEntry.js 缺失导致插件页面无法加载。",
       "v3.1.0": "同步 DDSRem 官方 V3.1.0；另在 115 存储上传成功后记录上传类型、目标文件身份及本次源文件 SHA1，供 ED2K 插件核验。",
       "v3.0.2": "- 修复清空 STRM 文件内链接地址后插件加载失败、重装仍无法恢复的问题，兼容已保存的空地址配置（#476）\n- 未配置地址时保留插件初始化与配置入口，生成 STRM 时明确提示补全地址；完善前端空值处理和填写提示",
