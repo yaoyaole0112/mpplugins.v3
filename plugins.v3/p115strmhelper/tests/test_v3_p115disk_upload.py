@@ -63,6 +63,7 @@ class TestV3P115DiskUpload(TestCase):
                 "os": os,
                 "RLock": RLock,
                 "RateLimiter": limiter,
+                "ID_TO_DIRNODE_CACHE": {},
                 "hashes": hashes,
                 "global_vars": self.stop,
                 "logger": self.logger,
@@ -169,6 +170,37 @@ class TestV3P115DiskUpload(TestCase):
             self.client.upload_file_init.call_args.kwargs["filename"], "renamed.mkv"
         )
         self.api.get_item.assert_called_once_with(Path("/movies/renamed.mkv"))
+
+    def test_stale_upload_folder_is_refreshed_and_retried(self) -> None:
+        """
+        115 返回目录不存在时刷新目标目录 ID 后重试上传
+        """
+        refreshed_target = SimpleNamespace(path="/movies", fileid="789")
+        self.api.get_folder.side_effect = [self.target, refreshed_target]
+        self.client.upload_file_init.side_effect = [
+            {
+                "state": False,
+                "statuscode": 10014,
+                "statusmsg": "云端目录不存在，请恢复后重新上传。",
+            },
+            {"state": True, "reuse": True},
+        ]
+
+        def check_response(response: dict[str, Any]) -> dict[str, Any]:
+            if not response.get("state"):
+                raise RuntimeError(response.get("statusmsg"))
+            return response
+
+        self.namespace["check_response"] = check_response
+
+        result = self.core.upload(self.target, self.path)
+
+        self.assertIs(result, self.uploaded)
+        self.assertEqual(
+            [call.kwargs["pid"] for call in self.client.upload_file_init.call_args_list],
+            ["123", "789"],
+        )
+        self.assertEqual(self.api.get_folder.call_count, 2)
 
     def test_upload_receipt_includes_source_sha1(self) -> None:
         receipts = ModuleType("app.plugins.p115disk.upload_receipts")

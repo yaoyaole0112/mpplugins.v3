@@ -271,6 +271,7 @@ class P115DiskCore:
                 init_max_retries = 3
                 init_retry_delay = 2
                 sig_invalid_handled = False
+                missing_folder_handled = False
                 for init_attempt in range(init_max_retries):
                     init_resp = None
                     try:
@@ -284,6 +285,32 @@ class P115DiskCore:
                         check_response(init_resp)
                         break
                     except Exception as e:
+                        if (
+                            not missing_folder_handled
+                            and isinstance(init_resp, dict)
+                            and init_resp.get("statuscode") == 10014
+                        ):
+                            missing_folder_handled = True
+                            refresh_folder = getattr(
+                                self._p115_api, "_refresh_folder_for_upload", None
+                            )
+                            refreshed_folder = (
+                                refresh_folder(Path(target_dir.path))
+                                if callable(refresh_folder)
+                                else None
+                            )
+                            if not refreshed_folder:
+                                logger.error(
+                                    f"【P115Disk】115 返回目标目录不存在，"
+                                    f"重新查询/创建失败: {target_dir.path}"
+                                )
+                                return None
+                            target_pid = refreshed_folder.fileid
+                            logger.warning(
+                                f"【P115Disk】115 返回目标目录不存在，已刷新目录缓存并"
+                                f"重新获取目录ID: {target_dir.path} -> {target_pid}"
+                            )
+                            continue
                         if (
                             not sig_invalid_handled
                             and init_resp
