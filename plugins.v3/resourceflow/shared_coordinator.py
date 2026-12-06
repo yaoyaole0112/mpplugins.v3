@@ -972,14 +972,14 @@ class CoordinatorStore:
             episodes = sorted(set(episodes))
         else:
             season, episodes = None, []
-        specs = row.get("specs")
-        if not isinstance(specs, dict):
+        raw_specs = row.get("specs")
+        if not isinstance(raw_specs, dict):
             raise SharedError("规格字段无效")
         priority_group = row.get("priority_group", "")
         if priority_group:
             allow_missing = True
         # Unknown, unselected parser fields must not block an otherwise valid claim.
-        specs = {key: specs.get(key) for key in self.policy["attributes"]}
+        specs = {key: raw_specs.get(key) for key in self.policy["attributes"]}
         if allow_missing is None:
             allow_missing = (
                 bool(self.policy.get("priority_groups"))
@@ -996,13 +996,18 @@ class CoordinatorStore:
         specs = normalize_specs({key: value if value != "" else None for key, value in specs.items()})
         if not allow_missing and any(value is None for value in specs.values()):
             raise SharedError("缺少共享规则勾选的规格")
-        resolution = row.get("specs", {}).get("resolution")
+        resolution = raw_specs.get("resolution")
         if resolution not in (None, ""):
             if not isinstance(resolution, str) or not 0 < len(resolution) <= 80:
                 raise SharedError("分辨率规格无效")
             specs["resolution"] = normalize_specs({"resolution": resolution})["resolution"]
+        effects = raw_specs.get("effects")
+        if effects not in (None, ""):
+            if not isinstance(effects, str) or not 0 < len(effects) <= 80:
+                raise SharedError("特效规格无效")
+            specs["effects"] = normalize_specs({"effects": effects})["effects"]
         if "size" not in specs:
-            display_size = row.get("specs", {}).get("size")
+            display_size = raw_specs.get("size")
             if (isinstance(display_size, (int, float)) and not isinstance(display_size, bool)
                     and math.isfinite(display_size) and display_size > 0):
                 specs["size"] = display_size

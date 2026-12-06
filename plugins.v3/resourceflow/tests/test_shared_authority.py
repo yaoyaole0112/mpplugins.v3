@@ -75,6 +75,21 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(len(self.send("reserve", files=[first])["approved"]), 1)
         self.assertEqual(len(self.send("reserve", 22, "b" * 32, files=[second])["approved"]), 1)
 
+    def test_unselected_effect_and_size_are_retained_for_display_only(self):
+        self.store = CoordinatorStore(self.path, "resources", ["resolution"], 5, RULE_DEFAULTS)
+        first = self.media_file(336181, "1" * 24)
+        first["specs"] = {"resolution": "1080p", "effects": "HDR", "size": 2 * 1024 ** 3}
+        claim = self.send("reserve", files=[first])["approved"][0]["claim"]
+        saved = next(row for row in self.store.recent() if row["id"] == claim)
+        self.assertEqual(saved["specs"]["effects"], "HDR")
+        self.assertEqual(saved["specs"]["size"], 2 * 1024 ** 3)
+
+        second = self.media_file(336181, "2" * 24)
+        second["specs"] = {"resolution": "1080p", "effects": "SDR", "size": 3 * 1024 ** 3}
+        duplicate = self.send("reserve", 22, "b" * 32, files=[second])
+        self.assertEqual(duplicate["approved"], [])
+        self.assertEqual(duplicate["rejected"][0]["claim"], claim)
+
     def test_existing_name_binding_is_applied_to_shared_resource_identity(self):
         self.store = CoordinatorStore(
             self.path, "resources", ["resolution", "effects"], 5, RULE_DEFAULTS,

@@ -1591,9 +1591,8 @@ class SharedResourceMixin:
                                    "specs": {
                                        **{key: row["specs"].get(key) for key in current_policy["attributes"]},
                                        "resolution": row["specs"].get("resolution"),
-                                       **({"size": row["specs"]["size"]}
-                                          if current_policy.get("priority_groups")
-                                          and row["specs"].get("size") else {}),
+                                       "effects": row["specs"].get("effects"),
+                                       "size": row["specs"].get("size"),
                                    }}
                                   for row in candidates]}
                 if site_name:
