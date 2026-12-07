@@ -52,7 +52,7 @@ class SharedRecordCacheTests(unittest.TestCase):
         self.assertEqual(duplicate["rejected"][0]["claim"], first)
 
     def test_record_sync_version_is_bumped_for_display_spec_cache_refresh(self):
-        self.assertEqual(SYNC_VERSION, 5)
+        self.assertEqual(SYNC_VERSION, 6)
         self.assertEqual(self.store.authority()["record_sync_version"], SYNC_VERSION)
 
     def sync(self, **kwargs):

@@ -95,7 +95,16 @@ test('global settings hide fixed dedup policy controls and pause status polling 
   assert.match(source, /global-settings__progress--idle/)
   assert.match(source, /v-model="channelDedupDraft\.priority_groups" :items="priorityGroupOptions"/)
   assert.match(source, /过滤优先级规则/)
+  assert.match(source, /不显示优先级规则过滤记录/)
   assert(!source.includes('国产剧仅下载 4K 及以上'))
+})
+
+test('priority-filter visibility setting is sent only for local request records', async () => {
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /hidePriorityFilterRecords: \{ type: Boolean, default: false \}/)
+  assert.match(source, /props\.recordTab === 'requests' && props\.hidePriorityFilterRecords/)
+  assert.match(source, /params\.set\('hide_priority', 'true'\)/)
+  assert.match(source, /props\.hidePriorityFilterRecords\],/)
 })
 
 test('shared approval record details include category and P tier but omit ignored-history alert', async () => {

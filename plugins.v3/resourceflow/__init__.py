@@ -292,7 +292,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.2"
+    plugin_version = "1.1.3"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -407,6 +407,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             logger.info(f"频道资源记录已按原文件名修正 {repaired_frame_rates} 条帧率，消息游标保持不变")
         self._enabled = bool(raw_config.get("enabled", False))
         self._show_sidebar_nav = bool(raw_config.get("show_sidebar_nav", True))
+        self._hide_priority_filter_records = bool(raw_config.get("hide_priority_filter_records", False))
 
         legacy_config = not isinstance(raw_config.get("tasks"), list) and bool(raw_config.get("brushsites"))
         for field in GLOBAL_LIMIT_FIELDS:
@@ -1067,6 +1068,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         global_dynamic_delete_was_enabled = self._global_dynamic_delete_enabled()
         self._enabled = payload.enabled
         self._show_sidebar_nav = payload.show_sidebar_nav
+        self._hide_priority_filter_records = payload.hide_priority_filter_records
         if "global_torrent_blacklist_enabled" in payload.model_fields_set:
             self._global_torrent_blacklist_enabled = payload.global_torrent_blacklist_enabled
         for field in GLOBAL_LIMIT_FIELDS:
@@ -1226,6 +1228,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "enabled": bool(getattr(self, "_enabled", False)),
             "show_sidebar_nav": bool(getattr(self, "_show_sidebar_nav", True)),
             "global_torrent_blacklist_enabled": bool(getattr(self, "_global_torrent_blacklist_enabled", False)),
+            "hide_priority_filter_records": bool(getattr(self, "_hide_priority_filter_records", False)),
             "channel_dedup_enabled": bool(getattr(self, "_channel_dedup_enabled", False)),
             "channel_dedup_cancel_downloading": bool(getattr(self, "_channel_dedup_cancel_downloading", False)),
             "channel_dedup_inflight_enabled": True,
@@ -1758,6 +1761,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "enabled": self.get_state(),
             "show_sidebar_nav": self._show_sidebar_nav,
             "global_torrent_blacklist_enabled": bool(getattr(self, "_global_torrent_blacklist_enabled", False)),
+            "hide_priority_filter_records": bool(getattr(self, "_hide_priority_filter_records", False)),
             "channel_dedup": self._channel_dedup_payload(include_records=False),
             **{field: getattr(self, f"_{field}", None) for field in GLOBAL_LIMIT_FIELDS},
             **{field: getattr(self, f"_{field}", None) for field in GLOBAL_DYNAMIC_DELETE_FIELDS},

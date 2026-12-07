@@ -47,6 +47,23 @@ SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
 SHARED_AUDIT_BATCH_SIZE = 100
 HISTORY_IMPORT_BATCH_SIZE = 10
+PRIORITY_FILTER_REASON_MARKERS = (
+    "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
+    "未命中所选 MoviePilot 优先级规则",
+    "未达到更高优先级",
+    "本批同集仅保留最高优先级",
+    "本批同集同档 P",
+    "MoviePilot 优先级规则评估失败",
+    "协调端 MoviePilot 媒体类型与候选身份不一致",
+    "协调端返回的 MoviePilot 优先级证据无效",
+    "协调端未能评估 MoviePilot 优先级",
+)
+
+
+def is_priority_filter_reason(reason):
+    return isinstance(reason, str) and any(
+        marker in reason for marker in PRIORITY_FILTER_REASON_MARKERS
+    )
 
 
 class SharedResourceMixin:
@@ -764,8 +781,20 @@ class SharedResourceMixin:
                               or row.get("error") or "旧版本记录未保存具体释放原因，无法追溯")
         if phase == "awaiting_start" and row.get("selection_pending") and row.get("qb_file_list_pending"):
             phase = "awaiting_qb_files"
+        rejected_files = [
+            item for item in files
+            if decisions.get(item.get("id"), {}).get("reason")
+        ]
+        priority_filtered = (
+            phase == "rejected"
+            and len(rejected_files) == len(files)
+            and bool(rejected_files)
+            and all(is_priority_filter_reason(decisions[item["id"]]["reason"])
+                    for item in rejected_files)
+        )
         return {
             "request_id": row["request_id"], "title": row["title"], "phase": phase,
+            "priority_filtered": priority_filtered,
             "task_id": row["task_id"], "task_name": row.get("task_name") or getattr(task, "name", None),
             "site_name": self._shared_request_site(row, sites if sites is not None else {}),
             "media_category": "、".join(media_categories),
@@ -838,7 +867,7 @@ class SharedResourceMixin:
 
     def get_shared_records(self, kind: str = "requests", query: str = "", status: str = "",
                            page: int = 1, page_size: int = 20, media_type: str = "",
-                           owner: str = "") -> schemas.Response:
+                           owner: str = "", hide_priority: bool = False) -> schemas.Response:
         if kind not in {"requests", "records"}:
             return schemas.Response(success=False, message="无效的记录类别")
         if kind == "records":
@@ -882,6 +911,8 @@ class SharedResourceMixin:
                 owners.update(record_owners(row))
                 if (row.get("created") or 0) < history_cutoff:
                     continue
+                if kind == "requests" and hide_priority and row.get("priority_filtered"):
+                    continue
                 phase = row.get("phase")
                 matches_status = (not status or phase == status
                                   or status == "queued" and phase == "awaiting_start")
@@ -913,6 +944,16 @@ class SharedResourceMixin:
         for row in data["items"]:
             item = display_title(row, row.get("title"))
             entry = claims.get(row.get("request_id"))
+            if entry and row.get("file_id"):
+                source = next((file for file in entry.get("files") or []
+                               if file.get("id") == row.get("file_id")), None)
+                source_specs = source.get("specs") if isinstance(source, dict) else None
+                if isinstance(source_specs, dict):
+                    specs = dict(item.get("specs") or {})
+                    for key in ("resolution", "effects", "size"):
+                        if specs.get(key) in (None, "") and source_specs.get(key) not in (None, ""):
+                            specs[key] = source_specs[key]
+                    item = {**item, "specs": normalize_specs(specs)}
             if not item.get("site_name") and entry and row["id"] in (entry.get("approved") or {}).values():
                 item = {**item, "site_name": self._shared_request_site(entry, sites)}
             items.append(item)

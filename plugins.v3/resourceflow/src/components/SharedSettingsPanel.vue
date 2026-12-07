@@ -12,6 +12,7 @@ const props = defineProps({
   pluginBase: { type: String, required: true },
   mode: { type: String, default: 'records' },
   recordTab: { type: String, default: 'requests' },
+  hidePriorityFilterRecords: { type: Boolean, default: false },
 })
 const emit = defineEmits(['host-change', 'role-change', 'policy-synced', 'loading-change', 'test-result'])
 const state = ref({ requests: [], records: [] })
@@ -92,6 +93,9 @@ async function loadRecords() {
     media_type: activeFilter.value.media_type || '', status: activeFilter.value.status || '',
     page: String(recordPage.value), page_size: '20',
   })
+  if (props.recordTab === 'requests' && props.hidePriorityFilterRecords) {
+    params.set('hide_priority', 'true')
+  }
   try {
     const data = unwrapResponse(await props.api.get(`${props.pluginBase}/shared/records?${params}`))
     if (generation !== recordsGeneration) return
@@ -205,7 +209,7 @@ watch(() => [draft.value.enabled, draft.value.host_coordinator], ([enabled, host
 }, { immediate: true })
 watch(recordsLoading, value => emit('loading-change', value), { immediate: true })
 watch(() => [props.recordTab, activeFilter.value?.query, activeFilter.value?.owner,
-  activeFilter.value?.media_type, activeFilter.value?.status], (values, previous) => {
+  activeFilter.value?.media_type, activeFilter.value?.status, props.hidePriorityFilterRecords], (values, previous) => {
   if (props.mode !== 'records') return
   clearTimeout(searchTimer)
   recordsGeneration += 1

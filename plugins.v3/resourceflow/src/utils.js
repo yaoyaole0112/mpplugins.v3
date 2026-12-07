@@ -141,6 +141,7 @@ export function normalizeSettings(settings = {}) {
     result[key] = value > 0 ? value : null
   })
   result.global_proxy_delete = Boolean(result.global_proxy_delete)
+  result.hide_priority_filter_records = Boolean(result.hide_priority_filter_records)
   result.global_delete_size_range = result.global_proxy_delete
     ? String(result.global_delete_size_range || '').trim() || null
     : null

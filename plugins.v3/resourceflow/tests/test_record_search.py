@@ -90,9 +90,11 @@ class ApprovalSearchTests(unittest.TestCase):
         self.plugin._resource_ledger = {}
         self.plugin._identity_pending = {}
         self.plugin.save_data = Mock()
+        created_at = time.time() - 1000
         for index in range(125):
             row = {"request_id": str(index), "title": f"Show {index}", "phase": "queued",
-                   "task_id": "test", "updated": index, "body": {"url": "private-passkey"},
+                   "task_id": "test", "created": created_at, "updated": index,
+                   "body": {"url": "private-passkey"},
                    "files": [{"media_type": "tv", "media_title": "玫瑰战争", "tmdb_id": 123,
                               "season": 1, "episodes": [index + 1], "specs": {"resolution": "1080p"}}]}
             self.plugin._shared_claims[str(index)] = row
@@ -114,6 +116,40 @@ class ApprovalSearchTests(unittest.TestCase):
         self.assertEqual(len(result["items"]), 20)
         self.assertEqual(self.plugin.get_shared_records(status="rejected").data["total"], 1)
         self.assertEqual(self.plugin.get_shared_records(query="private-passkey").data["total"], 0)
+
+    def test_hide_priority_filter_option_only_hides_all_priority_rejections(self):
+        priority_reason = "本批同集仅保留最高优先级 P2"
+        self.plugin._shared_claims["0"].update(
+            phase="rejected",
+            files=[{"id": "priority", "media_type": "tv", "media_title": "玫瑰战争",
+                    "tmdb_id": 123, "season": 1, "episodes": [1], "specs": {}}],
+            rejected=[{"id": "priority", "reason": priority_reason}],
+        )
+        self.plugin._shared_claims["1"].update(
+            phase="rejected",
+            files=[
+                {"id": "priority", "media_type": "tv", "media_title": "玫瑰战争",
+                 "tmdb_id": 123, "season": 1, "episodes": [1], "specs": {}},
+                {"id": "blacklist", "media_type": "tv", "media_title": "玫瑰战争",
+                 "tmdb_id": 123, "season": 1, "episodes": [2], "specs": {}},
+            ],
+            rejected=[
+                {"id": "priority", "reason": priority_reason},
+                {"id": "blacklist", "reason": "种子命中黑名单"},
+            ],
+        )
+        self.plugin._shared_claims["2"].update(
+            phase="rejected",
+            files=[{"id": "other", "media_type": "tv", "media_title": "玫瑰战争",
+                    "tmdb_id": 123, "season": 1, "episodes": [3], "specs": {}}],
+            rejected=[{"id": "other", "reason": "最近播出日期不在范围内"}],
+        )
+
+        visible = self.plugin.get_shared_records(status="rejected", hide_priority=True).data
+        self.assertEqual(visible["total"], 2)
+        self.assertEqual({row["request_id"] for row in visible["items"]}, {"1", "2"})
+        unfiltered = self.plugin.get_shared_records(status="rejected", hide_priority=False).data
+        self.assertEqual(unfiltered["total"], 3)
 
     def test_waiting_qb_files_is_searchable_and_not_already_queued(self):
         self.plugin._shared_claims["0"].update(
@@ -151,7 +187,10 @@ class ApprovalSearchTests(unittest.TestCase):
         self.assertEqual(status["error"], "规格数值无效")
 
     def test_requests_created_sort_across_pages_even_after_old_updates(self):
-        for index, created, updated in ((0, 10, 80), (1, 20, 30), (2, 20, 40)):
+        now = time.time()
+        for index, created, updated in (
+            (0, now - 30, 80), (1, now - 20, 30), (2, now - 20, 40),
+        ):
             self.plugin._shared_claims[str(index)].update(created=created, updated=updated)
         pages = [self.plugin.get_shared_records(page=page, page_size=1).data for page in (1, 2, 3)]
         self.assertEqual([page["items"][0]["request_id"] for page in pages], ["1", "2", "0"])
@@ -171,6 +210,26 @@ class ApprovalSearchTests(unittest.TestCase):
         display = self.plugin._shared_record_display_page(page, "records")
         self.assertEqual(display["items"][0]["media_title"], "Gordon")
         self.assertEqual(page["items"][0]["media_title"], "")
+
+    def test_shared_record_display_restores_missing_specs_from_local_request_snapshot(self):
+        self.plugin._shared_claims["request"] = {
+            "files": [{
+                "id": "file", "specs": {
+                    "resolution": "2160p", "effects": "HDR", "size": 3456789012,
+                },
+            }],
+            "approved": {},
+        }
+        page = {"items": [{
+            "id": "claim", "request_id": "request", "file_id": "file",
+            "title": "Original Sound S02E07 2160p",
+            "specs": {"resolution": "2160p"},
+        }]}
+        result = self.plugin._shared_record_display_page(page, "records")
+        self.assertEqual(result["items"][0]["specs"]["resolution"], "2160p")
+        self.assertEqual(result["items"][0]["specs"]["effects"], "HDR")
+        self.assertEqual(result["items"][0]["specs"]["size"], 3456789012)
+        self.assertEqual(page["items"][0]["specs"], {"resolution": "2160p"})
 
     def test_requests_identity_task_and_specs_combined(self):
         result = self.plugin.get_shared_records(query="站点 玫瑰 S01E05 1080p").data

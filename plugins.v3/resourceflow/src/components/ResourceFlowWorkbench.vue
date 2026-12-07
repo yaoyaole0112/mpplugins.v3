@@ -93,6 +93,7 @@ const settingsDraft = ref({
   global_maxdlspeed: null,
   global_proxy_delete: false,
   global_torrent_blacklist_enabled: false,
+  hide_priority_filter_records: false,
   global_delete_size_range: null,
   shared_slow_download_minutes: 15,
   shared_min_download_kib_s: 100,
@@ -180,6 +181,7 @@ async function loadStatus({ preserveSelection = true, loadDetail = true, resetDr
       global_maxdlspeed: status.value.global_maxdlspeed ?? null,
       global_proxy_delete: Boolean(status.value.global_proxy_delete),
       global_torrent_blacklist_enabled: Boolean(status.value.global_torrent_blacklist_enabled),
+      hide_priority_filter_records: Boolean(status.value.hide_priority_filter_records),
       global_delete_size_range: status.value.global_delete_size_range ?? null,
       shared_slow_download_minutes: Number(status.value.shared_slow_download_minutes ?? 15),
       shared_min_download_kib_s: Number(status.value.shared_min_download_kib_s ?? 100),
@@ -1035,6 +1037,8 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
               <VSwitch v-model="settingsDraft.global_torrent_blacklist_enabled" label="种子黑名单"
                 hint="开启共享下载审批的任务站点之间，按完整种子名称排重"
                 persistent-hint color="primary" density="compact" inset />
+              <VSwitch v-model="settingsDraft.hide_priority_filter_records" label="不显示优先级规则过滤记录"
+                color="primary" density="compact" inset hide-details />
               <VSelect v-model="settingsDraft.douban_only_action" :items="doubanOnlyActions"
                 class="global-settings__selection-policy" label="当仅豆瓣可识别时"
                 density="comfortable" hide-details />
@@ -1166,6 +1170,7 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
           <div class="channel-dedup__tab-content">
           <SharedSettingsPanel v-if="channelDedupDialog"
             ref="sharedRecordsPanel" :api="api" :plugin-base="pluginBase" :record-tab="approvalTab"
+            :hide-priority-filter-records="status.hide_priority_filter_records"
             @host-change="sharedRecordsHost = $event"
             @loading-change="sharedRecordsLoading = $event" />
           </div>
