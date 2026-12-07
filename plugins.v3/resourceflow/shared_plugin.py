@@ -47,22 +47,38 @@ SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
 SHARED_AUDIT_BATCH_SIZE = 100
 HISTORY_IMPORT_BATCH_SIZE = 10
-PRIORITY_FILTER_REASON_MARKERS = (
-    "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
-    "未命中所选 MoviePilot 优先级规则",
-    "未达到更高优先级",
-    "本批同集仅保留最高优先级",
-    "本批同集同档 P",
-    "MoviePilot 优先级规则评估失败",
+PRIORITY_FILTER_REASONS = {
+    "同集同档位已有资源",
+    "同集已有在途下载，暂不重复申请",
+    "已选 MoviePilot 优先级规则组均不适用于当前媒体类型/类别",
+    "历史记录缺少相同版本的优先级证据，暂不重复下载",
+    "历史记录缺少原始规则评估资料，保留原占位",
+    "同集历史重评本轮预算已用尽，下轮继续",
+    "历史资源按新规则评估失败，保留原占位",
+    "历史资源在新规则下未命中，保留原占位",
+    "历史资源的新规则评估证据无效，保留原占位",
     "协调端 MoviePilot 媒体类型与候选身份不一致",
     "协调端返回的 MoviePilot 优先级证据无效",
     "协调端未能评估 MoviePilot 优先级",
+    "缺少媒体分类上下文",
+    "规范媒体类别无效",
+}
+PRIORITY_FILTER_REASON_PREFIXES = (
+    "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
+    "未命中所选 MoviePilot 优先级规则",
+    "本批同集仅保留最高优先级",
+    "本批同集同档 P",
+    "MoviePilot 优先级规则评估失败",
+    "媒体类型无效：",
+    "媒体分类上下文无效（",
 )
 
 
 def is_priority_filter_reason(reason):
-    return isinstance(reason, str) and any(
-        marker in reason for marker in PRIORITY_FILTER_REASON_MARKERS
+    return isinstance(reason, str) and (
+        reason in PRIORITY_FILTER_REASONS
+        or reason.startswith(PRIORITY_FILTER_REASON_PREFIXES)
+        or (reason.startswith("同集已有 P") and reason.endswith("未达到更高优先级"))
     )
 
 
@@ -781,20 +797,19 @@ class SharedResourceMixin:
                               or row.get("error") or "旧版本记录未保存具体释放原因，无法追溯")
         if phase == "awaiting_start" and row.get("selection_pending") and row.get("qb_file_list_pending"):
             phase = "awaiting_qb_files"
-        rejected_files = [
-            item for item in files
-            if decisions.get(item.get("id"), {}).get("reason")
-        ]
         priority_filtered = (
             phase == "rejected"
-            and len(rejected_files) == len(files)
-            and bool(rejected_files)
-            and all(is_priority_filter_reason(decisions[item["id"]]["reason"])
-                    for item in rejected_files)
+            and not approved
+            and bool(rejected)
+            and all(isinstance(item, dict) and is_priority_filter_reason(item.get("reason"))
+                    for item in rejected)
+            # Whole-pack rejection lists only the files that caused it.
+            and ((row.get("body") or {}).get("pack_policy") == "exclude"
+                 or (files and all(item.get("id") in decisions for item in files)))
         )
         return {
             "request_id": row["request_id"], "title": row["title"], "phase": phase,
-            "priority_filtered": priority_filtered,
+            "priority_filtered": bool(priority_filtered),
             "task_id": row["task_id"], "task_name": row.get("task_name") or getattr(task, "name", None),
             "site_name": self._shared_request_site(row, sites if sites is not None else {}),
             "media_category": "、".join(media_categories),

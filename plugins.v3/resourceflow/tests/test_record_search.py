@@ -151,6 +151,42 @@ class ApprovalSearchTests(unittest.TestCase):
         unfiltered = self.plugin.get_shared_records(status="rejected", hide_priority=False).data
         self.assertEqual(unfiltered["total"], 3)
 
+    def test_priority_filter_includes_existing_tiers_and_inapplicable_groups(self):
+        examples = (
+            "同集同档位已有资源",
+            "已选 MoviePilot 优先级规则组均不适用于当前媒体类型/类别",
+            "同集已有 P6，候选 P6 未达到更高优先级",
+            "同集已有在途下载，暂不重复申请",
+            "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
+            "历史资源在新规则下未命中，保留原占位",
+            "历史记录缺少相同版本的优先级证据，暂不重复下载",
+            "媒体分类上下文无效（AttributeError）",
+        )
+        for index, reason in enumerate(examples):
+            entry = self.plugin._shared_claims[str(index)]
+            entry["files"][0]["id"] = "file"
+            entry.update(phase="rejected", rejected=[{"id": "file", "reason": reason}])
+        entry = self.plugin._shared_claims["20"]
+        entry["files"][0]["id"] = "file"
+        entry.update(phase="rejected", rejected=[{"id": "file", "reason": "同规格已占位或已完成"}])
+
+        self.assertEqual(self.plugin.get_shared_records(status="rejected").data["total"], len(examples) + 1)
+        visible = self.plugin.get_shared_records(status="rejected", hide_priority=True, page_size=1).data
+        self.assertEqual(visible["total"], 1)
+        self.assertEqual(visible["items"][0]["request_id"], "20")
+
+    def test_hide_priority_filter_covers_whole_pack_rejected_for_one_file(self):
+        entry = self.plugin._shared_claims["0"]
+        entry["files"][0]["id"] = "file"
+        entry["files"].append({**entry["files"][0], "id": "other", "episodes": [2]})
+        entry.update(phase="rejected", rejected=[{"id": "file", "reason": "同集同档位已有资源"}])
+
+        entry["body"]["pack_policy"] = "partial"
+        self.assertEqual(self.plugin.get_shared_records(status="rejected", hide_priority=True).data["total"], 1)
+        entry["body"]["pack_policy"] = "exclude"
+        self.assertEqual(self.plugin.get_shared_records(status="rejected", hide_priority=True).data["total"], 0)
+        self.assertEqual(self.plugin.get_shared_records(status="rejected").data["total"], 1)
+
     def test_waiting_qb_files_is_searchable_and_not_already_queued(self):
         self.plugin._shared_claims["0"].update(
             phase="awaiting_start", selection_pending=True, qb_file_list_pending=True)
