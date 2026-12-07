@@ -13,7 +13,11 @@ import unittest
 from unittest.mock import Mock, patch
 import uuid
 
-from resourceflow.priority_rules import PriorityRuleSnapshot, evaluate_context
+from resourceflow.priority_rules import (
+    PriorityRuleSnapshot,
+    _named_group_fingerprint,
+    evaluate_context,
+)
 from resourceflow.shared_coordinator import CoordinatorStore
 from resourceflow.shared_http import ApprovalServer, HTTPSApprovalRPC
 from resourceflow.shared_models import ApprovalPeer, SharedSettingsPayload
@@ -468,6 +472,35 @@ class PrioritySnapshotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Drama"):
                 PriorityRuleSnapshot({"Drama": "Drama"})
 
+    def test_same_named_groups_for_different_categories_are_snapshotted_together(self):
+        groups = [
+            SimpleNamespace(name="🍬综艺", rule_string="WEB", media_type="电视剧", category="综艺"),
+            SimpleNamespace(name="🍬综艺", rule_string="WEB", media_type="电视剧", category="国产剧"),
+        ]
+        module = Mock()
+        module.rule_set = {"WEB": {"include": ["WEB"]}}
+        module.filter_torrents.side_effect = lambda names, torrents, media: [
+            setattr(torrents[0], "pri_order", 100) or torrents[0]
+        ]
+        with patch("resourceflow.priority_rules.FilterModule", return_value=module), \
+                patch("resourceflow.priority_rules.RuleHelper.get_rule_groups", return_value=groups), \
+                patch("app.application.rules.describe_rule_string_error", return_value=None):
+            snapshot = PriorityRuleSnapshot({"电视剧|综艺": "🍬综艺"})
+
+        self.assertEqual(len(snapshot.groups), 2)
+        self.assertIn("🍬综艺", snapshot.fingerprints)
+        self.assertEqual(
+            snapshot.fingerprints["🍬综艺"],
+            _named_group_fingerprint(groups, module),
+        )
+
+    def test_missing_selected_group_still_fails_closed(self):
+        with patch("resourceflow.priority_rules.FilterModule") as filter_module, \
+                patch("resourceflow.priority_rules.RuleHelper.get_rule_groups", return_value=[]):
+            filter_module.return_value.rule_set = {}
+            with self.assertRaisesRegex(ValueError, "不存在"):
+                PriorityRuleSnapshot({"电视剧|综艺": "🍬综艺"})
+
     def test_legacy_spec_mode_can_accept_context_without_priority_torrent(self):
         with TemporaryDirectory() as directory:
             store = CoordinatorStore(Path(directory) / "claims.sqlite3", "resources",
@@ -483,7 +516,6 @@ class PrioritySnapshotTests(unittest.TestCase):
             })
             self.assertTrue(reply["ok"], reply)
             self.assertEqual(len(reply["approved"]), 1)
-
 
 if __name__ == "__main__":
     unittest.main()

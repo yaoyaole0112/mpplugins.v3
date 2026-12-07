@@ -61,6 +61,17 @@ def rule_fingerprint(group, filter_module: FilterModule) -> str:
     return sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _named_group_fingerprint(groups, filter_module: FilterModule) -> str:
+    fingerprints = sorted({
+        rule_fingerprint(group, filter_module)
+        for group in groups
+    })
+    if len(fingerprints) == 1:
+        return fingerprints[0]
+    raw = json.dumps(fingerprints, ensure_ascii=True, separators=(",", ":"))
+    return sha256(raw.encode("utf-8")).hexdigest()
+
+
 def selected_fingerprints(selected_groups: dict[str, str]) -> dict[str, str]:
     """Fingerprint every explicitly selected group by its stable display name."""
     if not selected_groups:
@@ -71,9 +82,9 @@ def selected_fingerprints(selected_groups: dict[str, str]) -> dict[str, str]:
     result = {}
     for name in set(selected_groups.values()):
         matches = [group for group in groups if getattr(group, "name", None) == name]
-        if len(matches) != 1:
-            raise ValueError(f"MoviePilot 优先级规则组不存在或名称重复：{name}")
-        result[name] = rule_fingerprint(matches[0], filter_module)
+        if not matches:
+            raise ValueError(f"MoviePilot 优先级规则组不存在：{name}")
+        result[name] = _named_group_fingerprint(matches, filter_module)
     return result
 
 
@@ -98,18 +109,22 @@ class PriorityRuleSnapshot:
         self.fingerprints = {}
         for name in sorted(set(selected_groups.values())):
             matches = [group for group in configured if group.name == name]
-            if len(matches) != 1:
-                raise ValueError(f"MoviePilot 优先级规则组不存在或名称重复：「{name}」")
-            group = deepcopy(matches[0])
-            issue = describe_rule_string_error(group.rule_string or "", list(module.rule_set))
-            if issue:
-                raise ValueError(f"MoviePilot 优先级规则组「{name}」无效：{issue}")
-            groups.append(group)
-            self.fingerprints[name] = rule_fingerprint(group, module)
+            if not matches:
+                raise ValueError(f"MoviePilot 优先级规则组不存在：「{name}」")
+            copied_matches = [deepcopy(group) for group in matches]
+            for group in copied_matches:
+                issue = describe_rule_string_error(group.rule_string or "", list(module.rule_set))
+                if issue:
+                    raise ValueError(f"MoviePilot 优先级规则组「{name}」无效：{issue}")
+            groups.extend(copied_matches)
+            self.fingerprints[name] = _named_group_fingerprint(copied_matches, module)
         module.rulehelper = _SnapshotRuleHelper(groups)
         self.module = module
         self.groups = groups
-        self.cache = {group.name: (group, module, self.fingerprints[group.name]) for group in groups}
+        self.cache = {
+            name: (None, module, fingerprint)
+            for name, fingerprint in self.fingerprints.items()
+        }
 
 
 def evaluate(
@@ -151,10 +166,11 @@ def evaluate(
         filter_module_for_lookup = rule_snapshot.module if rule_snapshot else FilterModule()
         if not rule_snapshot:
             filter_module_for_lookup.init_module()
-        groups = [
-            group for group in (rule_snapshot.groups if rule_snapshot else RuleHelper.get_rule_groups())
-            if getattr(group, "name", None) in selected_names
-        ]
+        configured_groups = rule_snapshot.groups if rule_snapshot else RuleHelper.get_rule_groups()
+        groups_by_name = {
+            name: [group for group in configured_groups if getattr(group, "name", None) == name]
+            for name in selected_names
+        }
         applicable = filter_module_for_lookup.rulehelper.get_rule_group_by_media(
             media=classified_media, group_names=selected_names,
         )
@@ -162,8 +178,7 @@ def evaluate(
             str(getattr(group, "name", "") or "") for group in (applicable or [])
         }
         evaluations = []
-        for group in groups:
-            selected_name = str(getattr(group, "name", "") or "")
+        for selected_name in selected_names:
             if selected_name not in applicable_names:
                 continue
             active_group = selected_name
@@ -172,8 +187,8 @@ def evaluate(
             else:
                 filter_module = FilterModule()
                 filter_module.init_module()
-                fingerprint = rule_fingerprint(group, filter_module)
-                cache[selected_name] = (group, filter_module, fingerprint)
+                fingerprint = _named_group_fingerprint(groups_by_name[selected_name], filter_module)
+                cache[selected_name] = (None, filter_module, fingerprint)
             torrent = TorrentInfo(**torrent_fields)
             matched = filter_module.filter_torrents([selected_name], [torrent], classified_media)
             if not matched:
