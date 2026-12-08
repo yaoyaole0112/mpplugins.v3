@@ -247,6 +247,30 @@ class ApprovalSearchTests(unittest.TestCase):
         self.assertEqual(display["items"][0]["media_title"], "Gordon")
         self.assertEqual(page["items"][0]["media_title"], "")
 
+    def test_shared_record_display_restores_specs_through_linked_claim(self):
+        self.plugin._shared_claims["local-request"] = {
+            "files": [{
+                "id": "local-file", "specs": {
+                    "resolution": "2160p", "effects": "HDR", "size": 2345678901,
+                },
+            }],
+            "approved": {"local-file": "linked-claim"},
+        }
+        page = {"items": [{
+            "id": "linked-claim", "request_id": "coordinator-request", "file_id": "coordinator-file",
+            "title": "Show S01E01 2160p HDR", "specs": {"resolution": "2160p"},
+        }]}
+        item = self.plugin._shared_record_display_page(page, "records")["items"][0]
+        self.assertEqual(item["specs"]["effects"], "HDR")
+        self.assertEqual(item["specs"]["size"], 2345678901)
+
+    def test_shared_record_display_infers_legacy_effect_from_torrent_title(self):
+        page = {"items": [{
+            "id": "claim", "title": "Show S01E01 1080p WEB-DL H.264 AAC", "specs": {},
+        }]}
+        item = self.plugin._shared_record_display_page(page, "records")["items"][0]
+        self.assertEqual(item["specs"]["effects"], "SDR")
+
     def test_shared_record_display_restores_missing_specs_from_local_request_snapshot(self):
         self.plugin._shared_claims["request"] = {
             "files": [{

@@ -93,7 +93,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.4",
+    "version": "1.1.5",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -101,6 +101,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.5": "修复共享下载记录补全规格时仅按申请编号和文件编号查找快照的问题；增加按已批准 claim 关联回填特效和文件大小，旧记录特效按候选命名规则补全，不猜测缺失文件大小。",
       "v1.1.4": "完善本机下载申请的优先级过滤记录识别，覆盖同集同档、规则组不适用、历史档位比较及因优先级规则拒绝的整包申请；不改变实际审批。",
       "v1.1.3": "新增本机下载申请隐藏优先级规则过滤记录开关；共享下载记录标题补齐本机申请快照中的特效与文件大小，并提升镜像同步版本刷新旧缓存。",
       "v1.1.2": "修复 MP 自动分类策略变更后同名优先级规则组导致协调端刷新失败；同名规则按全部定义生成稳定指纹，保留分类适用性筛选，缺失规则仍失败关闭。",

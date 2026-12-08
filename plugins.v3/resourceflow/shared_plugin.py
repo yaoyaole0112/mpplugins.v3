@@ -17,7 +17,7 @@ from app.sdk.services import DownloaderHelper
 from app.modules.themoviedb.tmdbapi import TmdbApi
 
 from .active_dedup import download_files, paths_agree
-from .channel_dedup import normalize_specs, parse_torrent_files
+from .channel_dedup import candidate_file_specs, normalize_specs, parse_torrent_files
 from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ChannelDedupSettingsPayload
 from .record_search import (
     filename_display_title, matches_media_type, matches_owner, matches_record, record_display_title,
@@ -955,20 +955,40 @@ class SharedResourceMixin:
                                       for row in data["items"]]}
         sites = {}
         claims = getattr(self, "_shared_claims", {})
+        request_files = {}
+        claim_files = {}
+        for request_id, entry in claims.items():
+            files_by_id = {
+                file.get("id"): file for file in entry.get("files") or []
+                if isinstance(file, dict) and file.get("id")
+            }
+            for file_id, claim_id in (entry.get("approved") or {}).items():
+                source = files_by_id.get(file_id)
+                if not isinstance(source, dict):
+                    continue
+                request_files[(request_id, file_id)] = source
+                if isinstance(claim_id, str):
+                    claim_files[claim_id] = source
         items = []
         for row in data["items"]:
             item = display_title(row, row.get("title"))
             entry = claims.get(row.get("request_id"))
-            if entry and row.get("file_id"):
-                source = next((file for file in entry.get("files") or []
-                               if file.get("id") == row.get("file_id")), None)
-                source_specs = source.get("specs") if isinstance(source, dict) else None
-                if isinstance(source_specs, dict):
-                    specs = dict(item.get("specs") or {})
-                    for key in ("resolution", "effects", "size"):
-                        if specs.get(key) in (None, "") and source_specs.get(key) not in (None, ""):
-                            specs[key] = source_specs[key]
-                    item = {**item, "specs": normalize_specs(specs)}
+            source = request_files.get((row.get("request_id"), row.get("file_id")))
+            if source is None:
+                source = claim_files.get(row.get("id"))
+            source_specs = source.get("specs") if isinstance(source, dict) else None
+            specs = dict(item.get("specs") or {})
+            if isinstance(source_specs, dict):
+                for key in ("resolution", "effects", "size"):
+                    if specs.get(key) in (None, "") and source_specs.get(key) not in (None, ""):
+                        specs[key] = source_specs[key]
+            if specs.get("effects") in (None, ""):
+                # Match the candidate parser's naming convention for legacy rows.
+                parsed = candidate_file_specs("", None, row.get("title") or "", "")
+                if parsed and parsed[0].get("effects"):
+                    specs["effects"] = parsed[0]["effects"]
+            if specs != (item.get("specs") or {}):
+                item = {**item, "specs": normalize_specs(specs)}
             if not item.get("site_name") and entry and row["id"] in (entry.get("approved") or {}).values():
                 item = {**item, "site_name": self._shared_request_site(entry, sites)}
             items.append(item)
