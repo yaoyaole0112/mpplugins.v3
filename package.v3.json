@@ -93,7 +93,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.9",
+    "version": "1.1.11",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -101,6 +101,8 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.11": "修复朋友设备共享下载记录大小未显示：提升记录同步版本，客户端重建旧缓存并从协调端重新同步；保留记录中的单文件大小用于标题展示。",
+      "v1.1.10": "清理 MoviePilot 任务标签时使用保存的标签模式，兼容运行中配置变化；同步记录规格缓存升级，修复旧镜像不刷新朋友记录大小。",
       "v1.1.9": "修复 MoviePilot 内置 CNSUB 正则把英文单词中的 cht 误判为中文字幕，避免无中字资源命中中文字幕优先级；合并展示信息相同的多集摘要并去除重复种子标题；隐藏正常重复保护提示。",
       "v1.1.8": "站点任务忙碌时合并刷新请求，并在当前操作结束后补跑，避免忙时整轮跳过；记录站点查询耗时、结果数量和全局队列等待时间。",
       "v1.1.7": "下载器连续核验未找到已获批 Hash 时改为待核验并保留占位；增加本机人工确认释放，实时复查下载器，查询失败或任务仍存在时拒绝释放。",
