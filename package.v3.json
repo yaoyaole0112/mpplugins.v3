@@ -93,7 +93,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.7",
+    "version": "1.1.8",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -101,6 +101,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.8": "站点任务忙碌时合并刷新请求，并在当前操作结束后补跑，避免忙时整轮跳过；记录站点查询耗时、结果数量和全局队列等待时间。",
       "v1.1.7": "下载器连续核验未找到已获批 Hash 时改为待核验并保留占位；增加本机人工确认释放，实时复查下载器，查询失败或任务仍存在时拒绝释放。",
       "v1.1.6": "共享审批获批后不再重复执行最近播出等动态前置条件和任务时段校验；仅保留插件、任务、共享审批启停及下载器目标检查，任务配置对象热重载不再导致误暂缓。",
       "v1.1.5": "修复共享下载记录补全规格时仅按申请编号和文件编号查找快照的问题；增加按已批准 claim 关联回填特效和文件大小，旧记录特效按候选命名规则补全，不猜测缺失文件大小。",
