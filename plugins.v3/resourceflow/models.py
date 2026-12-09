@@ -492,6 +492,10 @@ class ResourceLedgerDeletePayload(BaseModel):
     key: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]+$")
 
 
+class SharedReleaseConfirmPayload(BaseModel):
+    request_id: str = Field(..., min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+
+
 class DoubanIdentityResolvePayload(BaseModel):
     douban_id: str = Field(..., min_length=1, max_length=32, pattern=r"^\d+$")
     media_type: Literal["movie", "tv"] = "tv"

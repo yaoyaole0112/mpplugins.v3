@@ -121,6 +121,8 @@ V6.3.7 起可在频道设置中另行开启“取消下载中的频道重复资�
 | --- | --- | --- |
 | `GET` | `/status` | 获取全局状态、任务摘要与可选站点下载器 |
 | `POST` | `/settings` | 更新插件与侧栏入口开关 |
+| `GET` | `/shared/records?kind=requests&page=1&page_size=20` | 查询本机申请及共享记录 |
+| `POST` | `/shared/release-confirm` | 重新查询下载器后人工确认释放待核验占位 |
 | `GET` | `/channel-dedup` | 获取频道监听配置、状态与最近解析记录 |
 | `POST` | `/channel-dedup/settings` | 保存监听频道与去重规格 |
 | `POST` | `/channel-dedup/poll` | 提交一次频道增量同步 |

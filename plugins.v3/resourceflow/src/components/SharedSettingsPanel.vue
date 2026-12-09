@@ -33,6 +33,7 @@ const requestRows = computed(() => uniqueRequestRows(recordRows.value.items).map
 })))
 const recordPage = ref(1)
 const recordsLoading = ref(false)
+const releaseBusyId = ref('')
 const recordFilters = ref({
   requests: { query: '', owner: '', media_type: '', status: '' },
   records: { query: '', owner: '', media_type: '', status: '' },
@@ -77,7 +78,7 @@ const phaseIcons = {
 const statusOptions = computed(() => [
   { value: '', title: '全部状态' },
   ...(props.recordTab === 'requests'
-    ? ['completed', 'queued', 'released', 'rejected']
+    ? ['completed', 'queued', 'uncertain', 'released', 'rejected']
     : ['reserved', 'queued', 'completed', 'released'])
     .map(value => ({ value, title: phaseNames[value] })),
 ])
@@ -156,6 +157,22 @@ async function perform(action) {
   error.value = ''
   try { await action() } catch (failure) { error.value = failure?.message || '共享审批操作失败' }
   finally { busy.value = false }
+}
+
+async function confirmRelease(row) {
+  if (releaseBusyId.value) return
+  releaseBusyId.value = row.request_id
+  error.value = ''
+  try {
+    unwrapResponse(await props.api.post(`${props.pluginBase}/shared/release-confirm`, {
+      request_id: row.request_id,
+    }))
+    await loadRecords()
+  } catch (failure) {
+    error.value = failure?.message || '复核下载器任务失败，未释放占位'
+  } finally {
+    releaseBusyId.value = ''
+  }
 }
 
 async function save() {
@@ -338,6 +355,11 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
           :class="row.timeout_reason || row.slow_cancel_reason ? 'shared-settings__cleanup-note text-body-2' : 'shared-settings__error text-body-2'">
           {{ row.error }}
         </p>
+        <VBtn v-if="row.phase === 'uncertain'" size="small" variant="tonal" color="warning"
+          prepend-icon="mdi-check-circle-outline" :loading="releaseBusyId === row.request_id"
+          :disabled="Boolean(releaseBusyId)" @click="confirmRelease(row)">
+          确认任务已移除并释放占位
+        </VBtn>
         <p v-if="row.integrity_error" class="shared-settings__error text-body-2">{{ row.integrity_error }}</p>
         <p v-for="(reason, index) in row.rejectionSummaries" :key="index" class="shared-settings__reason text-body-2">
           {{ reason }}

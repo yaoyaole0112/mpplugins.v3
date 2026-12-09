@@ -17,6 +17,7 @@ import zlib
 from zoneinfo import ZoneInfo
 
 from app.sdk.media import MetaInfo
+from resourceflow.models import SharedReleaseConfirmPayload
 from resourceflow.shared_cache import (
     HIGH_RESOLUTION_PACK_WAIT, HIGH_RESOLUTION_WAIT, find_resource_conflict,
 )
@@ -932,7 +933,7 @@ class AdmissionTests(unittest.TestCase):
         with patch("resourceflow.shared_plugin.DownloaderHelper", return_value=helper):
             self.plugin._reconcile_shared_entry(self.entry())
 
-    def test_uncertain_add_needs_grace_and_two_absence_checks_before_release(self):
+    def test_uncertain_add_keeps_reservation_after_repeated_absence_checks(self):
         self.plugin._add_local_prechecked_torrent.side_effect = lambda *args: None
         self.add()
         self.reconcile()
@@ -941,8 +942,46 @@ class AdmissionTests(unittest.TestCase):
         self.reconcile()
         self.assertEqual(self.entry()["phase"], "uncertain")
         self.reconcile()
-        self.assertEqual(self.entry()["phase"], "released")
+        self.assertEqual(self.entry()["phase"], "uncertain")
+        self.assertEqual(self.entry()["approved"], {file_row()["id"]: "b" * 32})
+        self.assertFalse(any(
+            call.args[1].get("confirmed_absent")
+            for call in self.plugin._shared_exchange.call_args_list
+        ))
+
+    def test_manual_release_requires_a_fresh_successful_absence_check(self):
+        self.add()
+        entry = self.entry()
+        self.plugin._shared_phase(entry, "uncertain", error="等待核验")
+        helper = Mock()
+        helper.get_service.return_value = SimpleNamespace(instance=self.downloader)
+        with patch("resourceflow.shared_plugin.DownloaderHelper", return_value=helper):
+            self.downloader.get_torrents.return_value = ([], None)
+            response = self.plugin.confirm_shared_release(
+                SharedReleaseConfirmPayload(request_id=entry["request_id"])
+            )
+        self.assertTrue(response.success)
+        self.assertEqual(entry["phase"], "released")
         self.assertTrue(self.plugin._shared_exchange.call_args.args[1]["confirmed_absent"])
+
+    def test_manual_release_refuses_existing_or_unqueryable_task(self):
+        self.add()
+        entry = self.entry()
+        self.plugin._shared_phase(entry, "uncertain", error="等待核验")
+        helper = Mock()
+        helper.get_service.return_value = SimpleNamespace(instance=self.downloader)
+        payload = SharedReleaseConfirmPayload(request_id=entry["request_id"])
+        with patch("resourceflow.shared_plugin.DownloaderHelper", return_value=helper):
+            for result, error in (([{"hash": "a" * 40}], None), ([], True)):
+                with self.subTest(error=error):
+                    self.downloader.get_torrents.return_value = (result, error)
+                    response = self.plugin.confirm_shared_release(payload)
+                    self.assertFalse(response.success)
+                    self.assertEqual(entry["phase"], "uncertain")
+                    self.assertFalse(any(
+                        call.args[1].get("confirmed_absent")
+                        for call in self.plugin._shared_exchange.call_args_list
+                    ))
 
     def test_recovery_refuses_unowned_task_and_unapproved_extra_files(self):
         self.add()

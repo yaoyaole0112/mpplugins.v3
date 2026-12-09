@@ -60,7 +60,7 @@ from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ResourceFlowSettingsPayload, 
 from .shared_plugin import QB_FILE_RETRY_INTERVAL, SharedResourceMixin
 from .models import (
     ChannelDedupSettingsPayload, DoubanIdentityResolvePayload, ResourceLedgerDeletePayload,
-    ResourcePendingApprovalPayload,
+    ResourcePendingApprovalPayload, SharedReleaseConfirmPayload,
     migrated_identity_policy, task_spec_dedup_enabled,
 )
 from .resource_dedup import evidence_key, index_records, resource_slot
@@ -292,7 +292,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.6"
+    plugin_version = "1.1.7"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -579,6 +579,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
              "auth": "bear", "summary": "测试审批连接与规则版本"},
             {"path": "/shared/reconcile", "endpoint": self.request_shared_reconcile, "methods": ["POST"],
              "auth": "bear", "summary": "核验未完成共享申请"},
+            {"path": "/shared/release-confirm", "endpoint": self.confirm_shared_release, "methods": ["POST"],
+             "auth": "bear", "summary": "复核下载器任务后人工释放共享占位"},
             {
                 "path": "/status",
                 "endpoint": self.get_status,

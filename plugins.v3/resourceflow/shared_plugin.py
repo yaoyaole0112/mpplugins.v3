@@ -18,7 +18,7 @@ from app.modules.themoviedb.tmdbapi import TmdbApi
 
 from .active_dedup import download_files, paths_agree
 from .channel_dedup import candidate_file_specs, normalize_specs, parse_torrent_files
-from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ChannelDedupSettingsPayload
+from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ChannelDedupSettingsPayload, SharedReleaseConfirmPayload
 from .record_search import (
     filename_display_title, matches_media_type, matches_owner, matches_record, record_display_title,
     record_owners, record_page, record_title_key,
@@ -612,6 +612,59 @@ class SharedResourceMixin:
         from app.runtime.thread import ThreadHelper
         ThreadHelper().submit(self.reconcile_shared_claims)
         return schemas.Response(success=True, message="已提交共享申请核验")
+
+    def confirm_shared_release(self, payload: SharedReleaseConfirmPayload) -> schemas.Response:
+        """Release an unresolved reservation only after an explicit request and a successful absence check."""
+        request_id = payload.request_id
+        if not self._shared_rpc_lock.acquire(blocking=False):
+            return schemas.Response(success=False, message="共享状态正在核验，请稍后重试")
+        try:
+            with self._shared_lock:
+                entry = self._shared_claims.get(request_id)
+                if not entry:
+                    return schemas.Response(success=False, message="未找到对应的本机共享申请")
+                if entry.get("phase") != "uncertain":
+                    if entry.get("phase") in {"completed", "released", "rejected"}:
+                        return schemas.Response(success=False, message="该申请已结束，无需再次释放")
+                    return schemas.Response(success=False, message="仅待核验申请可人工释放，请先执行共享申请核验")
+                remaining = [
+                    claim for file_id, claim in entry.get("approved", {}).items()
+                    if file_id not in entry.get("done", [])
+                ]
+                if not remaining:
+                    return schemas.Response(success=False, message="该申请没有未完成的共享占位")
+                service = DownloaderHelper().get_service(name=entry["downloader"])
+                if not service or not service.instance:
+                    return schemas.Response(success=False, message="下载器不可用，未释放占位")
+                try:
+                    torrents, query_error = service.instance.get_torrents(ids=[entry["hash"]])
+                except Exception as error:
+                    logger.warning(f"人工确认释放查询下载器失败 {entry.get('title', '')}：{error}")
+                    return schemas.Response(success=False, message="下载器查询失败，未释放占位")
+                if query_error or torrents is None:
+                    return schemas.Response(success=False, message="下载器查询失败，未释放占位")
+                if torrents:
+                    return schemas.Response(success=False, message="下载器仍存在该种子任务，未释放占位")
+                self._shared_update(
+                    entry,
+                    [{"claim": claim, "state": "released"} for claim in remaining],
+                    absent=True,
+                )
+                reason = "用户确认任务已移除；下载器复核未发现该 Hash，未完成文件占位已释放"
+                self._shared_phase(entry, "released", release_reason=reason, error="")
+                try:
+                    self._resume_priority_lowers(entry)
+                except Exception as error:
+                    logger.warning(f"人工释放后恢复低优先级任务失败 {entry.get('title', '')}：{error}")
+                logger.info(
+                    f"共享审批人工确认释放 {entry.get('title', '')}：申请 {request_id}；"
+                    f"Hash {entry.get('hash')}；{reason}"
+                )
+                return schemas.Response(success=True, message="已确认下载器中不存在该任务并释放未完成占位")
+        except SharedError as error:
+            return schemas.Response(success=False, message=f"协调端未确认释放，占位仍保留：{error}")
+        finally:
+            self._shared_rpc_lock.release()
 
     def _shared_policy_changed(self):
         if not getattr(self, "_shared_settings", None) or not self._shared_settings.host_coordinator:
@@ -2354,21 +2407,16 @@ class SharedResourceMixin:
             if entry.get("attempted_add") and time.time() - entry["created"] < 300:
                 return
             entry["absent_checks"] = entry.get("absent_checks", 0) + 1
-            if entry.get("attempted_add") and entry["absent_checks"] < 2:
-                self._save_shared()
-                return
-            remaining = [claim for file_id, claim in entry["approved"].items() if file_id not in entry.get("done", [])]
-            if remaining:
-                self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining], absent=True)
-            self._resume_priority_lowers(entry)
             self._shared_phase(
-                entry, "released",
-                release_reason=(
-                    "尚未确认加入下载器，连续核验均未发现该任务"
-                    if not entry.get("attempted_add") else
-                    "已尝试加入下载器，但连续核验均未发现任务；无法判断是手动移除、添加失败还是其他原因"
+                entry,
+                "uncertain",
+                error=(
+                    "下载器查询成功但未找到该 Hash；无法区分添加未完成、任务已移除或状态延迟，"
+                    "占位已保留。确认任务确已移除后，可手动核验并释放占位。"
+                    if entry.get("attempted_add") else
+                    "申请已获批但尚未确认加入下载器；当前未找到该 Hash，占位已保留。"
+                    "请恢复任务后重试，或确认任务已移除后手动释放占位。"
                 ),
-                error="",
             )
             return
         entry["absent_checks"] = 0

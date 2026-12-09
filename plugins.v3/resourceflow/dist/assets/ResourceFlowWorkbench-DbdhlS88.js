@@ -1404,7 +1404,7 @@ const _hoisted_25$1 = {
   class: "shared-settings__release-reason text-body-2"
 };
 const _hoisted_26$1 = {
-  key: 3,
+  key: 4,
   class: "shared-settings__error text-body-2"
 };
 const _hoisted_27$1 = { class: "shared-settings__ids" };
@@ -1472,6 +1472,7 @@ const requestRows = computed$1(() => uniqueRequestRows(recordRows.value.items).m
 })));
 const recordPage = ref$1(1);
 const recordsLoading = ref$1(false);
+const releaseBusyId = ref$1('');
 const recordFilters = ref$1({
   requests: { query: '', owner: '', media_type: '', status: '' },
   records: { query: '', owner: '', media_type: '', status: '' },
@@ -1516,7 +1517,7 @@ const phaseIcons = {
 const statusOptions = computed$1(() => [
   { value: '', title: '全部状态' },
   ...(props.recordTab === 'requests'
-    ? ['completed', 'queued', 'released', 'rejected']
+    ? ['completed', 'queued', 'uncertain', 'released', 'rejected']
     : ['reserved', 'queued', 'completed', 'released'])
     .map(value => ({ value, title: phaseNames[value] })),
 ]);
@@ -1597,6 +1598,22 @@ async function perform(action) {
   finally { busy.value = false; }
 }
 
+async function confirmRelease(row) {
+  if (releaseBusyId.value) return
+  releaseBusyId.value = row.request_id;
+  error.value = '';
+  try {
+    unwrapResponse(await props.api.post(`${props.pluginBase}/shared/release-confirm`, {
+      request_id: row.request_id,
+    }));
+    await loadRecords();
+  } catch (failure) {
+    error.value = failure?.message || '复核下载器任务失败，未释放占位';
+  } finally {
+    releaseBusyId.value = '';
+  }
+}
+
 async function save() {
   busy.value = true;
   error.value = '';
@@ -1672,6 +1689,7 @@ return (_ctx, _cache) => {
   const _component_VTextarea = _resolveComponent$1("VTextarea");
   const _component_VSelect = _resolveComponent$1("VSelect");
   const _component_VIcon = _resolveComponent$1("VIcon");
+  const _component_VBtn = _resolveComponent$1("VBtn");
 
   return (_openBlock$1(), _createElementBlock$1("section", {
     class: _normalizeClass$1(["shared-settings", { 'shared-settings--compact': __props.mode === 'settings' }])
@@ -2018,6 +2036,23 @@ return (_ctx, _cache) => {
                           class: _normalizeClass$1(row.timeout_reason || row.slow_cancel_reason ? 'shared-settings__cleanup-note text-body-2' : 'shared-settings__error text-body-2')
                         }, _toDisplayString$1(row.error), 3))
                       : _createCommentVNode$1("", true),
+                    (row.phase === 'uncertain')
+                      ? (_openBlock$1(), _createBlock$1(_component_VBtn, {
+                          key: 3,
+                          size: "small",
+                          variant: "tonal",
+                          color: "warning",
+                          "prepend-icon": "mdi-check-circle-outline",
+                          loading: releaseBusyId.value === row.request_id,
+                          disabled: Boolean(releaseBusyId.value),
+                          onClick: $event => (confirmRelease(row))
+                        }, {
+                          default: _withCtx$1(() => [...(_cache[22] || (_cache[22] = [
+                            _createTextVNode$1(" 确认任务已移除并释放占位 ", -1)
+                          ]))]),
+                          _: 1
+                        }, 8, ["loading", "disabled", "onClick"]))
+                      : _createCommentVNode$1("", true),
                     (row.integrity_error)
                       ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_26$1, _toDisplayString$1(row.integrity_error), 1))
                       : _createCommentVNode$1("", true),
@@ -2103,7 +2138,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-cc37239f"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-07d7bc74"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 
