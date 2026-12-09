@@ -11,6 +11,7 @@ from uuid import uuid4
 from resourceflow.shared_coordinator import CoordinatorStore
 from resourceflow.shared_http import (
     ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, RPC_PATH, _SOCKS5HTTPSConnection, _UnixHTTPConnection,
+    probe_private_approval_endpoint,
 )
 from resourceflow.shared_models import ApprovalPeer, SharedSettingsPayload
 from resourceflow.shared_protocol import MAX_BYTES, RULE_DEFAULTS, SharedError
@@ -90,6 +91,33 @@ class PrivateApprovalTest(TestCase):
             finally:
                 conn.close()
         self.assertEqual(self.socket.stat().st_mode & 0o777, 0o600)
+
+    def test_rpc_get_is_a_read_only_private_health_probe(self):
+        conn = _UnixHTTPConnection(self.socket, 2)
+        try:
+            conn.request("GET", RPC_PATH)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read(), b'{"ok":true}')
+        finally:
+            conn.close()
+
+    def test_https_health_probe_checks_expected_route(self):
+        with patch("resourceflow.shared_http.HTTPSConnection") as connection:
+            connection.return_value.getresponse.return_value.status = 200
+            probe_private_approval_endpoint("approval.example.ts.net")
+            connection.assert_called_once_with("approval.example.ts.net", port=443, timeout=8)
+            connection.return_value.request.assert_called_once_with(
+                "GET", RPC_PATH, headers={"Connection": "close"}
+            )
+
+    def test_https_health_probe_rejects_upstream_errors(self):
+        with patch("resourceflow.shared_http.HTTPSConnection") as connection:
+            connection.return_value.getresponse.return_value.status = 502
+            with self.assertRaisesRegex(SharedError, "HTTP 502"):
+                probe_private_approval_endpoint("approval.example.ts.net")
+        with self.assertRaisesRegex(SharedError, "域名"):
+            probe_private_approval_endpoint("not-a-tailscale-host.example")
 
     def test_existing_account_mapping_cannot_be_reassigned(self):
         self.assertTrue(self.call(0, "policy")["ok"])
@@ -296,6 +324,36 @@ class PluginHTTPSMigrationTest(TestCase):
             self.assertFalse(p.update_shared_settings(self.https).success)
         exchange.assert_not_called()
         self.assertIs(p._shared_settings, self.previous)
+
+    def test_coordinator_health_monitor_notifies_only_on_state_changes(self):
+        p = self.plugin
+        p._shared_settings = SharedSettingsPayload(
+            host_coordinator=True, https_listener=True, https_host="approval.example.ts.net",
+        )
+        p.post_message = Mock()
+        with patch("resourceflow.shared_plugin.probe_private_approval_endpoint",
+                   side_effect=SharedError("HTTP 502")) as probe:
+            p.monitor_private_approval_endpoint()
+            p.post_message.assert_not_called()
+            p.monitor_private_approval_endpoint()
+            self.assertEqual(p.post_message.call_count, 1)
+            p.monitor_private_approval_endpoint()
+            self.assertEqual(p.post_message.call_count, 1)
+            probe.assert_called_with("approval.example.ts.net", "", timeout=8)
+
+        with patch("resourceflow.shared_plugin.probe_private_approval_endpoint"):
+            p.monitor_private_approval_endpoint()
+            self.assertEqual(p.post_message.call_count, 2)
+            self.assertIn("恢复", p.post_message.call_args.kwargs["title"])
+            p.monitor_private_approval_endpoint()
+            self.assertEqual(p.post_message.call_count, 2)
+
+    def test_coordinator_health_monitor_is_disabled_without_self_check_host(self):
+        p = self.plugin
+        p._shared_settings = SharedSettingsPayload(host_coordinator=True, https_listener=True)
+        with patch("resourceflow.shared_plugin.probe_private_approval_endpoint") as probe:
+            p.monitor_private_approval_endpoint()
+        probe.assert_not_called()
 
     def test_https_only_coordinator_opens_existing_ledger_without_starting_bot(self):
         directory = TemporaryDirectory()

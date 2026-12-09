@@ -11,6 +11,7 @@ import time
 import uuid
 
 from app import schemas
+from app.schemas import NotificationType
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
 from app.sdk.services import DownloaderHelper
@@ -31,7 +32,9 @@ from .shared_coordinator import CoordinatorStore
 from .shared_history import (
     AUTHORITY_VERSION, HISTORY_RETENTION_DAYS, SITE_METADATA_VERSION, completion_rows, site_label,
 )
-from .shared_http import ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, approval_socket
+from .shared_http import (
+    ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, approval_socket, probe_private_approval_endpoint,
+)
 from .shared_models import SharedSettingsPayload
 from .shared_protocol import RULE_DEFAULTS, SharedError, digest, policy
 from .priority_rules import PriorityRuleSnapshot, selected_fingerprints
@@ -680,6 +683,11 @@ class SharedResourceMixin:
         self._shared_http_server = None
         self._shared_http_error = ""
         self._shared_http_retry_at = 0
+        self._approval_health_lock = threading.Lock()
+        self._approval_health_failures = 0
+        self._approval_health_state = self.get_data("approval_health_state") or ""
+        self._approval_health_error = self.get_data("approval_health_error") or ""
+        self._approval_health_error_persisted = self._approval_health_error
         self._shared_store = None
         self._shared_stopping = False
         self._shared_qb_file_retries = {}
@@ -716,6 +724,63 @@ class SharedResourceMixin:
         value = getattr(self, "_shared_settings", SharedSettingsPayload()).model_dump()
         return {**value, "instance_id": getattr(self, "_shared_instance_id", ""),
                 "legacy_namespace": self._shared_legacy_namespace}
+
+    def monitor_private_approval_endpoint(self):
+        """Check the coordinator's full tailnet route and notify only on state changes."""
+        config = getattr(self, "_shared_settings", None)
+        if (not config or not config.host_coordinator or not config.https_listener
+                or not config.https_host):
+            return
+        lock = getattr(self, "_approval_health_lock", None)
+        if not lock or not lock.acquire(blocking=False):
+            return
+        try:
+            try:
+                probe_private_approval_endpoint(config.https_host, config.https_proxy, timeout=8)
+            except Exception as error:
+                self._approval_health_failures = getattr(self, "_approval_health_failures", 0) + 1
+                detail = str(error).strip().replace("\n", " ")[:200]
+                self._approval_health_error = detail or type(error).__name__
+                if self._approval_health_failures < 2:
+                    return
+                if getattr(self, "_approval_health_state", "") != "down":
+                    self._approval_health_state = "down"
+                    self.save_data("approval_health_state", "down")
+                    self.save_data("approval_health_error", self._approval_health_error)
+                    self._approval_health_error_persisted = self._approval_health_error
+                    self._notify_private_approval_health(
+                        "【共享审批连接异常】",
+                        f"协调端私网审批完整链路连续两次自检失败。\n"
+                        f"原因：{self._approval_health_error}\n"
+                        "请检查 Tailscale Serve、Relay 转发容器及插件 RPC socket。",
+                    )
+                elif getattr(self, "_approval_health_error_persisted", None) != self._approval_health_error:
+                    self.save_data("approval_health_error", self._approval_health_error)
+                    self._approval_health_error_persisted = self._approval_health_error
+                return
+
+            self._approval_health_failures = 0
+            previous = getattr(self, "_approval_health_state", "")
+            self._approval_health_state = "up"
+            self._approval_health_error = ""
+            self._approval_health_error_persisted = ""
+            if previous != "up":
+                self.save_data("approval_health_state", "up")
+                self.save_data("approval_health_error", "")
+            if previous == "down":
+                self._notify_private_approval_health(
+                    "【共享审批连接已恢复】",
+                    "协调端私网审批完整链路自检已恢复，Tailscale Serve、Relay 与插件 RPC socket 均可访问。",
+                )
+        finally:
+            lock.release()
+
+    def _notify_private_approval_health(self, title, text):
+        logger.warning(f"{title} {text}")
+        try:
+            self.post_message(mtype=NotificationType.SiteMessage, title=title, text=text)
+        except Exception as error:
+            logger.warning(f"发送共享审批链路通知失败：{type(error).__name__}")
 
     def _shared_backoff_key(self, key):
         return f"{key}_https"
@@ -911,6 +976,13 @@ class SharedResourceMixin:
             "https_running": https_running, "https_listener_error": getattr(self, "_shared_http_error", ""),
             "coordinator_authority_id": store.authority()["authority_id"] if store else "",
             "coordinator_running": https_running,
+            "approval_health": {
+                "configured": bool(self._shared_settings.host_coordinator
+                                   and self._shared_settings.https_listener
+                                   and self._shared_settings.https_host),
+                "state": getattr(self, "_approval_health_state", ""),
+                "error": getattr(self, "_approval_health_error", ""),
+            },
             "last_error": self._shared_error,
             "last_ok": self._shared_last_ok,
             "retry_at": self._shared_retry_at,

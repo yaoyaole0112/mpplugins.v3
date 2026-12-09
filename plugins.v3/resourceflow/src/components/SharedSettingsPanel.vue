@@ -273,6 +273,14 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
     <div v-if="draft.host_coordinator" class="shared-settings__subsection">
       <VSwitch v-model="draft.https_listener" label="提供私网 HTTPS 审批入口"
         color="primary" density="compact" hide-details inset />
+      <div v-if="draft.https_listener" class="shared-settings__grid shared-settings__grid--health">
+        <VTextField v-model="draft.https_host" label="本机 Tailscale HTTPS 域名（链路自检）"
+          placeholder="resourceflow-approval.example.ts.net"
+          hint="用于从协调端回环检查 Serve、Relay 和插件 RPC" persistent-hint density="comfortable" hide-details="auto" />
+        <VTextField v-model="draft.https_proxy" label="链路自检 SOCKS5 代理（可选）"
+          placeholder="socks5h://tailscale-resourceflow:1055"
+          hint="协调端容器无法直连 tailnet 时填写" persistent-hint density="comfortable" hide-details="auto" />
+      </div>
       <div v-if="draft.https_listener" class="shared-settings__grid shared-settings__grid--coordinator">
         <div class="shared-settings__coordinator-left">
           <VTextField :model-value="state.coordinator_authority_id || ''" label="共享账本 ID"
@@ -289,6 +297,11 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         <div><dt>协调端：</dt><dd>{{ state.host_coordinator ? state.coordinator_running ? '本机运行中' : '本机未运行' : '远端' }}</dd></div>
         <div><dt>最近审批确认：</dt><dd>{{ timestamp(state.last_ok) }}</dd></div>
         <div><dt>协调端规则版本：</dt><dd>{{ state.probe?.policy?.revision?.slice(0, 12) || '-' }}</dd></div>
+        <div><dt>私网链路自检：</dt><dd>
+          {{ !state.approval_health?.configured ? '待配置自检域名' :
+            state.approval_health.state === 'down' ? `异常：${state.approval_health.error || '等待恢复'}` :
+              state.approval_health.state === 'up' ? '正常' : '等待首次检查' }}
+        </dd></div>
       </dl>
     </div>
     <div v-else class="shared-settings__grid shared-settings__grid--remote">
@@ -425,6 +438,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 .shared-settings__grid > * { min-inline-size: 0; }
 .shared-settings__subsection { display: grid; gap: 16px; min-inline-size: 0; }
 .shared-settings__grid--switches { align-items: center; }
+.shared-settings__grid--health { align-items: start; }
 .shared-settings__grid--identity { padding-block-start: 2px; }
 .shared-settings__coordinator-left { display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 8px; min-inline-size: 0; }
 .shared-settings__grid--coordinator :deep(.v-input) { min-inline-size: 0; }
@@ -482,6 +496,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 }
 @container shared-panel (min-width: 920px) {
   .shared-settings__grid--identity { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .shared-settings__grid--health { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .shared-settings__grid--coordinator { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); }
   .shared-settings__grid--coordinator > :deep(.v-input) { min-block-size: 120px; }
   .shared-settings__coordinator-left { grid-template-rows: repeat(2, minmax(0, 1fr)); }

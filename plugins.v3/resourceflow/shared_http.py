@@ -74,6 +74,11 @@ class ApprovalHandler(BaseHTTPRequestHandler):
     def send_error(self, code, *_, **__):
         self.reply(code)
 
+    def do_GET(self):
+        if self.path == RPC_PATH:
+            return self.reply(200, {"ok": True})
+        return self.reply(501)
+
     def reply(self, status, value=None):
         payload = canonical(value if value is not None else {"ok": False}).encode()
         if len(payload) > MAX_BYTES:
@@ -177,7 +182,7 @@ class _PrivateServer(ThreadingMixIn, UnixStreamServer):
         # Do not grow the worker pool or block the accept loop under load.
         if not self._slots.acquire(blocking=False):
             try:
-                request.setblocking(False)
+                request.settimeout(0.5)
                 request.sendall(BUSY_RESPONSE)
             except OSError:
                 pass
@@ -326,3 +331,29 @@ class HTTPSApprovalRPC:
         if result.get("ok") is not True or result.get("authority_id") != self.authority_id:
             raise SharedError("私网审批回执未确认或账本 ID 不匹配")
         return result
+
+
+def probe_private_approval_endpoint(host, proxy=None, timeout=8):
+    """Probe the public private-tailnet route through Serve, relay, and the RPC socket."""
+    if not HOST_PATTERN.fullmatch(host or ""):
+        raise SharedError("未配置协调端 Tailscale HTTPS 域名，无法执行完整链路自检")
+    _socks5_proxy_parts(proxy)
+    conn = (_SOCKS5HTTPSConnection(host, proxy, timeout=timeout) if proxy
+            else HTTPSConnection(host, port=443, timeout=timeout))
+    try:
+        conn.request("GET", RPC_PATH, headers={"Connection": "close"})
+        response = conn.getresponse()
+        response.read(1024)
+        if response.status != 200:
+            raise SharedError(f"私网审批链路自检失败：HTTP {response.status}")
+    except TimeoutError:
+        raise SharedError("私网审批链路自检超时") from None
+    except socket.gaierror:
+        raise SharedError("私网审批链路自检域名解析失败") from None
+    except ssl.SSLError:
+        raise SharedError("私网审批链路自检 TLS 握手或证书校验失败") from None
+    except (OSError, HTTPException) as error:
+        detail = str(error).strip().replace("\n", " ")[:120]
+        raise SharedError(f"私网审批链路自检连接失败：{detail or type(error).__name__}") from None
+    finally:
+        conn.close()
