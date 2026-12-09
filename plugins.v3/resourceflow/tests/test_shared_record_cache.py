@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -52,8 +53,29 @@ class SharedRecordCacheTests(unittest.TestCase):
         self.assertEqual(duplicate["rejected"][0]["claim"], first)
 
     def test_record_sync_version_is_bumped_for_display_spec_cache_refresh(self):
-        self.assertEqual(SYNC_VERSION, 6)
+        self.assertEqual(SYNC_VERSION, 7)
         self.assertEqual(self.store.authority()["record_sync_version"], SYNC_VERSION)
+
+    def test_new_sync_scope_refreshes_legacy_friend_record_size(self):
+        size = 2.3 * 1024 ** 3
+        claim = self.reserve(file_row(size=size))["approved"][0]["claim"]
+        self.sync()
+
+        with self.cache.connect() as db:
+            row = db.execute("SELECT data FROM mirror WHERE id=?", (claim,)).fetchone()
+            cached = json.loads(row["data"])
+            cached["specs"].pop("size", None)
+            db.execute("UPDATE mirror SET data=? WHERE id=?",
+                       (canonical(cached), claim))
+        self.assertNotIn("size", self.cache.search(self.scope, "", "", 1, 20, "")["items"][0]["specs"])
+
+        refreshed_scope = "example-scope-after-display-protocol-bump"
+        result = self.send(
+            "sync_records", cursor=0, authority_id=self.store.authority()["authority_id"],
+        )
+        self.cache.apply(refreshed_scope, 0, result, self.now)
+        mirrored = self.cache.search(refreshed_scope, "", "", 1, 20, "")["items"][0]
+        self.assertEqual(mirrored["specs"]["size"], size)
 
     def sync(self, **kwargs):
         cursor = self.cache.progress(self.scope)["cursor"]
