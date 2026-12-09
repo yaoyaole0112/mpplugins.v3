@@ -129,6 +129,37 @@ class SharedDownloadGateTests(unittest.TestCase):
         self.fixture.downloader.start_torrents.assert_not_called()
         self.plugin._shared_exchange.assert_not_called()
 
+    def test_post_approval_gate_ignores_dynamic_filters_and_task_object_reloads(self):
+        plugin = ResourceFlow.__new__(ResourceFlow)
+        task = SimpleNamespace(id="task", downloader="QB", enabled=True, spec_dedup_enabled=True)
+        reloaded_task = SimpleNamespace(id="task", downloader="QB", enabled=True, spec_dedup_enabled=True)
+        plugin._shared_stopping = False
+        plugin._enabled = True
+        plugin._shared_settings = SharedSettingsPayload(enabled=True)
+        plugin._task_configs = {"task": reloaded_task}
+        plugin._ResourceFlow__evaluate_pre_conditions_for_brush = Mock(return_value=(False, "outside"))
+        plugin._is_current_time_in_range = Mock(return_value=False)
+
+        self.assertTrue(plugin._shared_task_ready(task))
+        plugin._ResourceFlow__evaluate_pre_conditions_for_brush.assert_not_called()
+        plugin._is_current_time_in_range.assert_not_called()
+
+    def test_post_approval_gate_still_blocks_explicit_disable_or_downloader_change(self):
+        plugin = ResourceFlow.__new__(ResourceFlow)
+        task = SimpleNamespace(id="task", downloader="QB", enabled=True, spec_dedup_enabled=True)
+        plugin._shared_stopping = False
+        plugin._enabled = True
+        plugin._shared_settings = SharedSettingsPayload(enabled=True)
+        plugin._task_configs = {
+            "task": SimpleNamespace(id="task", downloader="QB", enabled=False, spec_dedup_enabled=True)
+        }
+        self.assertFalse(plugin._shared_task_ready(task))
+
+        plugin._task_configs["task"] = SimpleNamespace(
+            id="task", downloader="Transmission", enabled=True, spec_dedup_enabled=True
+        )
+        self.assertFalse(plugin._shared_task_ready(task))
+
     def test_real_coordinator_denial_never_adds_or_starts_peer_resource(self):
         """重放截图同集同规格、不同命名及大小，保留真实事务和客户端门禁。"""
         with TemporaryDirectory() as directory:

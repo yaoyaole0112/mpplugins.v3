@@ -2130,12 +2130,19 @@ class SharedResourceMixin:
         self._save_shared()
 
     def _shared_task_ready(self, task, existing_hash=None):
-        if not (not self._shared_stopping and self._enabled and task.enabled and task.spec_dedup_enabled
-                and self._shared_settings.enabled and self._task_configs.get(task.id) is task):
+        """Check explicit stop gates after approval without rerunning selection conditions."""
+        if not task:
             return False
-        with self._task_scope(task.id):
-            passed, _ = self._ResourceFlow__evaluate_pre_conditions_for_brush(exclude_hash=existing_hash)
-            return passed and self._is_current_time_in_range(task)
+        current_task = self._task_configs.get(task.id)
+        return bool(
+            not self._shared_stopping
+            and self._enabled
+            and current_task
+            and current_task.enabled
+            and current_task.spec_dedup_enabled
+            and current_task.downloader == task.downloader
+            and self._shared_settings.enabled
+        )
 
     @staticmethod
     def _shared_tag(entry):
