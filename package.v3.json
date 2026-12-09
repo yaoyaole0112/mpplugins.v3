@@ -497,7 +497,7 @@
     "name": "qBittorrent随机标签清理",
     "description": "仅删除 qBittorrent 种子上的随机标签，不删除或修改种子。",
     "labels": "下载器",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot/v3/docs/images/moviepilot.png",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",

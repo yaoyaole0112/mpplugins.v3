@@ -9,7 +9,7 @@ from app.log import logger
 from app.plugins import _PluginBase
 
 
-DEFAULT_PATTERN = r"^[A-Za-z0-9]{8,12}$"
+DEFAULT_PATTERN = r"^(?:[A-Za-z0-9]{8,12}|mp-task-[a-fA-F0-9]{31,32})$"
 DEFAULT_KEEP_TAGS = "MusicPilot"
 
 
@@ -40,7 +40,7 @@ class QbittorrentTagCleaner(_PluginBase):
     plugin_name = "qBittorrent随机标签清理"
     plugin_desc = "仅删除 qBittorrent 种子上的随机标签，不删除或修改种子。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot/v3/docs/images/moviepilot.png"
-    plugin_version = "1.0.4"
+    plugin_version = "1.0.5"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "qbittorrenttagcleaner_"
@@ -227,7 +227,7 @@ class QbittorrentTagCleaner(_PluginBase):
                                         "props": {
                                             "model": "pattern",
                                             "label": "随机标签正则",
-                                            "hint": "默认删除 8-12 位纯字母数字标签，例如 0G7NpbzEzF。",
+                                            "hint": "默认删除 8-12 位字母数字标签或 mp-task- 加 31-32 位十六进制标签。",
                                             "persistent-hint": True,
                                         },
                                     }
