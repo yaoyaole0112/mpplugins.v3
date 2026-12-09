@@ -64,6 +64,16 @@ test('five-file request shows the range and total once even with repeated file r
   ])
 })
 
+test('same visible quality stays grouped when hidden category or priority metadata differs', () => {
+  const files = [
+    file(1, { media_category: '其他剧', priority_level: 6 }),
+    file(2, { media_category: '剧集/其他剧', priority_level: 5 }),
+  ]
+  assert.deepEqual(requestMediaSummaries({ files }), [
+    '凤起微月 · S01E01-02 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 2.0 GB',
+  ])
+})
+
 test('identical visible summaries do not repeat within a card', () => {
   const files = [file(1, { tmdb_id: null }), file(1, { tmdb_id: null, path: 'other.mkv' })]
   assert.equal(requestMediaSummaries({ files }).length, 1)
@@ -171,6 +181,13 @@ test('unidentified files are never combined into a guessed identity', () => {
 test('missing Chinese title can use another file of the same verified media', () => {
   const rows = requestMediaSummaries({ files: [file(1, { media_title: '' }), file(2)] })
   assert.match(rows[0], /^凤起微月 · S01E01-02/)
+})
+
+test('shared request keeps the seed title only when no media summary is available', async () => {
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /<strong v-if="row\.mediaSummaries\.length"[^>]*>\{\{ row\.title \}\}/)
+  assert.match(source, /<strong v-else>\{\{ row\.title \}\}<\/strong>/)
+  assert.match(source, /showSharedWarning\(state\.last_error\)/)
 })
 
 test('aggregation does not mutate API records', () => {

@@ -49,7 +49,6 @@ export function requestMediaSummaries(row) {
   for (const [index, file] of (row.files || []).entries()) {
     const key = JSON.stringify([
       file.media_type, file.tmdb_id || `unknown-${index}`, file.season,
-      file.media_category, file.priority_level,
       ...qualityKeys.map(field => file.specs?.[field] === '' ? null : file.specs?.[field] ?? null),
     ])
     if (!groups.has(key)) groups.set(key, { file, episodes: new Set(), sizes: new Map() })

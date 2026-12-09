@@ -75,6 +75,8 @@ const phaseIcons = {
   queued: 'mdi-check-circle-outline', completed: 'mdi-check-circle-outline',
   released: 'mdi-minus-circle-outline', rejected: 'mdi-close-circle-outline', uncertain: 'mdi-help-circle-outline',
 }
+const showSharedWarning = message => Boolean(message) &&
+  !message.includes('启动前核验发现同规格资源已完成，保持暂停，不重复下载')
 const statusOptions = computed(() => [
   { value: '', title: '全部状态' },
   ...(props.recordTab === 'requests'
@@ -247,7 +249,9 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 <template>
   <section class="shared-settings" :class="{ 'shared-settings--compact': mode === 'settings' }">
     <VAlert v-if="error" type="error" variant="tonal" density="compact">{{ error }}</VAlert>
-    <VAlert v-if="state.last_error" type="warning" variant="tonal" density="compact">{{ state.last_error }}</VAlert>
+    <VAlert v-if="showSharedWarning(state.last_error)" type="warning" variant="tonal" density="compact">
+      {{ state.last_error }}
+    </VAlert>
     <VAlert v-if="state.integrity_error" type="error" variant="tonal" density="compact">{{ state.integrity_error }}</VAlert>
     <VAlert v-if="state.history_sync?.pending" type="warning" variant="tonal" density="compact">
       历史完成证据待同步：{{ state.history_sync.pending }} 条；同步确认前暂缓新增下载。
@@ -338,7 +342,6 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
             {{ requestSummary(row) }}
           </span>
         </div>
-        <strong v-if="row.mediaSummaries.length" class="shared-settings__torrent-title">{{ row.title }}</strong>
         <div class="shared-settings__meta text-caption">
           <span>申请时间：{{ timestamp(row.created) }}</span>
           <span v-if="row.download_started_at">下载开始：{{ timestamp(row.download_started_at) }}</span>

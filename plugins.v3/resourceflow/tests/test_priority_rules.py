@@ -1,14 +1,29 @@
 from types import SimpleNamespace
 import unittest
+from copy import deepcopy
+import re
 from unittest.mock import Mock, patch
 
 from app.domain.context import MediaInfo, TorrentInfo
 from app.schemas.types import MediaType
+from app.application.rules import BUILTIN_RULE_SET
 
 from resourceflow import priority_rules
 
 
 class PriorityRuleTests(unittest.TestCase):
+    def test_cns_subtitle_rule_does_not_match_english_cht_substring(self):
+        module = SimpleNamespace(
+            init_module=lambda: None,
+            rule_set={"CNSUB": deepcopy(BUILTIN_RULE_SET["CNSUB"])},
+        )
+        priority_rules._init_filter_module(module)
+        pattern = "|".join(module.rule_set["CNSUB"]["include"])
+
+        self.assertIsNotNone(re.search(pattern, "Dutch CHT", re.IGNORECASE))
+        self.assertIsNone(re.search(pattern, "Goede Tijden Slechte Tijden", re.IGNORECASE))
+        self.assertIsNot(module.rule_set["CNSUB"], BUILTIN_RULE_SET["CNSUB"])
+
     def test_priority_miss_uses_short_generic_reason(self):
         group = SimpleNamespace(
             name="Anime",

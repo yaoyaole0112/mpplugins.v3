@@ -13,11 +13,28 @@ from app.modules.filter import FilterModule
 from app.domain.context import MediaInfo, TorrentInfo
 from app.schemas.types import MediaType
 
+_CNSUB_BROKEN_SEPARATOR = r"([\s,.-\[])(chs|cht)(|[\s,.-\]])"
+_CNSUB_FIXED_SEPARATOR = r"([\s,.\-\[])(chs|cht)(|[\s,.\-\]])"
+
 
 def _dump(value: Any) -> dict:
     if hasattr(value, "model_dump"):
         return value.model_dump()
     return vars(value)
+
+
+def _init_filter_module(module: FilterModule) -> None:
+    """Initialize MoviePilot's filter and correct its built-in CNSUB separator range."""
+    module.init_module()
+    rule = (getattr(module, "rule_set", {}) or {}).get("CNSUB")
+    builtin = getattr(FilterModule, "builtin_rule_set", {}).get("CNSUB", {})
+    if not rule or rule != builtin:
+        return
+    includes = rule.get("include") or []
+    rule["include"] = [
+        item.replace(_CNSUB_BROKEN_SEPARATOR, _CNSUB_FIXED_SEPARATOR)
+        for item in includes
+    ]
 
 
 def groups_payload() -> list[dict]:
@@ -77,7 +94,7 @@ def selected_fingerprints(selected_groups: dict[str, str]) -> dict[str, str]:
     if not selected_groups:
         return {}
     filter_module = FilterModule()
-    filter_module.init_module()
+    _init_filter_module(filter_module)
     groups = RuleHelper.get_rule_groups()
     result = {}
     for name in set(selected_groups.values()):
@@ -103,7 +120,7 @@ class PriorityRuleSnapshot:
         from app.application.rules import describe_rule_string_error
 
         module = FilterModule()
-        module.init_module()
+        _init_filter_module(module)
         configured = RuleHelper.get_rule_groups()
         groups = []
         self.fingerprints = {}
@@ -165,7 +182,7 @@ def evaluate(
         cache = rule_snapshot.cache if rule_snapshot else (group_cache if group_cache is not None else {})
         filter_module_for_lookup = rule_snapshot.module if rule_snapshot else FilterModule()
         if not rule_snapshot:
-            filter_module_for_lookup.init_module()
+            _init_filter_module(filter_module_for_lookup)
         configured_groups = rule_snapshot.groups if rule_snapshot else RuleHelper.get_rule_groups()
         groups_by_name = {
             name: [group for group in configured_groups if getattr(group, "name", None) == name]
