@@ -292,7 +292,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.7"
+    plugin_version = "1.1.8"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -327,6 +327,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         raw_config = config or {}
         self._task_context = threading.local()
         self._task_locks: Dict[str, threading.Lock] = {}
+        self._brush_pending_lock = threading.Lock()
+        self._brush_pending: Set[str] = set()
+        self._brush_pending_counts: Dict[str, int] = {}
         self._brush_lock = threading.Lock()
         self._global_delete_lock = threading.Lock()
         self._runtime_lock = threading.Lock()
@@ -1164,6 +1167,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._task_configs.pop(task_id, None)
         self._task_locks.pop(task_id, None)
         self._runtime.pop(task_id, None)
+        with self._brush_pending_lock:
+            self._brush_pending.discard(task_id)
+            self._brush_pending_counts.pop(task_id, None)
         for data_name in self.TASK_DATA_NAMES:
             self.del_data(self._task_data_key(task_id, data_name))
         self._save_config()
@@ -1976,28 +1982,78 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not task or not self.get_state() or not task.enabled:
             return
         task_lock = self._task_locks.setdefault(task.id, threading.Lock())
-        if not task_lock.acquire(blocking=False):
-            logger.info(f"刷流任务 [{task.name}] 已有操作执行中，本轮跳过")
-            return
-        report = self._new_run_report("brush")
-        self._set_runtime(task.id, state="running", operation="brush", last_error=None)
+        with self._brush_pending_lock:
+            if not task_lock.acquire(blocking=False):
+                self._brush_pending.add(task.id)
+                self._brush_pending_counts[task.id] = self._brush_pending_counts.get(task.id, 0) + 1
+                logger.info(
+                    f"刷流任务 [{task.name}] 当前有操作执行，本轮合并为待补查"
+                    f"（累计 {self._brush_pending_counts[task.id]} 次）"
+                )
+                return
+            # A scheduled/manual invocation satisfies any previously coalesced request.
+            self._brush_pending.discard(task.id)
+        self._run_brush_with_lock(task, task_lock)
+
+    def _run_brush_with_lock(self, task: BrushTaskConfig, task_lock: threading.Lock) -> None:
+        """Run the acquired task and drain coalesced refresh requests without building a queue."""
+        rerun_count = 0
         try:
-            with self._brush_lock, self._task_scope(task.id):
-                self._run_brush(task, report)
-            report["success"] = report.get("result") not in {
-                "downloader_unavailable", "site_missing", "shared_approval_disabled",
-            }
-        except Exception as err:
-            report.update({"success": False, "error": str(err)})
-            self._set_runtime(task.id, last_error=str(err))
-            logger.error(f"刷流任务 [{task.name}] 执行失败：{str(err)}")
-        finally:
-            report["finished_at"] = self._now_iso()
-            self._append_run(task.id, report)
-            self._set_runtime(task.id, state="idle", operation=None)
-            task_lock.release()
-            if report.get("added_count"):
-                self._refresh_scheduler()
+            while True:
+                report = self._new_run_report("brush")
+                report["rerun_index"] = rerun_count
+                with self._brush_pending_lock:
+                    report["coalesced_refresh_requests"] = self._brush_pending_counts.pop(task.id, 0)
+                self._set_runtime(task.id, state="running", operation="brush", last_error=None)
+                wait_started = time.perf_counter()
+                try:
+                    with self._brush_lock:
+                        report["global_queue_seconds"] = round(time.perf_counter() - wait_started, 3)
+                        if report["global_queue_seconds"] >= 0.1:
+                            logger.info(
+                                f"刷流任务 [{task.name}] 全局刷流队列等待 "
+                                f"{report['global_queue_seconds']:.3f}s 后开始"
+                            )
+                        with self._task_scope(task.id):
+                            self._run_brush(task, report)
+                    report["success"] = report.get("result") not in {
+                        "downloader_unavailable", "site_missing", "shared_approval_disabled",
+                    }
+                except Exception as err:
+                    report.update({"success": False, "error": str(err)})
+                    self._set_runtime(task.id, last_error=str(err))
+                    logger.error(f"刷流任务 [{task.name}] 执行失败：{str(err)}")
+                finally:
+                    report["finished_at"] = self._now_iso()
+                    report["duration_seconds"] = round(
+                        time.perf_counter() - wait_started, 3
+                    )
+                    self._append_run(task.id, report)
+                    self._set_runtime(task.id, state="idle", operation=None)
+                    if report.get("added_count"):
+                        self._refresh_scheduler()
+
+                with self._brush_pending_lock:
+                    should_rerun = (
+                        task.id in self._brush_pending
+                        and self.get_state()
+                        and task.enabled
+                        and self._task_configs.get(task.id) is task
+                    )
+                    self._brush_pending.discard(task.id)
+                    if not should_rerun:
+                        task_lock.release()
+                        break
+                rerun_count += 1
+                logger.info(
+                    f"刷流任务 [{task.name}] 执行期间收到新的刷新请求，"
+                    f"合并后立即补查（第 {rerun_count} 次）"
+                )
+        except Exception:
+            # Keep the task lock recoverable if unexpected bookkeeping fails.
+            if task_lock.locked():
+                task_lock.release()
+            raise
 
     def _run_brush(self, task: BrushTaskConfig, report: dict) -> None:
         """在已绑定任务上下文中执行刷流核心流程"""
@@ -2089,7 +2145,37 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         """获取当前任务站点候选并逐项执行保留的选种规则"""
         task = self._get_task_config()
         logger.info(f"刷流任务 [{task.name}] 开始获取站点 {site.name} 的新种子")
-        torrents = TorrentsChain().rss(domain=site.domain) if task.rss_support else TorrentsChain().browse(domain=site.domain)
+        search_started = time.perf_counter()
+        search_method = "rss" if task.rss_support else "browse"
+        try:
+            torrents = (
+                TorrentsChain().rss(domain=site.domain)
+                if task.rss_support
+                else TorrentsChain().browse(domain=site.domain)
+            )
+        except Exception as err:
+            elapsed = round(time.perf_counter() - search_started, 3)
+            report.update({
+                "site_search_seconds": elapsed,
+                "site_search_method": search_method,
+                "site_search_success": False,
+            })
+            logger.warning(
+                f"刷流任务 [{task.name}] 站点查询失败：{site.name}，方式 {search_method}，"
+                f"耗时 {elapsed:.3f}s，错误 {type(err).__name__}"
+            )
+            raise
+        search_seconds = round(time.perf_counter() - search_started, 3)
+        report.update({
+            "site_search_seconds": search_seconds,
+            "site_search_method": search_method,
+            "site_search_success": True,
+            "site_result_count": len(torrents or []),
+        })
+        logger.info(
+            f"刷流任务 [{task.name}] 站点查询完成：{site.name}，方式 {search_method}，"
+            f"耗时 {search_seconds:.3f}s，结果 {len(torrents or [])} 条"
+        )
         if not torrents:
             report["result"] = "no_candidates"
             return
@@ -2613,7 +2699,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             self._set_runtime(task.id, last_error=str(err))
             logger.error(f"刷流任务 [{task.name}] 检查失败：{str(err)}")
         finally:
-            task_lock.release()
+            with self._brush_pending_lock:
+                task_lock.release()
         if self._global_dynamic_delete_enabled():
             try:
                 global_deleted_count = self._run_global_dynamic_delete()
@@ -2626,6 +2713,35 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         report["finished_at"] = self._now_iso()
         self._append_run(task.id, report)
         self._set_runtime(task.id, state="idle", operation=None)
+        self._dispatch_pending_brush(task.id)
+
+    def _dispatch_pending_brush(self, task_id: str) -> None:
+        """Start a coalesced brush immediately after a same-task check releases its lock."""
+        task = self._task_configs.get(task_id)
+        if not task or not self.get_state() or not task.enabled:
+            with self._brush_pending_lock:
+                self._brush_pending.discard(task_id)
+                self._brush_pending_counts.pop(task_id, None)
+            return
+        task_lock = self._task_locks.setdefault(task_id, threading.Lock())
+        with self._brush_pending_lock:
+            if task_id not in self._brush_pending or not task_lock.acquire(blocking=False):
+                return
+            self._brush_pending.discard(task_id)
+        logger.info(f"刷流任务 [{task.name}] 上次操作结束，开始执行合并的待补查")
+        self._run_brush_with_lock(task, task_lock)
+
+    def _queue_pending_brushes(self, task_ids: List[str]) -> None:
+        """Dispatch pending refreshes after cross-task operations release their locks."""
+        with self._brush_pending_lock:
+            pending = [task_id for task_id in task_ids if task_id in self._brush_pending]
+        for task_id in pending:
+            try:
+                ThreadHelper().submit(self._dispatch_pending_brush, task_id)
+            except Exception as err:
+                logger.warning(
+                    f"提交刷流任务 [{task_id}] 待补查失败，保留待补标记：{type(err).__name__}"
+                )
 
     def _run_check(self, task: BrushTaskConfig, report: dict) -> None:
         """在已绑定任务上下文中执行刷流种子检查"""
@@ -4120,7 +4236,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             logger.info(f"人工核验下载暂缓 {file_path}：{err}")
         finally:
             if task_lock and task_lock_acquired:
-                task_lock.release()
+                with self._brush_pending_lock:
+                    task_lock.release()
+                if task_id:
+                    self._dispatch_pending_brush(task_id)
 
     def forget_resource(self, payload: ResourceLedgerDeletePayload) -> schemas.Response:
         if getattr(self, "_shared_settings", None) and self._shared_settings.enabled:
@@ -4421,6 +4540,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not self._channel_cancel_lock.acquire(blocking=False):
             return
         locks = []
+        locked_task_ids = []
         brush_locked = False
         try:
             # No waiting while holding brush/task locks: busy tasks are retried on the next tick.
@@ -4433,6 +4553,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 if not lock.acquire(blocking=False):
                     continue
                 locks.append(lock)
+                locked_task_ids.append(task_id)
                 available.add(task_id)
             with self._channel_state_lock:
                 self._prune_channel_dedup_records()
@@ -4509,6 +4630,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if brush_locked:
                 self._brush_lock.release()
             self._channel_cancel_lock.release()
+            self._queue_pending_brushes(locked_task_ids)
 
     @staticmethod
     def _channel_live_hash(torrent: Any, kind: str) -> str:
