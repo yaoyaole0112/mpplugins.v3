@@ -633,6 +633,23 @@ class MediaScoutRank(_PluginBase):
             "telegram_bot": "",
         }
 
+    def __lookup_poster(self, title: str, year: int | None, mtype: MediaType) -> tuple[str, bool]:
+        """识别榜单标题并返回海报；布尔值表示本次识别是否完成。"""
+        try:
+            meta = MetaInfo(title)
+            meta.year = year
+            mediainfo: MediaInfo = self.chain.recognize_media(
+                meta=meta,
+                mtype=mtype,
+                cache=True,
+            )
+            if not mediainfo:
+                return "", True
+            return str(mediainfo.get_poster_image() or ""), True
+        except Exception as error:
+            logger.warning(f"获取榜单海报失败：{title}，{type(error).__name__}")
+            return "", False
+
     def get_page(self) -> List[dict]:
         """
         拼装插件详情页面，需要返回页面配置，同时附带数据
@@ -651,6 +668,37 @@ class MediaScoutRank(_PluginBase):
             ]
         if not isinstance(historys, list):
             historys = [historys]
+
+        # 旧历史没有保存海报时补录一次，不重新发送订阅命令。
+        history_changed = False
+        for history in historys:
+            if (
+                not isinstance(history, dict)
+                or history.get("poster")
+                or history.get("poster_lookup_attempted")
+            ):
+                continue
+            if history.get("type") == MediaType.MOVIE.value:
+                mtype = MediaType.MOVIE
+            elif history.get("type") == MediaType.TV.value:
+                mtype = MediaType.TV
+            else:
+                continue
+            title = str(history.get("title") or "").strip()
+            if not title:
+                continue
+            poster, completed = self.__lookup_poster(
+                title=title,
+                year=history.get("year"),
+                mtype=mtype,
+            )
+            if poster:
+                history["poster"] = poster
+            if completed:
+                history["poster_lookup_attempted"] = True
+            history_changed = history_changed or bool(poster) or completed
+        if history_changed:
+            self.save_data("history", historys)
 
         def safe_text(value, default: str = "—") -> str:
             """
@@ -1087,12 +1135,14 @@ class MediaScoutRank(_PluginBase):
                     logger.error(f"Telegram 发送未确认：{title}")
                     continue
                 unique_flag = f"mediascoutrank: {normalized_title}"
+                poster, _ = self.__lookup_poster(title, year, mtype)
                 history.append({
                     "title": title,
                     "releaseInfo": addr.get('releaseInfo'),
                     "platformDesc": addr.get('platformDesc', '未知'),
                     "type": mtype.value,
                     "year": year,
+                    "poster": poster,
                     "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "unique": unique_flag
                 })
