@@ -642,6 +642,21 @@
       "v4.1.0": "适配 MoviePilot V3 媒体身份与浏览器接口"
     }
   },
+  "MediaScoutRank": {
+    "name": "MediaScout榜单订阅",
+    "description": "监控猫眼榜单，并将新命中条目通过指定 Telegram Bot 发送订阅命令。",
+    "labels": "榜单,Telegram",
+    "version": "1.0.0",
+    "icon": "https://raw.githubusercontent.com/baozaodetudou/MoviePilot-Plugins/main/icons/maoyan.jpg",
+    "author": "helios",
+    "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
+    "release": false,
+    "system_version": ">=3.0.0",
+    "level": 1,
+    "history": {
+      "v1.0.0": "复制猫眼榜单采集功能，命中后发送“订阅 标题”至配置的 Telegram Bot，不再创建 MoviePilot 订阅。"
+    }
+  },
   "TransferFailureCleaner": {
     "name": "失败整理记录清理",
     "description": "通过加号自定义规则数量，按不同错误类型分别使用 MP 原生删除方式",
