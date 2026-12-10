@@ -12,6 +12,43 @@ from emetools.subscription_monitor import SubscriptionMonitor, matches_keyword, 
 
 
 class MatchingTests(unittest.TestCase):
+    def test_send_text_to_bot_uses_authorized_user_client(self):
+        plugin = MagicMock()
+        plugin.get_data.return_value = None
+        plugin._tg_session = "session"
+        plugin._tg_api_id = "1"
+        plugin._tg_api_hash = "hash"
+        plugin._monitor_config = {"sub": {"enabled": False, "channels": []},
+                                  "kw": {"enabled": False, "channels": []}}
+        monitor = SubscriptionMonitor(plugin)
+        client = MagicMock()
+        bot = SimpleNamespace(bot=True, username="target_bot")
+        client.get_entity = AsyncMock(return_value=bot)
+        client.send_message = AsyncMock(return_value=SimpleNamespace(id=42))
+        monitor._authorized = AsyncMock(return_value=client)
+
+        result = asyncio.run(monitor.send_text_to_bot("@target_bot", "订阅 此刻的生活"))
+
+        self.assertEqual(result, {"ok": True, "message_id": 42})
+        client.get_entity.assert_awaited_once_with("target_bot")
+        client.send_message.assert_awaited_once_with(
+            bot, "订阅 此刻的生活", parse_mode=None, link_preview=False)
+
+    def test_send_text_to_bot_rejects_non_bot_recipient(self):
+        plugin = MagicMock()
+        plugin.get_data.return_value = None
+        plugin._monitor_config = {"sub": {"enabled": False, "channels": []},
+                                  "kw": {"enabled": False, "channels": []}}
+        monitor = SubscriptionMonitor(plugin)
+        client = MagicMock()
+        client.get_entity = AsyncMock(return_value=SimpleNamespace(bot=False))
+        client.send_message = AsyncMock()
+        monitor._authorized = AsyncMock(return_value=client)
+
+        with self.assertRaisesRegex(ValueError, "不是 Bot"):
+            asyncio.run(monitor.send_text_to_bot("target_user", "订阅 测试剧"))
+        client.send_message.assert_not_awaited()
+
     def test_poll_timeout_on_one_channel_does_not_block_others_or_advance_cursor(self):
         plugin = MagicMock()
         plugin.get_data.return_value = None

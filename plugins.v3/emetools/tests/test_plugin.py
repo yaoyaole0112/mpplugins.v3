@@ -6,7 +6,7 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi import HTTPException
@@ -600,6 +600,19 @@ class PluginTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             self.run_async(self.plugin.monitor_action(MonitorChange(
                 operation="save", scope="kw", keywords=["["])))
+
+    def test_cross_plugin_telegram_send_reuses_monitor_client(self):
+        monitor = MagicMock()
+        monitor.send_text_to_bot = AsyncMock(return_value={"ok": True, "message_id": 42})
+
+        async def call(coroutine):
+            return await coroutine
+
+        monitor.call = call
+        self.plugin._monitor = monitor
+        result = self.plugin.send_telegram_user_message("@target_bot", "订阅 此刻的生活")
+        self.assertEqual(result, {"ok": True, "message_id": 42})
+        monitor.send_text_to_bot.assert_awaited_once_with("@target_bot", "订阅 此刻的生活")
 
     def test_credentials_change_requires_logout_and_unknown_settings_rejected(self):
         self.plugin._tg_session = "logged-in-session"

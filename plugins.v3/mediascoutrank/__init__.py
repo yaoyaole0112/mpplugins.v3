@@ -23,6 +23,8 @@ from app.schemas import MediaSource, MediaType
 from app.sdk.network import RequestUtils
 from app.sdk.media import normalize_media_source, resolve_media_identity
 
+from .history import already_sent, title_key
+
 
 class MediaScoutRank(_PluginBase):
     """
@@ -41,11 +43,11 @@ class MediaScoutRank(_PluginBase):
     # 插件名称
     plugin_name = "MediaScout榜单订阅"
     # 插件描述
-    plugin_desc = "监控猫眼数据，自动添加订阅。"
+    plugin_desc = "监控猫眼榜单，并通过媒体增强的 Telegram 个人账号发送订阅命令。"
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/baozaodetudou/MoviePilot-Plugins/main/icons/maoyan.jpg"
     # 插件版本
-    plugin_version = "4.2.2"
+    plugin_version = "1.0.1"
     # 插件作者
     plugin_author = "逗猫"
     # 作者主页
@@ -81,8 +83,7 @@ class MediaScoutRank(_PluginBase):
     _mg_num = 10
     _yk_enabled: bool = False
     _yk_num = 10
-    _bot_token = ""
-    _chat_id = ""
+    _telegram_bot = ""
 
     def init_plugin(self, config: dict = None):
         self.downloadchain = DownloadChain()
@@ -107,8 +108,7 @@ class MediaScoutRank(_PluginBase):
             self._iqy_num = config.get("iqy_num", 10)
             self._mg_num = config.get("mg_num", 10)
             self._yk_num = config.get("yk_num", 10)
-            self._bot_token = str(config.get("bot_token") or "").strip()
-            self._chat_id = str(config.get("chat_id") or "").strip()
+            self._telegram_bot = str(config.get("telegram_bot") or "").strip()
 
         self.__migrate_history_identity()
 
@@ -211,21 +211,9 @@ class MediaScoutRank(_PluginBase):
                                 'content': [{
                                     'component': 'VTextField',
                                     'props': {
-                                        'model': 'bot_token',
-                                        'label': 'Telegram Bot Token',
-                                        'type': 'password',
-                                        'autocomplete': 'new-password',
-                                    }
-                                }]
-                            },
-                            {
-                                'component': 'VCol',
-                                'props': {'cols': 12, 'md': 6},
-                                'content': [{
-                                    'component': 'VTextField',
-                                    'props': {
-                                        'model': 'chat_id',
-                                        'label': 'Telegram Chat ID',
+                                        'model': 'telegram_bot',
+                                        'label': '目标 Telegram Bot 用户名',
+                                        'placeholder': '@example_bot',
                                     }
                                 }]
                             },
@@ -642,8 +630,7 @@ class MediaScoutRank(_PluginBase):
             "tx_num": 10,
             "iqy_num": 10,
             "yk_num": 10,
-            "bot_token": "",
-            "chat_id": "",
+            "telegram_bot": "",
         }
 
     def get_page(self) -> List[dict]:
@@ -952,8 +939,7 @@ class MediaScoutRank(_PluginBase):
             "iqy_num": self._iqy_num,
             "mg_num": self._mg_num,
             "yk_num": self._yk_num,
-            "bot_token": self._bot_token,
-            "chat_id": self._chat_id,
+            "telegram_bot": self._telegram_bot,
         })
 
     def __refresh_maoyan(self):
@@ -1081,23 +1067,26 @@ class MediaScoutRank(_PluginBase):
                 except Exception as e:
                     logger.warn(e)
                     year = None
-                unique_flag = f"mediascoutrank: {mtype}_{title}_{year}"
-                if unique_flag in [h.get("unique") for h in history]:
+                normalized_title = title_key(title)
+                if already_sent(history, title):
                     continue
-                if not self._bot_token or not self._chat_id:
-                    logger.error("MediaScout榜单订阅未配置 Telegram Bot Token 或 Chat ID")
+                if not self._telegram_bot:
+                    logger.error("MediaScout榜单订阅未配置目标 Telegram Bot 用户名")
                     continue
-                response = RequestUtils(timeout=15).post_res(
-                    f"https://api.telegram.org/bot{self._bot_token}/sendMessage",
-                    json={"chat_id": self._chat_id, "text": f"订阅 {title}"},
+                from app.runtime.extensions.plugin.manager import PluginManager
+                enhancer = next(
+                    (plugin for plugin in PluginManager().running_plugins.values()
+                     if type(plugin).__name__ == "EmeTools"),
+                    None,
                 )
-                if not response:
-                    logger.error(f"Telegram 发送失败：{title}")
+                if not enhancer:
+                    logger.error("MediaScout榜单订阅无法发送：媒体增强插件未运行")
                     continue
-                result = response.json()
-                if not result.get("ok"):
-                    logger.error(f"Telegram 发送失败：{title}，{result.get('description', '未知错误')}")
+                result = enhancer.send_telegram_user_message(self._telegram_bot, f"订阅 {title}")
+                if not result or not result.get("ok"):
+                    logger.error(f"Telegram 发送未确认：{title}")
                     continue
+                unique_flag = f"mediascoutrank: {normalized_title}"
                 history.append({
                     "title": title,
                     "releaseInfo": addr.get('releaseInfo'),
@@ -1109,7 +1098,7 @@ class MediaScoutRank(_PluginBase):
                 })
                 logger.info(f"Telegram 已发送订阅命令：{title}")
             except Exception as e:
-                logger.error(f"Telegram 发送榜单条目失败：{e}")
+                logger.error(f"Telegram 发送榜单条目失败：{type(e).__name__}")
 
     @staticmethod
     def __safe_int(value) -> int | None:

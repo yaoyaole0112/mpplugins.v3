@@ -270,6 +270,20 @@ class SubscriptionMonitor:
             raise ValueError("请先登录 Telegram 账号")
         return client
 
+    async def send_text_to_bot(self, username, text):
+        username = str(username or "").strip().lstrip("@")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username):
+            raise ValueError("请输入目标 Telegram Bot 用户名")
+        text = str(text or "").strip()
+        if not text:
+            raise ValueError("Telegram 消息不能为空")
+        client = await self._authorized()
+        entity = await client.get_entity(username)
+        if not getattr(entity, "bot", False):
+            raise ValueError("目标 Telegram 用户不是 Bot")
+        message = await client.send_message(entity, text, parse_mode=None, link_preview=False)
+        return {"ok": True, "message_id": getattr(message, "id", None)}
+
     async def send_code(self, phone):
         if not re.fullmatch(r"\+\d{7,15}", phone or ""):
             raise ValueError("手机号需为国际格式，例如 +8613800000000")

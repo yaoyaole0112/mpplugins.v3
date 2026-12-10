@@ -133,7 +133,7 @@ class EmeTools(_PluginBase):
     plugin_name = "媒体增强"
     plugin_desc = "在 MoviePilot 中提供订阅监控、缺集检测、媒体清理、电影与剧集数据补全、无效数据清理及 115 文件管理。"
     plugin_icon = ICON_URL
-    plugin_version = "2.10.86"
+    plugin_version = "2.10.87"
     plugin_author = "helios"
     plugin_order = 46
     plugin_config_prefix = "emetools_"
@@ -1451,6 +1451,16 @@ class EmeTools(_PluginBase):
         except Exception as exc:
             logger.warning(f"媒体增强 Telegram 操作失败: {type(exc).__name__}")
             raise HTTPException(status_code=400, detail=f"Telegram 操作失败：{type(exc).__name__}；请检查登录信息和网络连接") from exc
+
+    def send_telegram_user_message(self, recipient: str, text: str) -> dict:
+        """Send one text through the already-authorized personal Telegram session."""
+        try:
+            return asyncio.run(self._monitor.call(self._monitor.send_text_to_bot(recipient, text)))
+        except ValueError:
+            raise
+        except Exception as exc:
+            logger.warning("媒体增强 Telegram：跨插件发送失败，错误类型=%s", type(exc).__name__)
+            raise RuntimeError(f"媒体增强 Telegram 发送失败：{type(exc).__name__}") from None
 
     async def save_schedule(self, change: ScheduleChange) -> dict:
         section = change.section
