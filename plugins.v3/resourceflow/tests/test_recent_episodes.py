@@ -312,12 +312,12 @@ class RecentEpisodeRuleTest(unittest.TestCase):
         )
         self.assertEqual(inferred, set())
 
-    def test_missing_episode_fallback_does_not_use_special_or_old_anchor(self):
+    def test_missing_episode_fallback_uses_special_titles_and_rejects_old_anchor(self):
         plugin = ResourceFlow.__new__(ResourceFlow)
         plugin._recent_missing_date_tolerance_days = 7
         plugin._recent_episode_evidence = {}
         plugin.save_data = Mock()
-        for title in ("抢鲜版", "预告"):
+        for title in ("抢鲜版", "预告", "Extra", "加更", "加码"):
             dates = {8: "2026-11-18"}
             sources = {8: "TMDB整季API"}
             self.assertEqual(
@@ -331,7 +331,7 @@ class RecentEpisodeRuleTest(unittest.TestCase):
                     sources,
                     date(2026, 11, 20),
                 ),
-                set(),
+                {9},
             )
         dates = {8: "2026-11-01"}
         self.assertEqual(
@@ -673,8 +673,8 @@ class RecentEpisodeRuleTest(unittest.TestCase):
             result = self.select_files(paths, SimpleNamespace(tmdb_id=294498, title="多喜一家人"),
                                        {1: [(8, "2026-11-18")]}, days=1, plugin=plugin)
         # E08 has an explicit date outside the task cutoff. E07 is before the
-        # anchor, and a preview cannot borrow E11's inference from a real file.
-        self.assertEqual(result["accepted"], {paths[0], paths[2]})
+        # anchor. Files with preview keywords use the same inferred dates.
+        self.assertEqual(result["accepted"], {paths[0], paths[2], paths[3]})
         self.assertEqual([item.args[2:] for item in plugin._recent_episode_ai_dates.call_args_list],
                          [(1, [7]), (2, [11])])
         self.assertEqual(web.call_count, 2)

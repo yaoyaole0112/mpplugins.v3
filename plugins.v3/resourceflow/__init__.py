@@ -298,7 +298,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.14"
+    plugin_version = "1.1.15"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -5504,16 +5504,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         match = re.search(r"\b(\d{4})\b", str(year or ""))
         return int(match.group(1)) if match else None
 
-    @staticmethod
-    def _recent_date_blocked_title(title: str, path: str) -> bool:
-        """排除预告、抢鲜及花絮等不代表正片播出的文件。"""
-        text = normalize("NFKC", f"{title} {path}").lower()
-        return bool(re.search(
-            r"(?:预告|先行|抢鲜|花絮|特别篇|番外|彩蛋|preview|preair|advanced|bonus|"
-            r"teaser|trailer|special|clip)",
-            text,
-        ))
-
     def _record_recent_episode_evidence(
         self,
         tmdb_id: int,
@@ -6072,11 +6062,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         """Infer missing dates from recent weekly cadence, then use a bounded gap tolerance."""
         missing = [number for number in episodes if not dates.get(number)]
         known = [number for number, value in dates.items() if release_date(value)]
-        if (
-            not missing
-            or not known
-            or self._recent_date_blocked_title(title, path)
-        ):
+        if not missing or not known:
             return set()
         latest = max(known)
         latest_date = dates.get(latest)
@@ -6433,10 +6419,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             effective_days = days + grace_days
             cutoff = today - timedelta(days=effective_days)
             episodes = sorted({number for _, numbers, *_ in files for number in numbers})
-            eligible_missing = {
-                number for path, numbers, *_ in files if not self._recent_date_blocked_title(title, path)
-                for number in numbers
-            }
             try:
                 dates, sources = {}, {}
                 if tmdb_id:
@@ -6485,12 +6467,12 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 inferred, ai_dates = set(), {}
                 ai_diagnostics = {}
                 inference_reason = "未满足日期推断条件"
-                if not episode_group and eligible_missing:
+                if not episode_group and episodes:
                     explicit_anchors = {
                         number: value for number, value in dates.items() if release_date(value)
                     }
                     inferred = self._infer_missing_episode_dates(
-                        title, "", media, season, sorted(eligible_missing), dates, sources, today
+                        title, "", media, season, episodes, dates, sources, today
                     )
                     if not explicit_anchors:
                         inference_reason = "同季没有已知播出日期可作为推断锚点"
@@ -6512,13 +6494,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                                 f"最新明确播出日期 E{latest_number:02d}={latest_date} "
                                 f"已超出日期推断容差 {tolerance} 天"
                             )
-                        elif not any(number > latest_number for number in eligible_missing):
+                        elif not any(number > latest_number for number in episodes):
                             inference_reason = (
                                 f"候选集号不在最新明确集号 E{latest_number:02d} 之后"
                             )
                         elif inferred:
                             inference_reason = "已按最新明确日期和容差完成推断"
-                    still_missing = sorted(number for number in eligible_missing if not dates.get(number))
+                    still_missing = [number for number in episodes if not dates.get(number)]
                     if still_missing:
                         search_aliases = [name, *(Path(row[0].replace("\\", "/")).stem for row in files)]
                         ai_dates = self._recent_episode_ai_dates(
@@ -6535,27 +6517,21 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 continue
             for path, numbers, *_ in files:
                 try:
-                    uses_fallback = not self._recent_date_blocked_title(title, path)
-                    if uses_fallback:
-                        for number in numbers:
-                            result = ai_dates.get(number)
-                            if not result:
-                                continue
-                            if result["confidence"] == "medium":
-                                logger.info(
-                                    f"最近播出日期排除 {path}：S{season:02d}E{number:02d} "
-                                    f"仅有中置信度来源，按本轮过滤处理"
-                                )
-                            elif result["confidence"] == "low":
-                                logger.info(
-                                    f"最近播出日期排除 {path}：S{season:02d}E{number:02d} "
-                                    f"AI 来源置信度低，暂不自动下载"
-                                )
-                    if any(not dates.get(number) or (
-                        not uses_fallback and (
-                            number in inferred or number in ai_dates
-                        )
-                    ) for number in numbers):
+                    for number in numbers:
+                        result = ai_dates.get(number)
+                        if not result:
+                            continue
+                        if result["confidence"] == "medium":
+                            logger.info(
+                                f"最近播出日期排除 {path}：S{season:02d}E{number:02d} "
+                                f"仅有中置信度来源，按本轮过滤处理"
+                            )
+                        elif result["confidence"] == "low":
+                            logger.info(
+                                f"最近播出日期排除 {path}：S{season:02d}E{number:02d} "
+                                f"AI 来源置信度低，暂不自动下载"
+                            )
+                    if any(not dates.get(number) for number in numbers):
                         if episode_group:
                             raise ValueError(
                                 f"集号 S{season:02d} 缺少对应剧集组的逐集播出日期；"
@@ -6563,13 +6539,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                             )
                         missing_reasons = []
                         for number in numbers:
-                            if dates.get(number) and (
-                                not uses_fallback and (number in inferred or number in ai_dates)
-                            ):
-                                missing_reasons.append(
-                                    f"E{number:02d}的日期来源不符合自动放行条件"
-                                )
-                            elif not dates.get(number):
+                            if not dates.get(number):
                                 ai_result = ai_dates.get(number)
                                 if ai_result:
                                     missing_reasons.append(
@@ -6578,17 +6548,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                                         f"（{ai_result['source'][:120]}），按本轮排除过滤"
                                     )
                                 else:
-                                    if not uses_fallback:
-                                        missing_reasons.append(
-                                            f"E{number:02d}无 TMDB/豆瓣逐集日期；"
-                                            "该文件命中推断屏蔽规则，未使用日期推断或 AI 兜底"
-                                        )
-                                    else:
-                                        missing_reasons.append(
-                                            f"E{number:02d}无 TMDB/豆瓣逐集日期；"
-                                            f"日期推断未通过（{inference_reason}）；"
-                                            f"{ai_diagnostics.get('message', 'AI日期核验未执行')}"
-                                        )
+                                    missing_reasons.append(
+                                        f"E{number:02d}无 TMDB/豆瓣逐集日期；"
+                                        f"日期推断未通过（{inference_reason}）；"
+                                        f"{ai_diagnostics.get('message', 'AI日期核验未执行')}"
+                                    )
                         raise ValueError("；".join(missing_reasons))
                     detail = ", ".join(
                         f"S{season:02d}E{number:02d}：{sources[number]}" if number in inferred
