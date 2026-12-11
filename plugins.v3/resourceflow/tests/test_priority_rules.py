@@ -12,6 +12,38 @@ from resourceflow import priority_rules
 
 
 class PriorityRuleTests(unittest.TestCase):
+    def test_detail_fps_lookup_is_limited_to_ambiguous_hfr_priority_candidates(self):
+        selected = {"电视剧|国产剧": "China"}
+        self.assertTrue(priority_rules.needs_detail_frame_rate(
+            selected, "Show S01E01 HFR WEB-DL",
+        ))
+        self.assertFalse(priority_rules.needs_detail_frame_rate(
+            selected, "Show S01E01 HFR 60FPS WEB-DL",
+        ))
+        self.assertFalse(priority_rules.needs_detail_frame_rate(
+            {}, "Show S01E01 HFR WEB-DL",
+        ))
+        self.assertFalse(priority_rules.needs_detail_frame_rate(
+            selected, "Show S01E01 HDR WEB-DL",
+        ))
+
+    def test_detail_page_fps_parser_extracts_explicit_frame_rate_only(self):
+        self.assertEqual(
+            priority_rules.parse_detail_frame_rate(
+                "<div>MediaInfo</div><p>帧率：60.000 FPS</p><p>DDP5.1</p>"
+            ),
+            60,
+        )
+        self.assertEqual(
+            priority_rules.parse_detail_frame_rate(
+                "<div>Frame rate: 59.94 FPS</div>"
+            ),
+            59.94,
+        )
+        self.assertIsNone(priority_rules.parse_detail_frame_rate(
+            "<div>HFR / DDP5.1 / 10bit</div>"
+        ))
+
     def test_cns_subtitle_rule_does_not_match_english_cht_substring(self):
         module = SimpleNamespace(
             init_module=lambda: None,

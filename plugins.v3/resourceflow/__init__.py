@@ -76,7 +76,12 @@ from .channel_dedup import (
     normalize_specs, parse_candidate_file, parse_channel_messages, parse_episode, parse_specs, parse_torrent_files,
     repair_record_frame_rates, same_release, specs_match,
 )
-from .priority_rules import evaluate as evaluate_priority, groups_payload
+from .priority_rules import (
+    evaluate as evaluate_priority,
+    groups_payload,
+    needs_detail_frame_rate,
+    parse_detail_frame_rate,
+)
 from .shared_cache import find_resource_conflict, same_media_file
 
 
@@ -292,7 +297,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.11"
+    plugin_version = "1.1.12"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -310,6 +315,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     CHANNEL_POLL_MANUAL_COOLDOWN = 30
     INFLIGHT_QUERY_SECONDS = 30
     INFLIGHT_ADD_GRACE_SECONDS = 300
+    PRIORITY_DETAIL_FPS_SUCCESS_TTL = 6 * 60 * 60
+    PRIORITY_DETAIL_FPS_FAILURE_TTL = 5 * 60
+    PRIORITY_DETAIL_FPS_CACHE_MAX = 512
+    PRIORITY_DETAIL_FPS_TIMEOUT = 6
 
     def init_plugin(self, config: dict = None) -> None:
         """初始化全局开关、任务配置、运行锁和历史数据迁移"""
@@ -326,6 +335,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 pass
         raw_config = config or {}
         self._task_context = threading.local()
+        self._priority_detail_fps_cache = {}
+        self._priority_detail_fps_lock = threading.RLock()
         self._task_locks: Dict[str, threading.Lock] = {}
         self._brush_pending_lock = threading.Lock()
         self._brush_pending: Set[str] = set()
@@ -3744,6 +3755,17 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 return None
             if self._shared_participates(task):
                 recent_selection = {**recent_selection, "recent_screened": True}
+        priority_description = torrent.description or ""
+        if needs_detail_frame_rate(
+            getattr(self, "_channel_dedup_priority_groups", {}),
+            torrent.title or "",
+            priority_description,
+        ):
+            frame_rate = self._priority_detail_frame_rate(torrent)
+            if frame_rate is not None:
+                fps_text = f"详情页 MediaInfo 帧率：{frame_rate:g} FPS {frame_rate:g}FPS"
+                priority_description = f"{priority_description[:800]}\n{fps_text}".strip()[:1000]
+                pending_source["torrent"]["description"] = priority_description
         if (getattr(self, "_channel_dedup_priority_groups", {})
                 and not self._shared_participates(task)):
             eligible_paths = (
@@ -3753,7 +3775,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 files, torrent, task,
                 accepted_paths=eligible_paths,
                 recognized_files=(recent_selection or {}).get("mp_files"),
-                title_description=torrent.description or "",
+                title_description=priority_description,
             )
             if not priority_selection or not priority_selection["accepted"]:
                 return None
@@ -6191,6 +6213,75 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             )
             return None
         return {"accepted": accepted, "priority_by_path": priorities}
+
+    def _priority_detail_frame_rate(self, torrent: TorrentInfo) -> Optional[int | float]:
+        """Fetch and cache explicit FPS evidence for an ambiguous HFR candidate."""
+        page_url = str(getattr(torrent, "page_url", "") or "").strip()
+        site_id = getattr(torrent, "site", None)
+        if not page_url or not site_id:
+            logger.info(
+                f"优先级帧率详情核验跳过 {torrent.title}：站点详情页链接不可用"
+            )
+            return None
+        cache_key = hashlib.sha256(f"{site_id}\n{page_url}".encode("utf-8")).hexdigest()
+        now = time.time()
+        with self._priority_detail_fps_lock:
+            cached = self._priority_detail_fps_cache.get(cache_key)
+            if cached and cached[0] > now:
+                return cached[1]
+            self._priority_detail_fps_cache.pop(cache_key, None)
+
+        status = "详情页不可用"
+        frame_rate = None
+        try:
+            parsed_url = urlparse(page_url)
+            if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+                raise ValueError("详情页地址无效")
+            site = next(
+                (row for row in SitesHelper().get_indexers()
+                 if str(row.get("id")) == str(site_id)),
+                None,
+            )
+            domain = str((site or {}).get("domain") or "").strip()
+            domain_parsed = urlparse(domain if "://" in domain else f"//{domain}")
+            expected_host = (domain_parsed.hostname or "").lower()
+            actual_host = parsed_url.hostname.lower()
+            if (not expected_host or
+                    not (actual_host == expected_host or actual_host.endswith(f".{expected_host}"))):
+                raise ValueError("详情页域名与候选站点不一致")
+            response = RequestUtils(
+                cookies=getattr(torrent, "site_cookie", None),
+                proxies=settings.PROXY if getattr(torrent, "site_proxy", False) else None,
+                ua=getattr(torrent, "site_ua", None),
+                timeout=self.PRIORITY_DETAIL_FPS_TIMEOUT,
+            ).get_res(page_url, allow_redirects=True)
+            if not response or not getattr(response, "ok", False):
+                status = f"详情页请求失败（HTTP {getattr(response, 'status_code', '无响应')}）"
+            else:
+                frame_rate = parse_detail_frame_rate((getattr(response, "text", "") or "")[:1_000_000])
+                status = "未解析到明确 FPS" if frame_rate is None else f"读取到 {frame_rate:g} FPS"
+        except Exception as error:
+            status = f"详情页读取失败（{type(error).__name__}）"
+
+        ttl = (self.PRIORITY_DETAIL_FPS_SUCCESS_TTL if frame_rate is not None
+               else self.PRIORITY_DETAIL_FPS_FAILURE_TTL)
+        with self._priority_detail_fps_lock:
+            self._priority_detail_fps_cache[cache_key] = (now + ttl, frame_rate)
+            if len(self._priority_detail_fps_cache) > self.PRIORITY_DETAIL_FPS_CACHE_MAX:
+                expired = [
+                    key for key, (expires_at, _value) in self._priority_detail_fps_cache.items()
+                    if expires_at <= now
+                ]
+                for key in expired:
+                    self._priority_detail_fps_cache.pop(key, None)
+                while len(self._priority_detail_fps_cache) > self.PRIORITY_DETAIL_FPS_CACHE_MAX:
+                    oldest = min(
+                        self._priority_detail_fps_cache,
+                        key=lambda key: self._priority_detail_fps_cache[key][0],
+                    )
+                    self._priority_detail_fps_cache.pop(oldest, None)
+        logger.info(f"优先级帧率详情核验 {torrent.title}：{status}")
+        return frame_rate
 
     def _recent_episode_file_selection(
         self, torrent_content: Union[str, bytes], title: str, days: int = 3,

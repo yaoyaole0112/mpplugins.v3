@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from hashlib import sha256
 import json
+import re
 from typing import Any
 
 from app.application.rules import RuleHelper
@@ -15,6 +16,41 @@ from app.schemas.types import MediaType
 
 _CNSUB_BROKEN_SEPARATOR = r"([\s,.-\[])(chs|cht)(|[\s,.-\]])"
 _CNSUB_FIXED_SEPARATOR = r"([\s,.\-\[])(chs|cht)(|[\s,.\-\]])"
+_EXPLICIT_FPS = re.compile(
+    r"(?<!\d)\d{2,3}(?:\.\d+)?\s*FPS\b|\bFPS\s*\d{2,3}(?:\.\d+)?",
+    re.IGNORECASE,
+)
+_HIGH_FRAME_RATE = re.compile(r"\bHFR\b|HIGH[\s._-]*FRAME[\s._-]*RATE|高帧率", re.IGNORECASE)
+
+
+def needs_detail_frame_rate(selected_groups: dict[str, str], title: str, description: str = "") -> bool:
+    """Only inspect detail pages for ambiguous HFR candidates when priority filtering is active."""
+    if not isinstance(selected_groups, dict) or not selected_groups:
+        return False
+    evidence = f"{title or ''} {description or ''}"
+    return bool(_HIGH_FRAME_RATE.search(evidence) and not _EXPLICIT_FPS.search(evidence))
+
+
+def parse_detail_frame_rate(html: str) -> int | float | None:
+    """Extract an explicit, plausible FPS value from rendered torrent detail-page text."""
+    from bs4 import BeautifulSoup
+
+    text = BeautifulSoup(html or "", "html.parser").get_text(" ", strip=True)
+    match = re.search(
+        r"(?:帧率|帧频)\s*[:：]?\s*(\d{2,3}(?:\.\d+)?)"
+        r"|(?<![\d.])(\d{2,3}(?:\.\d+)?)\s*(?:FPS\b|帧(?:/秒)?)",
+        text,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    try:
+        value = float(match.group(1) or match.group(2))
+    except (TypeError, ValueError):
+        return None
+    if not 10 <= value <= 240:
+        return None
+    return int(value) if value.is_integer() else value
 
 
 def _dump(value: Any) -> dict:
