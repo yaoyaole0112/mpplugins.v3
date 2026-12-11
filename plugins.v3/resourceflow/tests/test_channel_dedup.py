@@ -211,7 +211,7 @@ ed2k://|file|PSYREN -决战游戏-(2026)(tmdbid=297903).S01E05.WEB-DL.1080p.SDR.
                 self.assertEqual(candidate["specs"]["effects"], "SDR")
                 self.assertEqual(candidate["inferred_attributes"], ["effects"])
 
-    def test_explicit_hdr_and_dv_markers_remain_explicit_while_other_unmarked_tags_default_sdr(self):
+    def test_explicit_hdr_and_dv_markers_remain_explicit_and_edr_stays_unknown(self):
         for marker, expected in (
             ("HDRVivid", "HDR"), ("HDR.Vivid", "HDR"), ("DoVi8", "DV"),
             ("MAXPLUS", "HDR"),
@@ -226,12 +226,22 @@ ed2k://|file|PSYREN -决战游戏-(2026)(tmdbid=297903).S01E05.WEB-DL.1080p.SDR.
                     self.assertEqual(candidate["specs"]["effects"], expected)
                     self.assertEqual(candidate["inferred_attributes"], [])
         for marker in ("10bit", "10-bit", "10 bit", "Hi10P", "High10", "12bit", "12-bit",
-                       "HLG10", "BT.2020", "Rec2020", "PQ", "EDR", "SMPTE.ST.2084", "HQ"):
+                       "HLG10", "BT.2020", "Rec2020", "PQ", "SMPTE.ST.2084", "HQ"):
             with self.subTest(marker=marker):
                 candidate = parse_candidate_file(
                     f"Show.S01E01.1080p.H264.WEB-DL.{marker}.mkv", 1,
                 )
                 self.assertEqual(candidate["specs"]["effects"], "SDR")
+                self.assertEqual(candidate["inferred_attributes"], ["effects"])
+
+        for location in ("filename", "title", "description"):
+            with self.subTest(marker="EDR", location=location):
+                candidate = parse_candidate_file(
+                    f"Show.S01E01.1080p.H264.WEB-DL.{'EDR' if location == 'filename' else ''}.mkv",
+                    1, "EDR" if location == "title" else "",
+                    spec_hint="EDR" if location == "description" else "",
+                )
+                self.assertIsNone(candidate["specs"]["effects"])
                 self.assertEqual(candidate["inferred_attributes"], ["effects"])
 
     def test_plain_tmdb_id_is_only_used_on_tv_template(self):

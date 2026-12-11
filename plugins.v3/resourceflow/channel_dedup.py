@@ -17,6 +17,7 @@ EFFECT_PATTERNS = {
     "DV": re.compile(r"(?<![A-Z0-9])(?:DOLBY[ ._-]*VISION|DOVI|DV(?!D|B))[A-Z0-9]*"),
     "HLG": re.compile(r"(?<![A-Z0-9])HLG(?![A-Z0-9])"),
 }
+AMBIGUOUS_EFFECT_PATTERN = re.compile(r"(?<![A-Z0-9])EDR(?![A-Z0-9])", re.IGNORECASE)
 RESOLUTION_PATTERN = re.compile(
     r"(?<!\d)(8640|4320|4096|3840|3600|3200|2880|2160|1440|1080|720|576|540|480)\s*([PI])"
     r"|(?<![A-Z0-9])(8K|4K|UHD|FHD)(?![A-Z0-9])"
@@ -336,9 +337,13 @@ def parse_torrent_files(content: bytes, *, include_full_path: bool = False) -> l
 
 
 def candidate_file_specs(filename: str, size: Optional[int], title_hint: str = "", spec_hint: str = "") -> tuple[dict, list[str]]:
+    evidence = " ".join((filename or "", title_hint or "", spec_hint or ""))
     specs = merge_specs(parse_specs(filename, size), merge_specs(parse_specs(title_hint), parse_specs(spec_hint)))
-    # Missing effect labels follow the configured SDR naming convention, not a media probe.
     if specs["effects"] is None:
+        # EDR is not an explicit HDR/SDR/DV token; do not silently turn it into SDR.
+        if AMBIGUOUS_EFFECT_PATTERN.search(normalize("NFKC", evidence)):
+            return specs, ["effects"]
+        # Other unmarked releases follow the configured SDR naming convention.
         specs["effects"] = "SDR"
         return specs, ["effects"]
     return specs, []

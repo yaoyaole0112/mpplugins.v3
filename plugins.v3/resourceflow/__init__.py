@@ -298,7 +298,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.13"
+    plugin_version = "1.1.14"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -2232,10 +2232,12 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             )
             if not passed:
                 report["reason_counts"][reason] += 1
+                logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
                 continue
             passed, reason = self.__evaluate_conditions_for_brush(torrent, all_torrent_tasks)
             if not passed:
                 report["reason_counts"][reason] += 1
+                logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
                 continue
             if blacklist_site_names is None:
                 report["blacklist_excluded"] += 1
@@ -2268,6 +2270,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             hash_string = self.__download(torrent, **download_options)
             if not hash_string:
                 report["reason_counts"]["下载预检未通过或下载器添加失败"] += 1
+                logger.info(
+                    f"刷流任务 [{task.name}] 未加入下载器 {torrent.title}："
+                    "下载预检未通过或下载器添加失败；请按该标题检索前序的逐文件核验日志"
+                )
                 continue
             torrent_task = self._torrent_to_task_record(torrent, site, task)
             torrent_tasks[hash_string] = torrent_task
@@ -2341,7 +2347,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return False, "无法确认 MoviePilot 整理分类"
         path = category.partition(":")[2]
         if category not in categories:
-            return False, f"MoviePilot 整理分类未选择：{path}"
+            return False, f"MoviePilot 整理分类未选择：{path}（请在任务下载分类中勾选该类别）"
         return True, f"MoviePilot 整理分类通过（{path}）"
 
     def _mp_browse_media(self, torrent: TorrentInfo, cache: dict):

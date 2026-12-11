@@ -103,7 +103,7 @@ class DownloadTypeTest(unittest.TestCase):
             self.assertTrue(self.plugin._download_category_filter(task, torrent, cache)[0])
             task.download_categories = ["tv:影片/独立制作", "movie:外语电影"]
             self.assertEqual(self.plugin._download_category_filter(task, torrent, cache),
-                             (False, "MoviePilot 整理分类未选择：影片/独立制作"))
+                             (False, "MoviePilot 整理分类未选择：影片/独立制作（请在任务下载分类中勾选该类别）"))
             policy.categories[0].enabled = False
             self.assertFalse(self.plugin._download_category_filter(task, torrent, {})[0])
         self.assertEqual(task.download_types, [])
