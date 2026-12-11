@@ -47,7 +47,7 @@ class MediaScoutRank(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/baozaodetudou/MoviePilot-Plugins/main/icons/maoyan.jpg"
     # 插件版本
-    plugin_version = "1.0.2"
+    plugin_version = "1.0.4"
     # 插件作者
     plugin_author = "逗猫"
     # 作者主页

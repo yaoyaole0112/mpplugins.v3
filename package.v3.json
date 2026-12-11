@@ -650,7 +650,7 @@
     "name": "MediaScout榜单订阅",
     "description": "监控猫眼榜单，并通过媒体增强的 Telegram 个人账号向指定 Bot 发送订阅命令。",
     "labels": "榜单,Telegram",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "icon": "https://raw.githubusercontent.com/baozaodetudou/MoviePilot-Plugins/main/icons/maoyan.jpg",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -658,6 +658,7 @@
     "system_version": ">=3.0.0",
     "level": 1,
     "history": {
+      "v1.0.4": "统一插件源码与发布清单版本，修复更新完成后仍反复提示更新的问题。",
       "v1.0.3": "榜单历史记录补存海报，并为已有记录自动补录海报。",
       "v1.0.2": "递增插件版本，触发 MoviePilot 检测并拉取最新插件代码。",
       "v1.0.1": "复用媒体增强已授权的 Telegram 个人账号向目标 Bot 发消息；按剧名持久化去重，不重复发送已有历史条目。",
