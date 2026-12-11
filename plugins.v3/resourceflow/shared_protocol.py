@@ -10,7 +10,10 @@ import zlib
 
 
 VERSION = 1
-POLICY_VERSION = 8
+POLICY_VERSION = 9
+PRIORITY_DETAIL_FIELDS = {
+    "fps", "resolution", "effects", "codec", "source", "subtitles", "audio", "3d", "custom",
+}
 MAX_BYTES = 192 * 1024
 MAX_PARTS = 96
 PART_SIZE = 2700
@@ -153,10 +156,22 @@ def _identity_bindings(value):
 
 
 def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_identity_aliases=None,
-           priority_groups=None, priority_group_fingerprints=None, priority_modes=None):
+           priority_groups=None, priority_group_fingerprints=None, priority_modes=None,
+           priority_detail_fields=None):
     fields = sorted(set(attributes))
     selected_groups = _priority_group_bindings(priority_groups)
     selected_modes = _priority_mode_bindings(priority_groups, priority_modes)
+    if priority_detail_fields is None:
+        priority_detail_fields = []
+    if (not isinstance(priority_detail_fields, (list, tuple))
+            or any(not isinstance(field, str) or field not in PRIORITY_DETAIL_FIELDS
+                   for field in priority_detail_fields)):
+        raise SharedError("优先级详情补查字段无效")
+    detail_fields = sorted(set(priority_detail_fields))
+    if len(detail_fields) > len(PRIORITY_DETAIL_FIELDS):
+        raise SharedError("优先级详情补查字段无效")
+    if not selected_groups and detail_fields:
+        raise SharedError("未选择优先级规则组时不能配置详情补查字段")
     if not fields and not selected_groups:
         raise SharedError("共享去重必须选择规格字段或 MoviePilot 优先级规则组")
     if any(field not in {"resolution", "effects", "codec", "source", "fps", "size"}
@@ -175,6 +190,7 @@ def policy(attributes, tolerance, rules=None, identity_aliases=None, movie_ident
         "priority_group_fingerprints": _priority_fingerprint_bindings(
             priority_groups, priority_group_fingerprints,
         ),
+        "priority_detail_fields": detail_fields,
     }
     if rules is not None:
         if not isinstance(rules, dict) or set(rules) != set(RULE_DEFAULTS):

@@ -37,7 +37,7 @@ from .shared_http import (
 )
 from .shared_models import SharedSettingsPayload
 from .shared_protocol import RULE_DEFAULTS, SharedError, digest, policy
-from .priority_rules import PriorityRuleSnapshot, selected_fingerprints
+from .priority_rules import PriorityRuleSnapshot, priority_detail_fields, selected_fingerprints
 
 
 QB_FILE_RETRY_INTERVAL = 3
@@ -160,6 +160,7 @@ class SharedResourceMixin:
             getattr(self, "_channel_dedup_movie_identity_aliases", {}),
             priority_groups, fingerprints,
             getattr(self, "_channel_dedup_priority_modes", {}),
+            priority_detail_fields(priority_groups) if priority_groups else [],
         )
 
     def _apply_shared_policy(self, value):
@@ -173,6 +174,7 @@ class SharedResourceMixin:
             value.get("attributes", []), value.get("size_tolerance_pct", 5), value["rules"],
             value.get("identity_aliases", {}), value.get("movie_identity_aliases", {}),
             priority_groups, coordinator_fingerprints, value.get("priority_modes", {}),
+            value.get("priority_detail_fields", []),
         )
         if expected != value:
             raise SharedError("协调端规则版本或内容无效，请更新双方插件")
@@ -436,7 +438,9 @@ class SharedResourceMixin:
         # MP priority edits do not change completion evidence or its acknowledgement.
         return digest({
             key: value for key, value in self._local_shared_policy().items()
-            if key not in {"revision", "priority_group_fingerprints"}
+            if key not in {
+                "revision", "priority_group_fingerprints", "priority_detail_fields",
+            }
         })
 
     def _shared_priority_evidence(self, row):
@@ -1778,7 +1782,7 @@ class SharedResourceMixin:
                     }
                 }
                 priority_torrent["title"] = str(priority_torrent.get("title") or title)[:500]
-                priority_torrent["description"] = str(priority_torrent.get("description") or "")[:1000]
+                priority_torrent["description"] = str(priority_torrent.get("description") or "")[:8000]
                 priority_torrent["labels"] = [
                     str(label)[:120] for label in (priority_torrent.get("labels") or [])[:50]
                 ]

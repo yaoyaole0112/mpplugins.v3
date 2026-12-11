@@ -21,6 +21,26 @@ _EXPLICIT_FPS = re.compile(
     re.IGNORECASE,
 )
 _HIGH_FRAME_RATE = re.compile(r"\bHFR\b|HIGH[\s._-]*FRAME[\s._-]*RATE|高帧率", re.IGNORECASE)
+_QUALITY_FIELD_MARKERS = {
+    "fps": re.compile(r"(?<!\d)\d{2,3}(?:\.\d+)?\s*FPS\b|\bFPS\s*\d{2,3}(?:\.\d+)?|\d{2,3}\s*帧(?:/秒)?", re.I),
+    "resolution": re.compile(r"(?<![A-Z0-9])(?:4320|2160|1440|1080|720)[PI]?(?![A-Z0-9])|(?<![A-Z0-9])(?:8K|4K|UHD)(?![A-Z0-9])", re.I),
+    "effects": re.compile(r"(?<![A-Z0-9])(?:HDR(?:10(?:\+)?|VIVID)?|DV|DOVI|DOLBY[ ._-]*VISION|HLG|SDR)(?![A-Z0-9])|杜比视界", re.I),
+    "codec": re.compile(r"(?<![A-Z0-9])(?:H[ ._-]?26[45]|X26[45]|HEVC|AVC|AV1|VP9)(?![A-Z0-9])", re.I),
+    "source": re.compile(r"(?<![A-Z0-9])(?:WEB[ ._-]?(?:DL|RIP)|BLU[ ._-]?RAY|HDTV|REMUX|BDMV|DVD)(?![A-Z0-9])", re.I),
+    "subtitles": re.compile(r"(?<![A-Z0-9])(?:CHS|CHT|中字|中文字幕|简体|繁体|简繁|SUB(?:TITLE)?S?)(?![A-Z0-9])", re.I),
+    "audio": re.compile(r"(?<![A-Z0-9])(?:ATMOS|DTS(?:-?HD)?|TRUEHD|FLAC|ALAC|APE|WAV|PCM|AAC|DDP?)(?![A-Z0-9])|无损音频|全景声", re.I),
+    "3d": re.compile(r"(?<![A-Z0-9])3D(?![A-Z0-9])", re.I),
+}
+_QUALITY_TOKEN_MARKERS = {
+    "fps": ("FPS", "帧率", "帧频"),
+    "resolution": ("4K", "8K", "2160", "1080", "720", "分辨率", "UHD"),
+    "effects": ("HDR", "DOLBY", "DV", "DOVI", "SDR", "HLG", "杜比"),
+    "codec": ("H264", "H265", "HEVC", "AVC", "AV1", "VP9", "编码"),
+    "source": ("WEB", "BLU", "BLURAY", "REMUX", "HDTV", "BDMV", "DVD", "来源"),
+    "subtitles": ("CNSUB", "SPECSUB", "字幕", "CHS", "CHT"),
+    "audio": ("ATMOS", "AUDIO", "HIRES", "LOSSLESS", "FLAC", "ALAC", "APE", "WAV", "音频", "配音"),
+    "3d": ("3D",),
+}
 
 
 def needs_detail_frame_rate(selected_groups: dict[str, str], title: str, description: str = "") -> bool:
@@ -29,6 +49,81 @@ def needs_detail_frame_rate(selected_groups: dict[str, str], title: str, descrip
         return False
     evidence = f"{title or ''} {description or ''}"
     return bool(_HIGH_FRAME_RATE.search(evidence) and not _EXPLICIT_FPS.search(evidence))
+
+
+def priority_detail_fields(selected_groups: dict[str, str], *, groups=None, rule_set=None) -> list[str]:
+    """Find quality fields referenced by selected MP rule groups for detail-page fallback."""
+    if not isinstance(selected_groups, dict) or not selected_groups:
+        return []
+    if groups is None or rule_set is None:
+        module = FilterModule()
+        _init_filter_module(module)
+        groups = RuleHelper.get_rule_groups()
+        rule_set = getattr(module, "rule_set", {}) or {}
+    names = set(selected_groups.values())
+    result = set()
+    for group in groups or []:
+        if str(getattr(group, "name", "") or "") not in names:
+            continue
+        rule_string = str(getattr(group, "rule_string", "") or "")
+        token_ids = re.findall(r"[A-Za-z][A-Za-z0-9]*|[0-9]+[A-Za-z][A-Za-z0-9]*", rule_string)
+        for token in token_ids:
+            definition = rule_set.get(token) or {}
+            if not definition.get("include"):
+                continue
+            token_upper = token.upper()
+            blob = " ".join(str(item) for item in definition["include"]).upper()
+            matched = "fps" if token_upper.endswith("FPS") else next(
+                (field for field, markers in _QUALITY_TOKEN_MARKERS.items()
+                 if token_upper in markers or any(
+                     marker in blob if re.search(r"[^A-Z0-9]", marker)
+                     else re.search(rf"(?<![A-Z0-9]){re.escape(marker)}(?![A-Z0-9])", blob)
+                     for marker in markers
+                 )),
+                None,
+            )
+            result.add(matched or "custom")
+    return sorted(result)
+
+
+def needs_detail_quality_evidence(fields: list[str], evidence: str) -> bool:
+    """Request a detail page only when a selected quality field is absent in current evidence."""
+    if not fields:
+        return False
+    text = evidence or ""
+    return any(
+        field == "custom" or
+        field in _QUALITY_FIELD_MARKERS and not _QUALITY_FIELD_MARKERS[field].search(text)
+        for field in fields
+    )
+
+
+def parse_detail_quality_evidence(html: str) -> str:
+    """Extract bounded visible text around a MediaInfo section, avoiding the rest of the page."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup((html or "")[:1_000_000], "html.parser")
+    label = re.compile(r"media\s*info|媒体信息|媒體資訊|媒体参数", re.IGNORECASE)
+    candidates = []
+    for node in soup.find_all(string=label):
+        parent = node.parent
+        for _ in range(5):
+            if not parent:
+                break
+            text = parent.get_text(" ", strip=True)
+            has_quality_marker = any(
+                marker.search(text) for marker in _QUALITY_FIELD_MARKERS.values()
+            )
+            if len(text) >= 80 or len(text) >= 30 and has_quality_marker:
+                candidates.append(text)
+                if len(text) >= 500:
+                    break
+            parent = parent.parent
+    if not candidates:
+        return ""
+    # Prefer the smallest complete ancestor to avoid pulling in page navigation/comments.
+    complete = [item for item in candidates if len(item) >= 250]
+    return min(complete or candidates, key=len)[:5000]
 
 
 def parse_detail_frame_rate(html: str) -> int | float | None:
@@ -174,6 +269,9 @@ class PriorityRuleSnapshot:
         module.rulehelper = _SnapshotRuleHelper(groups)
         self.module = module
         self.groups = groups
+        self.detail_fields = priority_detail_fields(
+            selected_groups, groups=groups, rule_set=module.rule_set,
+        )
         self.cache = {
             name: (None, module, fingerprint)
             for name, fingerprint in self.fingerprints.items()

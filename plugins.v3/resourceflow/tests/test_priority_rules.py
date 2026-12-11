@@ -44,6 +44,47 @@ class PriorityRuleTests(unittest.TestCase):
             "<div>HFR / DDP5.1 / 10bit</div>"
         ))
 
+    def test_detail_lookup_covers_all_selected_quality_fields_not_only_fps(self):
+        fields = ["fps", "subtitles", "effects"]
+        self.assertTrue(priority_rules.needs_detail_quality_evidence(
+            fields, "Show S01E01 2160p HFR WEB-DL H.265",
+        ))
+        self.assertFalse(priority_rules.needs_detail_quality_evidence(
+            fields, "Show S01E01 2160p 60FPS HDR 中文字幕 WEB-DL H.265",
+        ))
+
+    def test_selected_rule_groups_publish_quality_fields(self):
+        group = SimpleNamespace(
+            name="Quality",
+            rule_string="P1 > 60FPS+CNSUB+HDR > P3",
+        )
+        fields = priority_rules.priority_detail_fields(
+            {"电视剧|国产剧": "Quality"},
+            groups=[group],
+            rule_set={
+                "P1": {},
+                "60FPS": {"include": [r"60fps|60帧"]},
+                "CNSUB": {"include": [r"中文|chs|cht"]},
+                "HDR": {"include": [r"HDR10?"]},
+                "P3": {},
+            },
+        )
+        self.assertEqual(fields, ["effects", "fps", "subtitles"])
+
+    def test_detail_parser_keeps_mediainfo_panel_and_ignores_unrelated_text(self):
+        html = """
+        <nav>HDR 60FPS 中文字幕 不应作为详情证据</nav>
+        <section><h3>MediaInfo</h3><table>
+          <tr><td>视频编码</td><td>HEVC H.265</td></tr>
+          <tr><td>帧率</td><td>60.000 FPS</td></tr>
+          <tr><td>字幕</td><td>简体中文</td></tr>
+        </table></section>
+        """
+        text = priority_rules.parse_detail_quality_evidence(html)
+        self.assertIn("60.000 FPS", text)
+        self.assertIn("简体中文", text)
+        self.assertNotIn("不应作为详情证据", text)
+
     def test_cns_subtitle_rule_does_not_match_english_cht_substring(self):
         module = SimpleNamespace(
             init_module=lambda: None,

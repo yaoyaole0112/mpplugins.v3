@@ -79,8 +79,9 @@ from .channel_dedup import (
 from .priority_rules import (
     evaluate as evaluate_priority,
     groups_payload,
-    needs_detail_frame_rate,
-    parse_detail_frame_rate,
+    needs_detail_quality_evidence,
+    parse_detail_quality_evidence,
+    priority_detail_fields as get_priority_detail_fields,
 )
 from .shared_cache import find_resource_conflict, same_media_file
 
@@ -297,7 +298,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.12"
+    plugin_version = "1.1.13"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -315,10 +316,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     CHANNEL_POLL_MANUAL_COOLDOWN = 30
     INFLIGHT_QUERY_SECONDS = 30
     INFLIGHT_ADD_GRACE_SECONDS = 300
-    PRIORITY_DETAIL_FPS_SUCCESS_TTL = 6 * 60 * 60
-    PRIORITY_DETAIL_FPS_FAILURE_TTL = 5 * 60
-    PRIORITY_DETAIL_FPS_CACHE_MAX = 512
-    PRIORITY_DETAIL_FPS_TIMEOUT = 6
+    PRIORITY_DETAIL_QUALITY_SUCCESS_TTL = 6 * 60 * 60
+    PRIORITY_DETAIL_QUALITY_FAILURE_TTL = 5 * 60
+    PRIORITY_DETAIL_QUALITY_CACHE_MAX = 512
+    PRIORITY_DETAIL_QUALITY_TIMEOUT = 6
 
     def init_plugin(self, config: dict = None) -> None:
         """初始化全局开关、任务配置、运行锁和历史数据迁移"""
@@ -335,8 +336,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 pass
         raw_config = config or {}
         self._task_context = threading.local()
-        self._priority_detail_fps_cache = {}
-        self._priority_detail_fps_lock = threading.RLock()
+        self._priority_detail_quality_cache = {}
+        self._priority_detail_quality_lock = threading.RLock()
         self._task_locks: Dict[str, threading.Lock] = {}
         self._brush_pending_lock = threading.Lock()
         self._brush_pending: Set[str] = set()
@@ -3756,15 +3757,41 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if self._shared_participates(task):
                 recent_selection = {**recent_selection, "recent_screened": True}
         priority_description = torrent.description or ""
-        if needs_detail_frame_rate(
-            getattr(self, "_channel_dedup_priority_groups", {}),
-            torrent.title or "",
-            priority_description,
-        ):
-            frame_rate = self._priority_detail_frame_rate(torrent)
-            if frame_rate is not None:
-                fps_text = f"详情页 MediaInfo 帧率：{frame_rate:g} FPS {frame_rate:g}FPS"
-                priority_description = f"{priority_description[:800]}\n{fps_text}".strip()[:1000]
+        selected_priority_groups = getattr(self, "_channel_dedup_priority_groups", {})
+        detail_fields = []
+        if selected_priority_groups:
+            if task.spec_dedup_enabled and self._shared_participates(task):
+                try:
+                    detail_fields = list(
+                        self._local_shared_policy().get("priority_detail_fields") or []
+                    )
+                except Exception as error:
+                    logger.info(
+                        f"优先级详情字段读取失败 {torrent.title}：{type(error).__name__}"
+                    )
+            else:
+                try:
+                    detail_fields = get_priority_detail_fields(selected_priority_groups)
+                except Exception as error:
+                    logger.info(
+                        f"优先级详情字段读取失败 {torrent.title}：{type(error).__name__}"
+                    )
+        filename_evidence = " ".join(
+            Path(str(item.get("path") or "").replace("\\", "/")).name
+            for item in files if self._video_file(str(item.get("path") or ""))
+        )
+        priority_evidence = " ".join([
+            torrent.title or "", filename_evidence, priority_description,
+            *(str(label) for label in (torrent.labels or [])),
+        ])
+        if needs_detail_quality_evidence(detail_fields, priority_evidence):
+            detail_text = self._priority_detail_quality_evidence(torrent)
+            if detail_text:
+                original_description = priority_description[:2500]
+                priority_description = (
+                    f"{original_description}\n站点详情页 MediaInfo：{detail_text}"
+                    if original_description else f"站点详情页 MediaInfo：{detail_text}"
+                )[:8000]
                 pending_source["torrent"]["description"] = priority_description
         if (getattr(self, "_channel_dedup_priority_groups", {})
                 and not self._shared_participates(task)):
@@ -6182,7 +6209,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     "site": getattr(torrent, "site", None),
                     "site_name": getattr(torrent, "site_name", None),
                     "title": file_title[:500],
-                    "description": title_description[:1000],
+                    "description": title_description[:8000],
                     "size": item.get("size") or getattr(torrent, "size", 0),
                     "seeders": getattr(torrent, "seeders", 0),
                     "peers": getattr(torrent, "peers", 0),
@@ -6214,25 +6241,25 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return None
         return {"accepted": accepted, "priority_by_path": priorities}
 
-    def _priority_detail_frame_rate(self, torrent: TorrentInfo) -> Optional[int | float]:
-        """Fetch and cache explicit FPS evidence for an ambiguous HFR candidate."""
+    def _priority_detail_quality_evidence(self, torrent: TorrentInfo) -> str:
+        """Fetch bounded MediaInfo text from the candidate's authenticated site detail page."""
         page_url = str(getattr(torrent, "page_url", "") or "").strip()
         site_id = getattr(torrent, "site", None)
         if not page_url or not site_id:
             logger.info(
-                f"优先级帧率详情核验跳过 {torrent.title}：站点详情页链接不可用"
+                f"优先级质量字段详情核验跳过 {torrent.title}：站点详情页链接不可用"
             )
-            return None
+            return ""
         cache_key = hashlib.sha256(f"{site_id}\n{page_url}".encode("utf-8")).hexdigest()
         now = time.time()
-        with self._priority_detail_fps_lock:
-            cached = self._priority_detail_fps_cache.get(cache_key)
+        with self._priority_detail_quality_lock:
+            cached = self._priority_detail_quality_cache.get(cache_key)
             if cached and cached[0] > now:
                 return cached[1]
-            self._priority_detail_fps_cache.pop(cache_key, None)
+            self._priority_detail_quality_cache.pop(cache_key, None)
 
         status = "详情页不可用"
-        frame_rate = None
+        detail_text = ""
         try:
             parsed_url = urlparse(page_url)
             if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
@@ -6253,35 +6280,37 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 cookies=getattr(torrent, "site_cookie", None),
                 proxies=settings.PROXY if getattr(torrent, "site_proxy", False) else None,
                 ua=getattr(torrent, "site_ua", None),
-                timeout=self.PRIORITY_DETAIL_FPS_TIMEOUT,
+                timeout=self.PRIORITY_DETAIL_QUALITY_TIMEOUT,
             ).get_res(page_url, allow_redirects=True)
             if not response or not getattr(response, "ok", False):
                 status = f"详情页请求失败（HTTP {getattr(response, 'status_code', '无响应')}）"
             else:
-                frame_rate = parse_detail_frame_rate((getattr(response, "text", "") or "")[:1_000_000])
-                status = "未解析到明确 FPS" if frame_rate is None else f"读取到 {frame_rate:g} FPS"
+                detail_text = parse_detail_quality_evidence(
+                    (getattr(response, "text", "") or "")[:1_000_000]
+                )
+                status = "未解析到 MediaInfo 内容" if not detail_text else "读取到 MediaInfo 内容"
         except Exception as error:
             status = f"详情页读取失败（{type(error).__name__}）"
 
-        ttl = (self.PRIORITY_DETAIL_FPS_SUCCESS_TTL if frame_rate is not None
-               else self.PRIORITY_DETAIL_FPS_FAILURE_TTL)
-        with self._priority_detail_fps_lock:
-            self._priority_detail_fps_cache[cache_key] = (now + ttl, frame_rate)
-            if len(self._priority_detail_fps_cache) > self.PRIORITY_DETAIL_FPS_CACHE_MAX:
+        ttl = (self.PRIORITY_DETAIL_QUALITY_SUCCESS_TTL if detail_text
+               else self.PRIORITY_DETAIL_QUALITY_FAILURE_TTL)
+        with self._priority_detail_quality_lock:
+            self._priority_detail_quality_cache[cache_key] = (now + ttl, detail_text)
+            if len(self._priority_detail_quality_cache) > self.PRIORITY_DETAIL_QUALITY_CACHE_MAX:
                 expired = [
-                    key for key, (expires_at, _value) in self._priority_detail_fps_cache.items()
+                    key for key, (expires_at, _value) in self._priority_detail_quality_cache.items()
                     if expires_at <= now
                 ]
                 for key in expired:
-                    self._priority_detail_fps_cache.pop(key, None)
-                while len(self._priority_detail_fps_cache) > self.PRIORITY_DETAIL_FPS_CACHE_MAX:
+                    self._priority_detail_quality_cache.pop(key, None)
+                while len(self._priority_detail_quality_cache) > self.PRIORITY_DETAIL_QUALITY_CACHE_MAX:
                     oldest = min(
-                        self._priority_detail_fps_cache,
-                        key=lambda key: self._priority_detail_fps_cache[key][0],
+                        self._priority_detail_quality_cache,
+                        key=lambda key: self._priority_detail_quality_cache[key][0],
                     )
-                    self._priority_detail_fps_cache.pop(oldest, None)
-        logger.info(f"优先级帧率详情核验 {torrent.title}：{status}")
-        return frame_rate
+                    self._priority_detail_quality_cache.pop(oldest, None)
+        logger.info(f"优先级质量字段详情核验 {torrent.title}：{status}")
+        return detail_text
 
     def _recent_episode_file_selection(
         self, torrent_content: Union[str, bytes], title: str, days: int = 3,

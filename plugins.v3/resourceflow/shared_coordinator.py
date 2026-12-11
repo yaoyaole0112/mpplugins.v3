@@ -186,6 +186,7 @@ class CoordinatorStore:
                         previous["attributes"], previous["size_tolerance_pct"], previous["rules"],
                         previous["identity_aliases"], previous["movie_identity_aliases"],
                         previous["priority_groups"], snapshot.fingerprints, previous["priority_modes"],
+                        getattr(snapshot, "detail_fields", []),
                     )
                 except Exception as error:
                     detail = str(error).replace("\n", " ")[:200]
@@ -760,7 +761,7 @@ class CoordinatorStore:
         result = {key: value.get(key) for key in fields}
         for field in ("title", "description", "site_name", "category", "pubdate", "freedate"):
             item = result.get(field)
-            if item is not None and (not isinstance(item, str) or len(item) > (1000 if field == "description" else 500)):
+            if item is not None and (not isinstance(item, str) or len(item) > (8000 if field == "description" else 500)):
                 raise SharedError("优先级评估文本字段无效")
         for field in ("size", "uploadvolumefactor", "downloadvolumefactor"):
             item = result.get(field)
