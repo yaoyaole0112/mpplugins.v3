@@ -414,6 +414,24 @@ class PluginHTTPSMigrationTest(TestCase):
             p.monitor_private_approval_peers()
             self.assertEqual(p.post_message.call_count, 2)
 
+    def test_coordinator_does_not_monitor_its_own_instance_as_a_peer(self):
+        p = self.plugin
+        self_peer = ApprovalPeer(
+            instance_id=p._shared_instance_id, sender=11,
+            token_hash=sha256(self.tokens[0].encode()).hexdigest(),
+        )
+        remote_peer = ApprovalPeer(
+            instance_id="b" * 32, sender=22,
+            token_hash=sha256(self.tokens[1].encode()).hexdigest(),
+        )
+        p._shared_settings = SharedSettingsPayload(
+            host_coordinator=True, https_listener=True, https_peers=[self_peer, remote_peer],
+        )
+        p._shared_store = Mock()
+        p._shared_store.peer_activity.return_value = {}
+        statuses = p._private_approval_peer_status(now=2_000_000_000)
+        self.assertEqual([row["instance_id"] for row in statuses], [remote_peer.instance_id])
+
     def test_https_only_coordinator_opens_existing_ledger_without_starting_bot(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

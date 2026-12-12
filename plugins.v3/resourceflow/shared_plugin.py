@@ -798,6 +798,10 @@ class SharedResourceMixin:
         activity = store.peer_activity(config.https_peers)
         statuses = []
         for peer in config.https_peers:
+            # The coordinator's own endpoint is monitored independently by
+            # monitor_private_approval_endpoint; it does not need self-RPC heartbeats.
+            if peer.instance_id == getattr(self, "_shared_instance_id", ""):
+                continue
             last = activity.get(peer.instance_id)
             age = max(0, int(now - last["last_seen"])) if last else None
             state = "never" if not last else (
