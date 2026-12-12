@@ -531,6 +531,14 @@ class SharedResourceMixin:
                     file_id = next(key for key, claim in entry["approved"].items() if claim == item["claim"])
                     expected = ("completed" if file_id in entry.get("done", []) else
                                 "released" if entry["phase"] == "released" else None)
+                    if (item["state"] == "released" and entry["phase"] != "released"
+                            and str(entry.get("release_reason") or "").startswith("高优先级资源已完成")):
+                        entry.update(
+                            phase="released",
+                            error=entry.get("release_reason", ""),
+                            updated=max(entry.get("updated", 0), now),
+                        )
+                        expected = "released"
                     if (item["state"] == "missing" or expected and item["state"] != expected
                             or item["state"] == "released" and entry["phase"] != "released"):
                         entry["integrity_error"] = "共享占位缺失或状态不一致，等待核验；不会重新申请"

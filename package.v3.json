@@ -110,7 +110,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.18",
+    "version": "1.1.19",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -118,6 +118,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.19": "修复严格升级成功释放低档任务后，本机短暂查无Hash导致申请处于待核验时被误报共享占位异常；协调端确认的升级释放状态会安全同步为已释放。",
       "v1.1.18": "修复协调端重复初始化及SQLite连接时反复设置WAL导致的账本锁竞争；历史同步完成后才开放协调服务，扩大导入批次并标注初始化/同步阶段。",
       "v1.1.17": "修复协调端将本机实例误纳入远端设备心跳监测导致的假离线告警；本机状态继续由私网链路自检负责。",
       "v1.1.16": "新增已认证私网设备心跳记录；协调端对曾经成功连接、连续 3 分钟未联系的设备发送一次中断通知，恢复后发送恢复通知；从未连接设备不告警。",

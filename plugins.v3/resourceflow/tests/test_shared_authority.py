@@ -552,6 +552,32 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual([store.authority()["authority_id"] for store in stores],
                          [stores[0].authority()["authority_id"]] * len(stores))
 
+    def test_audit_accepts_confirmed_strict_upgrade_release_from_uncertain_local_phase(self):
+        p = self.make_plugin()
+        file_id = "d" * 24
+        request_id = "c" * 32
+        file = self.media_file(279155, file_id)
+        response = self.store.handle(11, request_id, {
+            "v": 1, "group": "resources", "instance": self.instance, "label": "设备A",
+            "op": "reserve", "revision": self.store.policy["revision"],
+            "pack_policy": "partial", "files": [file],
+        })
+        claim = response["approved"][0]["claim"]
+        with self.store.connect() as db:
+            db.execute("UPDATE claims SET state='released' WHERE id=?", (claim,))
+        entry = {
+            "request_id": request_id, "phase": "uncertain", "approved": {file_id: claim},
+            "files": [file], "done": [],
+            "release_reason": "高优先级资源已完成，低优先级任务已移除；已下载数据保留",
+        }
+        p._shared_claims = {request_id: entry}
+
+        p._audit_shared_links(force=True)
+
+        self.assertEqual(entry["phase"], "released")
+        self.assertEqual(p._shared_integrity_error, "")
+        self.assertNotIn("integrity_error", entry)
+
     def test_history_sync_failure_cannot_reach_downloader_add(self):
         p = self.make_plugin()
         p._resource_ledger = {"old": evidence()}
