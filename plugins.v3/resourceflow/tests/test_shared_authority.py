@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from concurrent.futures import ThreadPoolExecutor
 import time
 from types import SimpleNamespace
 import unittest
@@ -528,6 +529,28 @@ class SharedAuthorityTests(unittest.TestCase):
             p._start_shared_worker()
             listener.assert_called_once()
         self.assertEqual(p._shared_error, "")
+
+    def test_concurrent_coordinator_start_only_constructs_one_store(self):
+        p = self.make_plugin()
+        p._shared_settings = p._shared_settings.model_copy(update={
+            "host_coordinator": True, "https_listener": True, "group": "resources"})
+        p.get_data_path = Mock(return_value=Path(self.temp.name))
+        p._sync_shared_history = Mock()
+        with patch.object(p, "_start_shared_http") as listener:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda _: p._start_shared_worker(), range(8)))
+            self.assertIsNotNone(p._shared_store)
+            listener.assert_called_once()
+
+    def test_concurrent_store_initialization_on_same_path_is_serialized(self):
+        path = Path(self.temp.name) / "parallel.sqlite3"
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            stores = list(pool.map(
+                lambda _: CoordinatorStore(path, "resources", ["resolution"], 5),
+                range(8),
+            ))
+        self.assertEqual([store.authority()["authority_id"] for store in stores],
+                         [stores[0].authority()["authority_id"]] * len(stores))
 
     def test_history_sync_failure_cannot_reach_downloader_add(self):
         p = self.make_plugin()

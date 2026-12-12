@@ -40,12 +40,33 @@ PRIORITY_RECHECK_LIMIT = 20
 PRIORITY_RECHECK_SECONDS = 0.5
 PRIORITY_RELATED_LIMIT = 200
 
+_DATABASE_INIT_LOCKS_GUARD = threading.Lock()
+_DATABASE_INIT_LOCKS = {}
+
+
+def _database_init_lock(path):
+    key = str(Path(path).resolve())
+    with _DATABASE_INIT_LOCKS_GUARD:
+        return _DATABASE_INIT_LOCKS.setdefault(key, threading.Lock())
+
 
 class CoordinatorStore:
     def __init__(self, path, group, attributes, tolerance, rules=None,
                  identity_aliases=None, movie_identity_aliases=None, priority_groups=None,
                  priority_group_fingerprints=None, priority_modes=None, *,
                  priority_loader=None, priority_evidence_loader=None):
+        with _database_init_lock(path):
+            self._initialize(
+                path, group, attributes, tolerance, rules, identity_aliases,
+                movie_identity_aliases, priority_groups, priority_group_fingerprints,
+                priority_modes, priority_loader=priority_loader,
+                priority_evidence_loader=priority_evidence_loader,
+            )
+
+    def _initialize(self, path, group, attributes, tolerance, rules=None,
+                    identity_aliases=None, movie_identity_aliases=None, priority_groups=None,
+                    priority_group_fingerprints=None, priority_modes=None, *,
+                    priority_loader=None, priority_evidence_loader=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.group = group
@@ -58,7 +79,7 @@ class CoordinatorStore:
         self._priority_snapshot = None
         self._priority_checked_at = 0
         self._priority_error = ""
-        with self.connect() as db:
+        with self.connect(configure_wal=True) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS priority_evidence (
                     claim_id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -225,11 +246,13 @@ class CoordinatorStore:
             self._policy_lock.release()
 
     @contextmanager
-    def connect(self, *, timeout=30):
+    def connect(self, *, timeout=30, configure_wal=False):
         db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA busy_timeout=30000")
+            if configure_wal:
+                db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")
             with db:
                 yield db

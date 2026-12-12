@@ -49,7 +49,7 @@ QB_SPEED_OBSERVATION_STATES = {"downloading", "stalleddl", "forceddl"}
 SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
 SHARED_AUDIT_BATCH_SIZE = 100
-HISTORY_IMPORT_BATCH_SIZE = 10
+HISTORY_IMPORT_BATCH_SIZE = 100
 PRIVATE_PEER_OFFLINE_SECONDS = 180
 PRIORITY_FILTER_REASONS = {
     "同集同档位已有资源",
@@ -688,6 +688,7 @@ class SharedResourceMixin:
         self._shared_http_server = None
         self._shared_http_error = ""
         self._shared_http_retry_at = 0
+        self._shared_worker_lock = threading.RLock()
         self._approval_health_lock = threading.Lock()
         self._approval_health_failures = 0
         self._approval_health_state = self.get_data("approval_health_state") or ""
@@ -897,12 +898,22 @@ class SharedResourceMixin:
             self._shared_http_server = None
 
     def _start_shared_worker(self):
+        lock = getattr(self, "_shared_worker_lock", None)
+        if lock is None:
+            lock = self._shared_worker_lock = threading.RLock()
+        with lock:
+            if getattr(self, "_shared_store", None) is not None:
+                return
+            self._start_shared_worker_locked()
+
+    def _start_shared_worker_locked(self):
         config = self._shared_settings
         if not config.host_coordinator:
             return
+        phase = "账本初始化"
         try:
             route = digest([self._shared_legacy_namespace, config.group])[:16]
-            self._shared_store = CoordinatorStore(
+            store = CoordinatorStore(
                 Path(self.get_data_path()) / f"coordinator-{route}.sqlite3", config.group,
                 self._channel_dedup_attributes, self._channel_dedup_size_tolerance_pct,
                 self._shared_rules(), getattr(self, "_channel_dedup_identity_aliases", {}),
@@ -914,15 +925,18 @@ class SharedResourceMixin:
                 priority_loader=PriorityRuleSnapshot,
                 priority_evidence_loader=self._shared_priority_evidence,
             )
-            self._sync_shared_history(store=self._shared_store)
+            phase = "历史完成证据同步"
+            self._sync_shared_history(store=store)
         except Exception as error:
             self._shared_store = None
             self._shared_worker_retry_at = time.time() + 30
             detail = str(error).strip().replace("\n", " ")[:160]
             cause = f"{type(error).__name__}: {detail}" if detail else type(error).__name__
-            self._shared_error = f"协调服务启动失败（{cause}），30 秒后自动重试"
+            self._shared_error = f"协调服务启动失败（{phase}：{cause}），30 秒后自动重试"
             return
+        self._shared_store = store
         self._shared_worker_retry_at = 0
+        self._shared_error = ""
         self._start_shared_http()
 
     def _ensure_shared_worker(self):
