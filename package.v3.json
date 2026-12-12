@@ -110,7 +110,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.15",
+    "version": "1.1.16",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -118,6 +118,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.16": "新增已认证私网设备心跳记录；协调端对曾经成功连接、连续 3 分钟未联系的设备发送一次中断通知，恢复后发送恢复通知；从未连接设备不告警。",
       "v1.1.15": "移除内置预告、花絮等非正片关键词对缺失播出日期推断及 AI 核验的限制；综艺非正片排除由所选 MoviePilot 优先级规则组中的剧集排除（tvout）规则控制。",
       "v1.1.14": "修复 EDR 被误判为 SDR 导致规格及优先级记录失真的问题；增加前置过滤标题与原因日志，便于定位候选被排除的具体规则。",
       "v1.1.13": "将优先级规则使用的质量字段纳入协调端策略；当标题、包内文件名和搜索简介缺少所选字段时，按需读取站点详情页 MediaInfo 并供本机及共享协调端统一评估。详情抓取保留站点域名校验、6 秒超时、成功/失败缓存与失败时原规则回退。",

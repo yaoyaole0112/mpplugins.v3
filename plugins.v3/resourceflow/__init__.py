@@ -298,7 +298,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.15"
+    plugin_version = "1.1.16"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -803,6 +803,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 "trigger": "interval",
                 "func": self.monitor_private_approval_endpoint,
                 "kwargs": {"minutes": 1},
+            })
+            services.append({
+                "id": "SharedApprovalPeerHealth",
+                "name": "共享审批设备连接监测",
+                "trigger": "interval",
+                "func": self.monitor_private_approval_peers,
+                "kwargs": {"seconds": 30},
             })
         return services
 

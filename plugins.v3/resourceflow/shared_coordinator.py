@@ -72,6 +72,9 @@ class CoordinatorStore:
                 CREATE INDEX IF NOT EXISTS rpc_created ON rpc(created);
                 CREATE TABLE IF NOT EXISTS owners (
                     instance TEXT PRIMARY KEY, sender INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS peer_activity (
+                    instance TEXT PRIMARY KEY, sender INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '',
+                    last_seen REAL NOT NULL, last_op TEXT NOT NULL DEFAULT '');
                 CREATE TABLE IF NOT EXISTS claims (
                     id TEXT PRIMARY KEY, group_id TEXT NOT NULL, sender INTEGER NOT NULL,
                     instance TEXT NOT NULL, label TEXT NOT NULL, request_id TEXT NOT NULL,
@@ -274,6 +277,7 @@ class CoordinatorStore:
             if old:
                 if old["fingerprint"] != fingerprint:
                     raise SharedError("同一请求编号不能更换申请内容")
+                self._touch_peer(db, sender, body)
                 return json.loads(old["response"])
             db.execute("SAVEPOINT application")
             try:
@@ -289,9 +293,59 @@ class CoordinatorStore:
                 if getattr(error, "policy_unavailable", False):
                     response["policy_unavailable"] = True
             db.execute("RELEASE application")
+            self._touch_peer(db, sender, body)
             db.execute("INSERT INTO rpc (sender,request_id,fingerprint,response,created,op) VALUES (?,?,?,?,?,?)",
                        (sender, request_id, fingerprint, canonical(response), time.time(), body.get("op", "")))
             return response
+
+    @staticmethod
+    def _touch_peer(db, sender, body):
+        instance = str(body.get("instance", ""))
+        if not re.fullmatch(r"[a-f0-9]{32}", instance):
+            return
+        owner = db.execute("SELECT sender FROM owners WHERE instance=?", (instance,)).fetchone()
+        if not owner or owner["sender"] != sender:
+            return
+        label = str(body.get("label", "")).strip()[:80]
+        op = str(body.get("op", "")).strip()[:40]
+        db.execute(
+            "INSERT INTO peer_activity(instance,sender,label,last_seen,last_op) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(instance) DO UPDATE SET sender=excluded.sender,label=excluded.label,"
+            "last_seen=excluded.last_seen,last_op=excluded.last_op",
+            (instance, sender, label, time.time(), op),
+        )
+
+    def peer_activity(self, peers):
+        instances = [peer.instance_id for peer in peers]
+        if not instances:
+            return {}
+        placeholders = ",".join("?" for _ in instances)
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT instance,sender,label,last_seen,last_op FROM peer_activity "
+                f"WHERE instance IN ({placeholders})", instances,
+            ).fetchall()
+            activity = {row["instance"]: dict(row) for row in rows}
+            sender_peers = {}
+            for peer in peers:
+                sender_peers.setdefault(peer.sender, []).append(peer)
+            for sender, sender_rows in sender_peers.items():
+                if len(sender_rows) != 1:
+                    continue
+                peer = sender_rows[0]
+                if peer.instance_id in activity:
+                    continue
+                row = db.execute(
+                    "SELECT created,op FROM rpc WHERE sender=? ORDER BY created DESC LIMIT 1",
+                    (sender,),
+                ).fetchone()
+                if row:
+                    activity[peer.instance_id] = {
+                        "instance": peer.instance_id, "sender": sender,
+                        "label": "", "last_seen": row["created"],
+                        "last_op": row["op"] or "",
+                    }
+        return activity
 
     def _prune_rpc(self, db):
         now = time.monotonic()

@@ -65,6 +65,28 @@ class PrivateApprovalTest(TestCase):
         self.assertEqual(self.call(1, "reserve", **reserve)["rejected"][0]["state"], "completed")
         self.assertEqual(self.store.recent()[0]["label"], "NAS 0")
 
+    def test_authenticated_rpc_updates_peer_activity(self):
+        self.assertTrue(self.call(0, "policy")["ok"])
+        activity = self.store.peer_activity(self.peers)
+        self.assertEqual(activity[self.peers[0].instance_id]["sender"], 11)
+        self.assertEqual(activity[self.peers[0].instance_id]["label"], "NAS 0")
+        self.assertEqual(activity[self.peers[0].instance_id]["last_op"], "policy")
+        self.assertNotIn(self.peers[1].instance_id, activity)
+
+    def test_peer_activity_falls_back_to_unambiguous_legacy_rpc_sender(self):
+        with self.store.connect() as db:
+            db.execute(
+                "INSERT INTO owners(instance,sender) VALUES (?,?)",
+                (self.peers[1].instance_id, self.peers[1].sender),
+            )
+            db.execute(
+                "INSERT INTO rpc(sender,request_id,fingerprint,response,created,op) VALUES (?,?,?,?,?,?)",
+                (self.peers[1].sender, "c" * 32, "fingerprint", '{"ok":true}', 1234567890, "upgrade_commands"),
+            )
+        activity = self.store.peer_activity([self.peers[1]])
+        self.assertEqual(activity[self.peers[1].instance_id]["last_seen"], 1234567890)
+        self.assertEqual(activity[self.peers[1].instance_id]["last_op"], "upgrade_commands")
+
     def test_wrong_credential_instance_and_ledger_rejected_before_mutation(self):
         for token, authority, i, message in (
             ("C" * 43, self.authority, 0, "未获授权"),
@@ -354,6 +376,43 @@ class PluginHTTPSMigrationTest(TestCase):
         with patch("resourceflow.shared_plugin.probe_private_approval_endpoint") as probe:
             p.monitor_private_approval_endpoint()
         probe.assert_not_called()
+
+    def test_peer_health_alerts_only_after_contact_timeout_and_once_per_transition(self):
+        p = self.plugin
+        peer = ApprovalPeer(instance_id="b" * 32, sender=22, token_hash=sha256(self.tokens[1].encode()).hexdigest())
+        p._shared_settings = SharedSettingsPayload(
+            host_coordinator=True, https_listener=True, https_peers=[peer],
+        )
+        p._approval_peer_health = {}
+        p._shared_store = Mock()
+        now = 2_000_000_000
+        p._shared_store.peer_activity.return_value = {}
+        p.post_message = Mock()
+
+        p._private_approval_peer_status(now=now)
+        p.monitor_private_approval_peers()
+        p.post_message.assert_not_called()
+
+        p._shared_store.peer_activity.return_value = {
+            peer.instance_id: {
+                "instance": peer.instance_id, "sender": 22, "label": "朋友设备",
+                "last_seen": now - 240, "last_op": "upgrade_commands",
+            },
+        }
+        with patch("resourceflow.shared_plugin.time.time", return_value=now):
+            p.monitor_private_approval_peers()
+            self.assertEqual(p.post_message.call_count, 1)
+            self.assertIn("只能确认设备连接中断", p.post_message.call_args.kwargs["text"])
+            p.monitor_private_approval_peers()
+            self.assertEqual(p.post_message.call_count, 1)
+
+        p._shared_store.peer_activity.return_value[peer.instance_id]["last_seen"] = now
+        with patch("resourceflow.shared_plugin.time.time", return_value=now):
+            p.monitor_private_approval_peers()
+            self.assertEqual(p.post_message.call_count, 2)
+            self.assertIn("恢复", p.post_message.call_args.kwargs["title"])
+            p.monitor_private_approval_peers()
+            self.assertEqual(p.post_message.call_count, 2)
 
     def test_https_only_coordinator_opens_existing_ledger_without_starting_bot(self):
         directory = TemporaryDirectory()

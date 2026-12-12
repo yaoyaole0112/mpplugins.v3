@@ -50,6 +50,7 @@ SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
 SHARED_AUDIT_BATCH_SIZE = 100
 HISTORY_IMPORT_BATCH_SIZE = 10
+PRIVATE_PEER_OFFLINE_SECONDS = 180
 PRIORITY_FILTER_REASONS = {
     "同集同档位已有资源",
     "同集已有在途下载，暂不重复申请",
@@ -692,6 +693,8 @@ class SharedResourceMixin:
         self._approval_health_state = self.get_data("approval_health_state") or ""
         self._approval_health_error = self.get_data("approval_health_error") or ""
         self._approval_health_error_persisted = self._approval_health_error
+        peer_health = self.get_data("approval_peer_health") or {}
+        self._approval_peer_health = peer_health if isinstance(peer_health, dict) else {}
         self._shared_store = None
         self._shared_stopping = False
         self._shared_qb_file_retries = {}
@@ -785,6 +788,76 @@ class SharedResourceMixin:
             self.post_message(mtype=NotificationType.SiteMessage, title=title, text=text)
         except Exception as error:
             logger.warning(f"发送共享审批链路通知失败：{type(error).__name__}")
+
+    def _private_approval_peer_status(self, now=None):
+        config = getattr(self, "_shared_settings", None)
+        store = getattr(self, "_shared_store", None)
+        if not config or not config.host_coordinator or not config.https_listener or not store:
+            return []
+        now = time.time() if now is None else now
+        activity = store.peer_activity(config.https_peers)
+        statuses = []
+        for peer in config.https_peers:
+            last = activity.get(peer.instance_id)
+            age = max(0, int(now - last["last_seen"])) if last else None
+            state = "never" if not last else (
+                "down" if age >= PRIVATE_PEER_OFFLINE_SECONDS else "up"
+            )
+            statuses.append({
+                "instance_id": peer.instance_id,
+                "label": (last.get("label") if last else "") or f"设备 {peer.instance_id[:8]}",
+                "state": state,
+                "last_seen": last.get("last_seen") if last else None,
+                "age_seconds": age,
+                "last_op": last.get("last_op", "") if last else "",
+            })
+        return statuses
+
+    def monitor_private_approval_peers(self):
+        """Alert on configured peers that went silent after a successful authenticated RPC."""
+        lock = getattr(self, "_approval_peer_health_lock", None)
+        if lock is None:
+            lock = self._approval_peer_health_lock = threading.Lock()
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            statuses = self._private_approval_peer_status()
+            if not statuses:
+                return
+            previous = getattr(self, "_approval_peer_health", {})
+            current = dict(previous)
+            changed = False
+            for peer in statuses:
+                if peer["state"] == "never":
+                    continue
+                instance = peer["instance_id"]
+                prior_state = previous.get(instance)
+                state = peer["state"]
+                current[instance] = state
+                if prior_state == state:
+                    continue
+                changed = True
+                if state == "down":
+                    self._notify_private_approval_health(
+                        "【共享审批设备连接中断】",
+                        f"设备：{peer['label']}（{instance[:8]}）\n"
+                        f"最后成功联系：{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(peer['last_seen']))}\n"
+                        f"已超过 {PRIVATE_PEER_OFFLINE_SECONDS // 60} 分钟未向协调端成功发起请求。\n"
+                        "目前只能确认设备连接中断，不能仅凭心跳判断是 DNS、Tailscale、网络还是 MoviePilot 服务故障。",
+                    )
+                elif prior_state == "down":
+                    self._notify_private_approval_health(
+                        "【共享审批设备连接已恢复】",
+                        f"设备：{peer['label']}（{instance[:8]}）\n"
+                        "协调端已再次收到该设备的认证请求。",
+                    )
+            if changed:
+                self._approval_peer_health = current
+                self.save_data("approval_peer_health", current)
+        except Exception as error:
+            logger.warning(f"检查共享审批设备连接状态失败：{type(error).__name__}: {error}")
+        finally:
+            lock.release()
 
     def _shared_backoff_key(self, key):
         return f"{key}_https"
@@ -987,6 +1060,7 @@ class SharedResourceMixin:
                 "state": getattr(self, "_approval_health_state", ""),
                 "error": getattr(self, "_approval_health_error", ""),
             },
+            "approval_peers": self._private_approval_peer_status(),
             "last_error": self._shared_error,
             "last_ok": self._shared_last_ok,
             "retry_at": self._shared_retry_at,
