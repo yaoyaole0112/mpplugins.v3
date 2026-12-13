@@ -240,7 +240,7 @@
     "name": "站点资源下载",
     "description": "独立站点刷流插件，各实例使用本机资源账本、MoviePilot 优先级规则和身份绑定进行本地审批，不共享资源数据。",
     "labels": "站点下载,资源去重,本地审批",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "icon": "https://raw.githubusercontent.com/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -249,6 +249,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.1": "修复 MoviePilot 以字典形式返回优先级规则组时规则组选项被清空的问题。",
       "v1.0.0": "从 ResourceFlow 独立复制为 ResourceDownload；保留站点任务、选种、优先级和资源去重，移除共享审批传输与协调端控制，改为各实例本地账本、本地规则和本地审批。"
     }
   },
