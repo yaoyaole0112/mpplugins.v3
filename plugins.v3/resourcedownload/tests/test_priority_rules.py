@@ -12,6 +12,23 @@ from resourcedownload import priority_rules
 
 
 class PriorityRuleTests(unittest.TestCase):
+    def test_rule_group_payload_accepts_mapping_groups(self):
+        groups = [
+            {
+                "name": "国产剧",
+                "media_type": "电视剧",
+                "category": "国产剧",
+                "rule_string": "P1 > P2",
+            },
+            {"name": "未配置规则", "media_type": "电视剧", "category": "国产剧"},
+        ]
+        with patch.object(priority_rules.RuleHelper, "get_rule_groups", return_value=groups):
+            self.assertEqual(priority_rules.groups_payload(), [{
+                "name": "国产剧",
+                "media_type": "电视剧",
+                "category": "国产剧",
+            }])
+
     def test_detail_fps_lookup_is_limited_to_ambiguous_hfr_priority_candidates(self):
         selected = {"电视剧|国产剧": "China"}
         self.assertTrue(priority_rules.needs_detail_frame_rate(

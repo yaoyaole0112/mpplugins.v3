@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections.abc import Mapping
 from hashlib import sha256
 import json
 import re
@@ -149,6 +150,8 @@ def parse_detail_frame_rate(html: str) -> int | float | None:
 
 
 def _dump(value: Any) -> dict:
+    if isinstance(value, Mapping):
+        return dict(value)
     if hasattr(value, "model_dump"):
         return value.model_dump()
     return vars(value)
