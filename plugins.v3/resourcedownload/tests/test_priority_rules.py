@@ -1,0 +1,222 @@
+from types import SimpleNamespace
+import unittest
+from copy import deepcopy
+import re
+from unittest.mock import Mock, patch
+
+from app.domain.context import MediaInfo, TorrentInfo
+from app.schemas.types import MediaType
+from app.application.rules import BUILTIN_RULE_SET
+
+from resourcedownload import priority_rules
+
+
+class PriorityRuleTests(unittest.TestCase):
+    def test_detail_fps_lookup_is_limited_to_ambiguous_hfr_priority_candidates(self):
+        selected = {"电视剧|国产剧": "China"}
+        self.assertTrue(priority_rules.needs_detail_frame_rate(
+            selected, "Show S01E01 HFR WEB-DL",
+        ))
+        self.assertFalse(priority_rules.needs_detail_frame_rate(
+            selected, "Show S01E01 HFR 60FPS WEB-DL",
+        ))
+        self.assertFalse(priority_rules.needs_detail_frame_rate(
+            {}, "Show S01E01 HFR WEB-DL",
+        ))
+        self.assertFalse(priority_rules.needs_detail_frame_rate(
+            selected, "Show S01E01 HDR WEB-DL",
+        ))
+
+    def test_detail_page_fps_parser_extracts_explicit_frame_rate_only(self):
+        self.assertEqual(
+            priority_rules.parse_detail_frame_rate(
+                "<div>MediaInfo</div><p>帧率：60.000 FPS</p><p>DDP5.1</p>"
+            ),
+            60,
+        )
+        self.assertEqual(
+            priority_rules.parse_detail_frame_rate(
+                "<div>Frame rate: 59.94 FPS</div>"
+            ),
+            59.94,
+        )
+        self.assertIsNone(priority_rules.parse_detail_frame_rate(
+            "<div>HFR / DDP5.1 / 10bit</div>"
+        ))
+
+    def test_detail_lookup_covers_all_selected_quality_fields_not_only_fps(self):
+        fields = ["fps", "subtitles", "effects"]
+        self.assertTrue(priority_rules.needs_detail_quality_evidence(
+            fields, "Show S01E01 2160p HFR WEB-DL H.265",
+        ))
+        self.assertFalse(priority_rules.needs_detail_quality_evidence(
+            fields, "Show S01E01 2160p 60FPS HDR 中文字幕 WEB-DL H.265",
+        ))
+
+    def test_selected_rule_groups_publish_quality_fields(self):
+        group = SimpleNamespace(
+            name="Quality",
+            rule_string="P1 > 60FPS+CNSUB+HDR > P3",
+        )
+        fields = priority_rules.priority_detail_fields(
+            {"电视剧|国产剧": "Quality"},
+            groups=[group],
+            rule_set={
+                "P1": {},
+                "60FPS": {"include": [r"60fps|60帧"]},
+                "CNSUB": {"include": [r"中文|chs|cht"]},
+                "HDR": {"include": [r"HDR10?"]},
+                "P3": {},
+            },
+        )
+        self.assertEqual(fields, ["effects", "fps", "subtitles"])
+
+    def test_detail_parser_keeps_mediainfo_panel_and_ignores_unrelated_text(self):
+        html = """
+        <nav>HDR 60FPS 中文字幕 不应作为详情证据</nav>
+        <section><h3>MediaInfo</h3><table>
+          <tr><td>视频编码</td><td>HEVC H.265</td></tr>
+          <tr><td>帧率</td><td>60.000 FPS</td></tr>
+          <tr><td>字幕</td><td>简体中文</td></tr>
+        </table></section>
+        """
+        text = priority_rules.parse_detail_quality_evidence(html)
+        self.assertIn("60.000 FPS", text)
+        self.assertIn("简体中文", text)
+        self.assertNotIn("不应作为详情证据", text)
+
+    def test_cns_subtitle_rule_does_not_match_english_cht_substring(self):
+        module = SimpleNamespace(
+            init_module=lambda: None,
+            rule_set={"CNSUB": deepcopy(BUILTIN_RULE_SET["CNSUB"])},
+        )
+        priority_rules._init_filter_module(module)
+        pattern = "|".join(module.rule_set["CNSUB"]["include"])
+
+        self.assertIsNotNone(re.search(pattern, "Dutch CHT", re.IGNORECASE))
+        self.assertIsNone(re.search(pattern, "Goede Tijden Slechte Tijden", re.IGNORECASE))
+        self.assertIsNot(module.rule_set["CNSUB"], BUILTIN_RULE_SET["CNSUB"])
+
+    def test_priority_miss_uses_short_generic_reason(self):
+        group = SimpleNamespace(
+            name="Anime",
+            rule_string="P1",
+            media_type="电视剧",
+            category="动漫",
+        )
+        with (
+            patch.object(priority_rules.RuleHelper, "get_rule_groups", return_value=[group]),
+            patch.object(priority_rules.RuleHelper, "get_rule_group_by_media", return_value=[group]),
+            patch.object(priority_rules.FilterModule, "init_module"),
+            patch.object(priority_rules.FilterModule, "filter_torrents", return_value=[]),
+            patch.object(
+                priority_rules,
+                "classification_category_resolver_snapshot",
+                return_value=SimpleNamespace(
+                    resolve_media=Mock(return_value=SimpleNamespace(
+                        path=["电视节目", "动漫"], state="resolved",
+                    ))
+                ),
+            ),
+        ):
+            result = priority_rules.evaluate(
+                selected_groups={"电视剧|动漫": "Anime"},
+                media=MediaInfo(type=MediaType.TV, title="测试剧", category="动漫"),
+                torrent_fields={"title": "测试剧 S01E01 1080p"},
+            )
+
+        self.assertFalse(result["matched"])
+        self.assertEqual(
+            result["reason"],
+            "未命中适用于该媒体类型/类别的已选 MoviePilot 优先级规则",
+        )
+
+    def test_evaluate_context_uses_canonical_category_without_reclassifying(self):
+        group = SimpleNamespace(
+            name="Variety",
+            rule_string="P1",
+            media_type="电视剧",
+            category="综艺",
+        )
+        seen = {}
+
+        def applicable(*, media, group_names):
+            seen["category"] = media.category
+            seen["library_category"] = media.library_category
+            return [group]
+
+        with (
+            patch("app.sdk.classification.classify_media") as classify,
+            patch.object(priority_rules.RuleHelper, "get_rule_groups", return_value=[group]),
+            patch.object(priority_rules.RuleHelper, "get_rule_group_by_media", side_effect=applicable),
+            patch.object(priority_rules.FilterModule, "init_module"),
+            patch.object(priority_rules.FilterModule, "filter_torrents", return_value=[]),
+            patch.object(
+                priority_rules,
+                "classification_category_resolver_snapshot",
+                return_value=SimpleNamespace(
+                    resolve_media=Mock(return_value=SimpleNamespace(
+                        path=["电视节目", "综艺"], state="resolved",
+                    ))
+                ),
+            ),
+        ):
+            result = priority_rules.evaluate_context(
+                selected_groups={"电视剧|综艺": "Variety"},
+                media_context={
+                    "type": "电视剧",
+                    "title": "对我来说太刻薄的经纪人",
+                    "category": "",
+                    "canonical_category": "电视节目/综艺",
+                },
+                torrent_fields={"title": "测试综艺 S01E01 1080p"},
+            )
+
+        classify.assert_not_called()
+        self.assertEqual(seen["category"], "电视节目/综艺")
+        self.assertEqual(seen["library_category"], "电视节目/综艺")
+        self.assertEqual(result["category"], "电视节目/综艺")
+
+    def test_evaluation_uses_moviepilot_domain_torrent_model(self):
+        group = SimpleNamespace(
+            name="Anime",
+            rule_string="P1",
+            media_type="电视剧",
+            category="动漫",
+        )
+
+        def filter_torrents(_module, _names, torrents, _media):
+            self.assertIsInstance(torrents[0], TorrentInfo)
+            self.assertTrue(hasattr(torrents[0], "pub_minutes"))
+            torrents[0].pri_order = 100
+            return torrents
+
+        with (
+            patch.object(priority_rules.RuleHelper, "get_rule_groups", return_value=[group]),
+            patch.object(priority_rules.RuleHelper, "get_rule_group_by_media", return_value=[group]),
+            patch.object(priority_rules.FilterModule, "init_module"),
+            patch.object(priority_rules.FilterModule, "filter_torrents", new=filter_torrents),
+            patch.object(
+                priority_rules,
+                "classification_category_resolver_snapshot",
+                return_value=SimpleNamespace(
+                    resolve_media=Mock(return_value=SimpleNamespace(
+                        path=["电视节目", "综艺"], state="resolved",
+                    ))
+                ),
+            ),
+        ):
+            result = priority_rules.evaluate(
+                selected_groups={"电视剧|动漫": "Anime"},
+                media=MediaInfo(type=MediaType.TV, title="测试剧", category="动漫"),
+                torrent_fields={"title": "测试剧 S01E01 2160p", "pubdate": "2026-12-05 10:00:00"},
+            )
+
+        self.assertTrue(result["matched"], result)
+        self.assertEqual(result["priority"], 1)
+        self.assertEqual(result["group"], "Anime")
+        self.assertEqual(result["category"], "电视节目/综艺")
+
+
+if __name__ == "__main__":
+    unittest.main()

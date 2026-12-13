@@ -1,0 +1,2073 @@
+<script setup>
+import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import TaskEditorDialog from './TaskEditorDialog.vue'
+import LocalApprovalPanel from './LocalApprovalPanel.vue'
+import {
+  cloneTask,
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  normalizeSettings,
+  taskStateMeta,
+  torrentProgress,
+  unwrapResponse,
+} from '../utils'
+
+const props = defineProps({
+  api: { type: Object, default: () => ({}) },
+  pluginId: { type: String, default: 'ResourceDownload' },
+  initialTab: { type: String, default: 'overview' },
+  showClose: { type: Boolean, default: false },
+  compact: { type: Boolean, default: false },
+})
+
+const emit = defineEmits(['close', 'action'])
+const loading = ref(true)
+const taskLoading = ref(false)
+const saving = ref(false)
+const error = ref('')
+// 首次状态请求完成前，不把默认的停用状态展示给用户。
+const statusLoaded = ref(false)
+const status = ref({
+  enabled: false,
+  show_sidebar_nav: true,
+  summary: {},
+  tasks: [],
+  options: { sites: [], downloaders: [] },
+})
+const taskDetail = ref(null)
+const selectedTaskId = ref('')
+const activeTab = ref(props.initialTab)
+const torrentState = ref('active')
+const torrentPage = ref(1)
+const editorOpen = ref(false)
+const editorTask = ref(cloneTask())
+const deleteDialog = ref(false)
+const clearDialog = ref(false)
+const settingsDialog = ref(false)
+const settingsError = ref('')
+const settingsReady = ref(false)
+const channelDedupDialog = ref(false)
+const channelDedupLoading = ref(false)
+const channelDedupError = ref('')
+const localRecordsPanel = ref(null)
+const localRecordsLoading = ref(false)
+const approvalTab = ref('requests')
+const approvalLoading = computed(() => (
+  channelDedupLoading.value || localRecordsLoading.value
+))
+const channelDedup = ref({ enabled: false, channels: [], attributes: [], records: [] })
+const channelDedupDraft = ref({
+  enabled: false, channels: '', attributes: [], size_tolerance_pct: 5,
+  unknown_policy: 'exclude', identity_aliases: '', cancel_downloading: false,
+  movie_identity_aliases: '', priority_groups: [], priority_modes: {},
+})
+const channelUnknownPolicies = [
+  { value: 'exclude', title: '排除过滤' },
+  { value: 'allow', title: '执行下载' },
+]
+const doubanOnlyActions = [
+  { value: 'exclude', title: '排除过滤' },
+  { value: 'download', title: '执行下载' },
+]
+const channelDedupAttributes = [
+  { value: 'resolution', title: '分辨率' },
+  { value: 'effects', title: '特效' },
+  { value: 'codec', title: '编码' },
+  { value: 'source', title: '来源' },
+  { value: 'fps', title: '帧率' },
+  { value: 'size', title: '大小' },
+]
+const priorityGroupOptions = computed(() => status.value.options?.priority_rule_groups || [])
+const settingsDraft = ref({
+  enabled: false,
+  show_sidebar_nav: true,
+  global_disksize: null,
+  global_maxdlcount: null,
+  global_maxupspeed: null,
+  global_maxdlspeed: null,
+  global_proxy_delete: false,
+  global_torrent_blacklist_enabled: false,
+  hide_priority_filter_records: false,
+  global_delete_size_range: null,
+  local_slow_download_minutes: 15,
+  local_min_download_kib_s: 100,
+  recent_missing_date_tolerance_days: 7,
+  recent_air_timezone_grace_days: 2,
+  recent_missing_date_ai_enabled: false,
+  recent_ai_api_base_url: '',
+  recent_ai_model: '',
+  recent_ai_api_key: '',
+  recent_ai_api_key_set: false,
+  recent_ai_api_key_clear: false,
+  douban_only_action: 'exclude',
+})
+const hostToast = inject('moviepilot:toast', null)
+let refreshTimer
+let channelRefreshTimer
+
+const pluginBase = computed(() => `plugin/${props.pluginId || 'ResourceDownload'}`)
+const tasks = computed(() => status.value.tasks || [])
+const selectedTask = computed(() => tasks.value.find(item => item.id === selectedTaskId.value) || null)
+const selectedState = computed(() => taskStateMeta(selectedTask.value?.state))
+const taskConfig = computed(() => taskDetail.value?.task || {})
+const taskRuns = computed(() => taskDetail.value?.runs || [])
+const latestBrushRun = computed(() => taskRuns.value.find(item => item.kind === 'brush') || null)
+const torrentData = computed(() => taskDetail.value?.torrents || { items: [], total: 0, page: 1, page_size: 50 })
+const totalTorrentPages = computed(() => Math.max(Math.ceil(torrentData.value.total / torrentData.value.page_size), 1))
+const seedingPercent = computed(() => {
+  const limit = Number(taskConfig.value.disksize || 0) * 1024 ** 3
+  if (!limit) return 0
+  return Math.min(Math.round((Number(selectedTask.value?.seeding_size || 0) * 100) / limit), 100)
+})
+const reasonEntries = computed(() => {
+  const reasons = latestBrushRun.value?.reason_counts || {}
+  return Object.entries(reasons)
+    .map(([label, count]) => ({ label, count: Number(count || 0) }))
+    .sort((left, right) => right.count - left.count)
+})
+const maxReasonCount = computed(() => Math.max(1, ...reasonEntries.value.map(item => item.count)))
+const pipelineStages = computed(() => {
+  const run = latestBrushRun.value || {}
+  const sourceCount = Number(run.source_count || 0)
+  const candidateCount = Number(run.candidate_count || 0)
+  const addedCount = Number(run.added_count || 0)
+  return [
+    { title: '获取站点种子', detail: taskConfig.value.rss_support ? 'RSS' : '站点列表页', count: sourceCount },
+    { title: '排除订阅内容', detail: `排除 ${Number(run.subscription_excluded || 0)} 个`, count: candidateCount },
+    { title: '选种条件过滤', detail: `过滤 ${Number(run.filtered_count || 0)} 个`, count: addedCount },
+    { title: '添加下载任务', detail: run.success === false ? '执行失败' : '下载器已确认', count: addedCount },
+  ]
+})
+
+const torrentHeaders = [
+  { title: '种子', key: 'title', sortable: false },
+  { title: '状态', key: 'status', sortable: false },
+  { title: '大小', key: 'size', align: 'end', sortable: false },
+  { title: '上传', key: 'uploaded', align: 'end', sortable: false },
+  { title: '分享率', key: 'ratio', align: 'end', sortable: false },
+  { title: '处理条件', key: 'policy', sortable: false },
+]
+
+// 通过宿主注入的 Toast 显示操作结果，不在插件内创建第二套通知层。
+function notify(text, color = 'success') {
+  const method = ['error', 'info', 'warning', 'success'].includes(color) ? color : 'success'
+  if (typeof hostToast?.[method] === 'function') {
+    hostToast[method](text)
+  } else if (method === 'error') {
+    error.value = text
+  }
+}
+
+// 从插件状态接口加载全局设置和任务摘要。
+async function loadStatus({ preserveSelection = true, loadDetail = true, resetDraft = false } = {}) {
+  loading.value = true
+  error.value = ''
+  try {
+    const data = unwrapResponse(await props.api.get(`${pluginBase.value}/status`))
+    status.value = data || status.value
+    statusLoaded.value = true
+    if (!settingsDialog.value || resetDraft) settingsDraft.value = {
+      enabled: Boolean(status.value.enabled),
+      show_sidebar_nav: status.value.show_sidebar_nav !== false,
+      global_disksize: status.value.global_disksize ?? null,
+      global_maxdlcount: status.value.global_maxdlcount ?? null,
+      global_maxupspeed: status.value.global_maxupspeed ?? null,
+      global_maxdlspeed: status.value.global_maxdlspeed ?? null,
+      global_proxy_delete: Boolean(status.value.global_proxy_delete),
+      global_torrent_blacklist_enabled: Boolean(status.value.global_torrent_blacklist_enabled),
+      hide_priority_filter_records: Boolean(status.value.hide_priority_filter_records),
+      global_delete_size_range: status.value.global_delete_size_range ?? null,
+      local_slow_download_minutes: Number(status.value.local_slow_download_minutes ?? 15),
+      local_min_download_kib_s: Number(status.value.local_min_download_kib_s ?? 100),
+      recent_missing_date_tolerance_days: Number(status.value.recent_missing_date_tolerance_days || 7),
+      recent_air_timezone_grace_days: Number(status.value.recent_air_timezone_grace_days ?? 2),
+      recent_missing_date_ai_enabled: Boolean(status.value.recent_missing_date_ai_enabled),
+      recent_ai_api_base_url: status.value.recent_ai_api_base_url || '',
+      recent_ai_model: status.value.recent_ai_model || '',
+      recent_ai_api_key: '',
+      recent_ai_api_key_set: Boolean(status.value.recent_ai_api_key_set),
+      recent_ai_api_key_clear: false,
+      douban_only_action: status.value.douban_only_action === 'download' ? 'download' : 'exclude',
+    }
+    const selectedStillExists = tasks.value.some(item => item.id === selectedTaskId.value)
+    if (!preserveSelection || !selectedStillExists) selectedTaskId.value = tasks.value[0]?.id || ''
+    if (loadDetail && selectedTaskId.value) await loadTaskDetail()
+  } catch (err) {
+    error.value = err?.message || '加载刷流任务失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+// 加载选中任务的配置、诊断记录和当前分页种子。
+async function loadTaskDetail() {
+  if (!selectedTaskId.value) {
+    taskDetail.value = null
+    return
+  }
+  taskLoading.value = true
+  try {
+    const query = `state=${torrentState.value}&page=${torrentPage.value}&page_size=50`
+    taskDetail.value = unwrapResponse(
+      await props.api.get(`${pluginBase.value}/tasks/${selectedTaskId.value}?${query}`),
+    )
+  } catch (err) {
+    error.value = err?.message || '加载任务详情失败'
+  } finally {
+    taskLoading.value = false
+  }
+}
+
+// 切换左侧任务并从第一页加载对应明细。
+async function selectTask(taskId) {
+  if (!taskId || taskId === selectedTaskId.value) return
+  selectedTaskId.value = taskId
+  torrentState.value = 'active'
+  torrentPage.value = 1
+  await loadTaskDetail()
+}
+
+// 同时刷新任务摘要和当前任务详情。
+async function refreshAll(showMessage = false) {
+  await loadStatus()
+  if (showMessage) notify('刷流任务数据已刷新')
+  emit('action')
+}
+
+// 打开一个空白任务草稿。
+function openCreateTask() {
+  editorTask.value = cloneTask()
+  editorOpen.value = true
+}
+
+// 打开当前任务的服务端配置快照。
+function openEditTask() {
+  if (!taskConfig.value.id) return
+  editorTask.value = cloneTask(taskConfig.value)
+  editorOpen.value = true
+}
+
+// 通过任务 API 创建或更新任务并刷新调度状态。
+async function saveTask(task) {
+  saving.value = true
+  try {
+    const response = task.id
+      ? await props.api.put(`${pluginBase.value}/tasks/${task.id}`, task)
+      : await props.api.post(`${pluginBase.value}/tasks`, task)
+    const detail = unwrapResponse(response)
+    editorOpen.value = false
+    selectedTaskId.value = detail?.task?.id || task.id || selectedTaskId.value
+    await loadStatus()
+    notify(task.id ? '刷流任务已更新' : '刷流任务已创建')
+  } catch (err) {
+    notify(err?.message || '保存刷流任务失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+// 切换当前任务启停状态并立即重建宿主调度。
+async function toggleSelectedTask() {
+  if (!selectedTask.value) return
+  saving.value = true
+  try {
+    unwrapResponse(
+      await props.api.post(`${pluginBase.value}/tasks/${selectedTaskId.value}/state`, {
+        enabled: !selectedTask.value.enabled,
+      }),
+    )
+    await loadStatus()
+    notify(selectedTask.value?.enabled ? '刷流任务已启用' : '刷流任务已暂停')
+  } catch (err) {
+    notify(err?.message || '更新任务状态失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+// 提交一次刷流刷新或种子检查操作。
+async function runOperation(operation) {
+  if (!selectedTaskId.value) return
+  saving.value = true
+  try {
+    const path = operation === 'brush' ? 'run' : 'check'
+    unwrapResponse(await props.api.post(`${pluginBase.value}/tasks/${selectedTaskId.value}/${path}`, {}))
+    await loadStatus()
+    notify(operation === 'brush' ? '刷流刷新已提交' : '种子检查已提交')
+  } catch (err) {
+    notify(err?.message || '提交任务失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function openSettings() {
+  settingsError.value = ''
+  settingsReady.value = false
+  settingsDialog.value = true
+  await loadStatus({ loadDetail: false, resetDraft: true })
+  const loaded = await loadChannelDedup()
+  settingsReady.value = loaded && !error.value
+}
+
+async function saveSettings() {
+  saving.value = true
+  settingsError.value = ''
+  try {
+    if (!settingsReady.value) throw new Error('全局设置尚未加载，请关闭后重试')
+    const payload = normalizeSettings(settingsDraft.value)
+    await saveChannelDedup()
+    status.value = unwrapResponse(await props.api.post(`${pluginBase.value}/settings`, payload))
+    await loadStatus({ resetDraft: true })
+    notify('全局设置已保存')
+  } catch (err) {
+    settingsError.value = `全局设置未全部保存：${err?.message || '保存失败'}`
+  } finally {
+    saving.value = false
+  }
+}
+
+async function loadChannelDedup({ resetDraft = true } = {}) {
+  channelDedupLoading.value = true
+  channelDedupError.value = ''
+  try {
+    const data = unwrapResponse(await props.api.get(`${pluginBase.value}/channel-dedup`))
+    channelDedup.value = data || channelDedup.value
+    if (resetDraft) {
+      channelDedupDraft.value = {
+        enabled: Boolean(data?.enabled),
+        cancel_downloading: Boolean(data?.cancel_downloading),
+        channels: (data?.channels || []).join('\n'),
+        attributes: [...(data?.attributes || [])],
+        size_tolerance_pct: Number(data?.size_tolerance_pct ?? 5),
+        unknown_policy: data?.unknown_policy || 'exclude',
+        identity_aliases: Object.entries(data?.identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
+        movie_identity_aliases: Object.entries(data?.movie_identity_aliases || {}).map(([name, id]) => `${name} = ${id}`).join('\n'),
+        priority_groups: [...new Set(Object.values(data?.priority_groups || {}))],
+        priority_modes: { ...(data?.priority_modes || {}) },
+      }
+    }
+    return true
+  } catch (err) {
+    channelDedupError.value = err?.message || '读取资源去重设置失败'
+    return false
+  } finally {
+    channelDedupLoading.value = false
+  }
+}
+
+async function openChannelDedup() {
+  approvalTab.value = 'requests'
+  channelDedupDialog.value = true
+  await loadChannelDedup()
+}
+
+async function refreshApprovalRecords() {
+  await Promise.all([
+    localRecordsPanel.value?.refresh(),
+    loadChannelDedup({ resetDraft: false }),
+  ])
+}
+
+async function saveChannelDedup() {
+  const data = unwrapResponse(await props.api.post(`${pluginBase.value}/channel-dedup/settings`, {
+    enabled: false,
+    cancel_downloading: false,
+    attributes: channelDedupDraft.value.attributes,
+    priority_groups: Object.fromEntries(channelDedupDraft.value.priority_groups.map(name => [name, name])),
+    priority_modes: Object.fromEntries(channelDedupDraft.value.priority_groups.map(name => [
+      name, channelDedupDraft.value.priority_modes[name] || 'strict_upgrade',
+    ])),
+    size_tolerance_pct: channelDedupDraft.value.size_tolerance_pct,
+    unknown_policy: channelDedupDraft.value.unknown_policy,
+    channels: '',
+    identity_aliases: channelDedupDraft.value.identity_aliases,
+    movie_identity_aliases: channelDedupDraft.value.movie_identity_aliases,
+  }))
+  channelDedup.value = data || channelDedup.value
+}
+
+// 删除当前没有活跃种子的任务。
+async function confirmDeleteTask() {
+  saving.value = true
+  try {
+    unwrapResponse(await props.api.delete(`${pluginBase.value}/tasks/${selectedTaskId.value}`))
+    deleteDialog.value = false
+    selectedTaskId.value = ''
+    await loadStatus({ preserveSelection: false })
+    notify('刷流任务已删除')
+  } catch (err) {
+    notify(err?.message || '删除刷流任务失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+// 清空当前任务的统计、诊断与种子记录。
+async function confirmClearTask() {
+  saving.value = true
+  try {
+    taskDetail.value = unwrapResponse(
+      await props.api.post(`${pluginBase.value}/tasks/${selectedTaskId.value}/clear`, {}),
+    )
+    clearDialog.value = false
+    await loadStatus()
+    notify('任务数据已清除')
+  } catch (err) {
+    notify(err?.message || '清除任务数据失败', 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+// 切换活跃或已删除种子分页视图。
+async function changeTorrentState(value) {
+  torrentState.value = value
+  torrentPage.value = 1
+  await loadTaskDetail()
+}
+
+// 加载指定页的种子记录。
+async function changeTorrentPage(value) {
+  torrentPage.value = value
+  await loadTaskDetail()
+}
+
+// 根据配置生成当前种子的下一项处理条件摘要。
+function torrentPolicy(item) {
+  if (item.deleted) return '已删除'
+  if (item.hit_and_run && taskConfig.value.hr_seed_time) return `H&R ${taskConfig.value.hr_seed_time} 小时`
+  if (taskConfig.value.seed_time) return `${taskConfig.value.seed_time} 小时后检查`
+  if (taskConfig.value.seed_ratio) return `分享率 ${taskConfig.value.seed_ratio}`
+  return taskConfig.value.proxy_delete ? '动态删种托管' : '等待删除条件'
+}
+
+// 返回种子当前下载或做种状态文本。
+function torrentStateText(item) {
+  const progress = torrentProgress(item)
+  if (item.deleted) return '已删除'
+  return progress >= 100 ? '做种' : `下载 ${progress}%`
+}
+
+// 将站点分享率状态格式化为当前值、无限或暂无数据。
+function formatSiteRatio(siteRatio) {
+  if (!siteRatio?.available) return '-'
+  if (siteRatio.unlimited) return '∞'
+  return Number(siteRatio.current || 0).toFixed(2)
+}
+
+watch(
+  () => props.initialTab,
+  value => {
+    if (value) activeTab.value = value
+  },
+)
+
+onMounted(async () => {
+  await loadStatus({ preserveSelection: false })
+  refreshTimer = window.setInterval(() => {
+    if (!editorOpen.value && !settingsDialog.value && document.visibilityState === 'visible') loadStatus()
+    if (channelDedupDialog.value && document.visibilityState === 'visible') refreshApprovalRecords()
+  }, 30000)
+})
+
+onUnmounted(() => {
+  if (refreshTimer) window.clearInterval(refreshTimer)
+  if (channelRefreshTimer) window.clearTimeout(channelRefreshTimer)
+})
+
+defineExpose({ loadStatus, refreshAll, loading, saving })
+</script>
+
+<template>
+  <div class="resourcedownload-page" :class="{ 'resourcedownload-page--compact': compact }">
+    <header class="resourcedownload-page__header">
+      <div class="resourcedownload-page__identity">
+        <VIcon icon="mdi-sync" color="primary" size="28" />
+        <div>
+          <h1>站点资源下载</h1>
+          <p>多站点任务独立调度与托管</p>
+        </div>
+      </div>
+      <div class="resourcedownload-page__actions">
+        <VChip v-if="status.summary.task_count" size="small" variant="tonal">
+          {{ status.summary.running_count ?? status.summary.enabled_count ?? 0 }} / {{ status.summary.task_count }} 运行
+        </VChip>
+        <VTooltip text="本机资源记录">
+          <template #activator="{ props: tooltipProps }">
+            <VBtn
+              v-bind="tooltipProps"
+              icon="mdi-send"
+              variant="text"
+              aria-label="本机资源记录"
+              @click="openChannelDedup"
+            />
+          </template>
+        </VTooltip>
+        <VTooltip text="全局设置">
+          <template #activator="{ props: tooltipProps }">
+            <VBtn v-bind="tooltipProps" icon="mdi-tune-variant" variant="text" aria-label="全局设置"
+              @click="openSettings" />
+          </template>
+        </VTooltip>
+        <VBtn v-if="showClose" icon="mdi-close" variant="text" aria-label="关闭" @click="emit('close')" />
+      </div>
+    </header>
+
+    <VAlert v-if="error" type="error" variant="tonal" closable @click:close="error = ''">{{ error }}</VAlert>
+    <VAlert v-if="statusLoaded && !status.enabled" type="warning" variant="tonal">
+      插件当前未启用，任务配置与历史仍可查看，启用后才会注册刷新和检查服务。
+    </VAlert>
+
+    <div v-if="loading && !tasks.length" class="resourcedownload-loading">
+      <VSkeletonLoader type="list-item-three-line, list-item-three-line, article" />
+    </div>
+
+    <div v-else-if="!tasks.length" class="resourcedownload-empty">
+      <VIcon icon="mdi-sync-off" size="52" color="medium-emphasis" />
+      <div class="text-h6">还没有刷流任务</div>
+      <div class="text-body-2 text-medium-emphasis">创建任务后可为每个站点分别设置刷新、筛选和删种规则</div>
+      <VBtn color="primary" variant="flat" prepend-icon="mdi-plus" @click="openCreateTask">创建第一个任务</VBtn>
+    </div>
+
+    <template v-else>
+      <VSelect
+        class="resourcedownload-mobile-select"
+        :model-value="selectedTaskId"
+        :items="tasks"
+        item-title="name"
+        item-value="id"
+        label="当前任务"
+        hide-details
+        @update:model-value="selectTask"
+      >
+        <template #item="{ props: itemProps, item }">
+          <VListItem v-bind="itemProps" :subtitle="item.raw.site_name">
+            <template #prepend>
+              <VIcon :icon="taskStateMeta(item.raw.state).icon" :color="taskStateMeta(item.raw.state).color" />
+            </template>
+          </VListItem>
+        </template>
+      </VSelect>
+
+      <div class="resourcedownload-layout">
+        <VSheet tag="aside" class="resourcedownload-task-rail app-surface-static">
+          <div class="resourcedownload-task-rail__head">
+            <span class="text-subtitle-2">刷流任务</span>
+            <VChip size="x-small" variant="tonal">{{ tasks.length }}</VChip>
+          </div>
+          <div class="resourcedownload-task-list">
+            <button
+              v-for="task in tasks"
+              :key="task.id"
+              type="button"
+              class="resourcedownload-task-item"
+              :class="{ 'resourcedownload-task-item--selected': task.id === selectedTaskId }"
+              :aria-pressed="task.id === selectedTaskId"
+              @click="selectTask(task.id)"
+            >
+              <span class="resourcedownload-task-item__title">
+                <strong>{{ task.name }}</strong>
+                <span class="resourcedownload-status-dot" :class="`resourcedownload-status-dot--${taskStateMeta(task.state).color}`" />
+              </span>
+              <span>{{ task.spec_dedup_enabled ? '下载审批 · ' : '' }}{{ task.site_name }} · {{ task.downloader }}</span>
+              <span class="resourcedownload-task-item__meta">
+                <span>{{ task.statistic.active || 0 }} 个种子</span>
+                <span>{{ task.next_run_at ? formatDateTime(task.next_run_at) : '暂无计划' }}</span>
+              </span>
+            </button>
+          </div>
+          <VBtn class="resourcedownload-create-task" block variant="tonal" prepend-icon="mdi-plus" @click="openCreateTask">
+            新建任务
+          </VBtn>
+        </VSheet>
+
+        <main v-if="selectedTask" class="resourcedownload-workspace">
+          <section class="resourcedownload-task-head">
+            <div class="resourcedownload-task-head__identity">
+              <VAvatar color="primary" variant="tonal" rounded size="42">
+                <VIcon icon="mdi-web" />
+              </VAvatar>
+              <div>
+                <div class="resourcedownload-task-head__title">
+                  <h2>{{ selectedTask.name }}</h2>
+                  <VChip v-if="selectedTask.spec_dedup_enabled" size="small" variant="outlined">下载审批</VChip>
+                  <VChip :color="selectedState.color" size="small" variant="tonal" :prepend-icon="selectedState.icon">
+                    {{ selectedState.text }}
+                  </VChip>
+                </div>
+                <p>
+                  {{ selectedTask.site_name }} · 最近 {{ selectedTask.last_run ? formatDateTime(selectedTask.last_run.started_at) : '尚未运行' }}
+                  · 下次 {{ selectedTask.next_run_at ? formatDateTime(selectedTask.next_run_at) : '暂无计划' }}
+                </p>
+              </div>
+            </div>
+            <div class="resourcedownload-task-head__actions">
+              <VTooltip text="立即刷新">
+                <template #activator="{ props: tipProps }">
+                  <VBtn v-bind="tipProps" icon="mdi-sync" variant="text" :loading="selectedTask.operation === 'brush'" @click="runOperation('brush')" />
+                </template>
+              </VTooltip>
+              <VTooltip text="检查种子">
+                <template #activator="{ props: tipProps }">
+                  <VBtn v-bind="tipProps" icon="mdi-progress-check" variant="text" :loading="selectedTask.operation === 'check'" @click="runOperation('check')" />
+                </template>
+              </VTooltip>
+              <VTooltip :text="selectedTask.enabled ? '暂停任务' : '启用任务'">
+                <template #activator="{ props: tipProps }">
+                  <VBtn
+                    v-bind="tipProps"
+                    :icon="selectedTask.enabled ? 'mdi-pause' : 'mdi-play'"
+                    variant="text"
+                    @click="toggleSelectedTask"
+                  />
+                </template>
+              </VTooltip>
+              <VTooltip text="编辑任务">
+                <template #activator="{ props: tipProps }">
+                  <VBtn v-bind="tipProps" icon="mdi-pencil-outline" variant="text" @click="openEditTask" />
+                </template>
+              </VTooltip>
+            </div>
+          </section>
+
+          <VTabs v-model="activeTab" color="primary" class="resourcedownload-tabs">
+            <VTab value="overview">任务概览</VTab>
+            <VTab value="diagnostics">运行诊断</VTab>
+            <VTab value="config">任务配置</VTab>
+          </VTabs>
+
+          <VDivider />
+
+          <VWindow v-model="activeTab" :touch="false" class="resourcedownload-window">
+            <VWindowItem value="overview">
+              <div class="resourcedownload-stat-grid">
+                <VSheet class="resourcedownload-stat app-surface-static">
+                  <span>活跃种子</span>
+                  <strong>{{ selectedTask.statistic.active || 0 }}</strong>
+                  <small>{{ selectedTask.statistic.unarchived || 0 }} 个待归档</small>
+                </VSheet>
+                <VSheet class="resourcedownload-stat app-surface-static">
+                  <span>累计上传 / 下载</span>
+                  <strong>{{ formatBytes(selectedTask.statistic.uploaded) }} / {{ formatBytes(selectedTask.statistic.downloaded) }}</strong>
+                  <small>当前任务累计</small>
+                </VSheet>
+                <VSheet class="resourcedownload-stat app-surface-static">
+                  <span>当前做种</span>
+                  <strong>{{ formatBytes(selectedTask.seeding_size) }}</strong>
+                  <small>{{ taskConfig.disksize ? `上限 ${taskConfig.disksize} GB` : '未设置体积上限' }}</small>
+                  <VProgressLinear v-if="taskConfig.disksize" :model-value="seedingPercent" height="4" color="primary" />
+                </VSheet>
+                <VSheet class="resourcedownload-stat app-surface-static">
+                  <span>{{ taskConfig.site_ratio_control ? '站点分享率' : '最近刷新' }}</span>
+                  <strong>
+                    {{ taskConfig.site_ratio_control ? formatSiteRatio(selectedTask.site_ratio) : latestBrushRun ? `${latestBrushRun.added_count || 0} / ${latestBrushRun.source_count || 0}` : '-' }}
+                  </strong>
+                  <small v-if="taskConfig.site_ratio_control">
+                    {{ selectedTask.site_ratio?.available ? `目标 ${Number(taskConfig.site_ratio_target || 0).toFixed(2)}` : '暂无站点统计数据' }}
+                  </small>
+                  <small v-else>新增 / 候选</small>
+                </VSheet>
+              </div>
+
+              <div class="resourcedownload-overview-grid">
+                <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                  <header class="resourcedownload-panel__head">
+                    <div>
+                      <div class="text-subtitle-1 font-weight-medium">运行状态</div>
+                      <div class="text-body-2 text-medium-emphasis">当前任务调度与核心策略</div>
+                    </div>
+                    <VChip :color="selectedState.color" size="small" variant="tonal">{{ selectedState.text }}</VChip>
+                  </header>
+                  <dl class="resourcedownload-facts">
+                    <div><dt>刷新周期</dt><dd>{{ taskConfig.cron || `每 ${selectedTask.brush_interval} 分钟` }}</dd></div>
+                    <div><dt>检查周期</dt><dd>每 {{ selectedTask.check_interval }} 分钟</dd></div>
+                    <div><dt>开启时段</dt><dd>{{ taskConfig.active_time_range || '全天' }}</dd></div>
+                    <div v-if="taskConfig.site_ratio_control"><dt>站点分享率</dt><dd>{{ formatSiteRatio(selectedTask.site_ratio) }} / {{ Number(taskConfig.site_ratio_target || 0).toFixed(2) }}</dd></div>
+                    <div><dt>选种来源</dt><dd>{{ taskConfig.rss_support ? 'RSS' : '站点列表页' }}</dd></div>
+                    <div><dt>促销要求</dt><dd>{{ taskConfig.freeleech === '2xfree' ? '2X 免费' : taskConfig.freeleech === 'free' ? '免费' : '全部' }}</dd></div>
+                    <div><dt>删种策略</dt><dd>{{ taskConfig.proxy_delete ? `动态 ${taskConfig.delete_size_range || '-' } GB` : '满足任一条件' }}</dd></div>
+                  </dl>
+                </VSheet>
+
+                <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                  <header class="resourcedownload-panel__head">
+                    <div>
+                      <div class="text-subtitle-1 font-weight-medium">最近一次刷新</div>
+                      <div class="text-body-2 text-medium-emphasis">
+                        {{ latestBrushRun ? `${formatDateTime(latestBrushRun.started_at)} · ${formatDuration(latestBrushRun.started_at, latestBrushRun.finished_at)}` : '暂无运行记录' }}
+                      </div>
+                    </div>
+                    <VChip v-if="latestBrushRun" :color="latestBrushRun.success === false ? 'error' : 'success'" size="small" variant="tonal">
+                      {{ latestBrushRun.success === false ? '失败' : '完成' }}
+                    </VChip>
+                  </header>
+                  <div class="resourcedownload-run-summary">
+                    <div><span>站点候选</span><strong>{{ latestBrushRun?.source_count || 0 }}</strong></div>
+                    <div><span>规则过滤</span><strong>{{ latestBrushRun?.filtered_count || 0 }}</strong></div>
+                    <div><span>新增下载</span><strong>{{ latestBrushRun?.added_count || 0 }}</strong></div>
+                  </div>
+                  <VAlert v-if="latestBrushRun?.error" type="error" variant="tonal" density="compact">
+                    {{ latestBrushRun.error }}
+                  </VAlert>
+                  <VBtn variant="text" color="primary" append-icon="mdi-arrow-right" @click="activeTab = 'diagnostics'">
+                    查看运行诊断
+                  </VBtn>
+                </VSheet>
+              </div>
+
+              <VSheet tag="section" class="resourcedownload-panel resourcedownload-torrents app-surface-static">
+                <header class="resourcedownload-panel__head">
+                  <div>
+                    <div class="resourcedownload-panel__title-row">
+                      <span class="text-subtitle-1 font-weight-medium">托管种子</span>
+                      <VChip size="x-small" variant="tonal">{{ torrentData.total }}</VChip>
+                    </div>
+                    <div class="text-body-2 text-medium-emphasis">当前任务独立记录</div>
+                  </div>
+                  <VBtnToggle :model-value="torrentState" mandatory color="primary" density="compact" @update:model-value="changeTorrentState">
+                    <VBtn value="active">活跃</VBtn>
+                    <VBtn value="deleted">已删除</VBtn>
+                    <VBtn value="all">全部</VBtn>
+                  </VBtnToggle>
+                </header>
+
+                <VDataTable
+                  class="resourcedownload-torrent-table"
+                  :headers="torrentHeaders"
+                  :items="torrentData.items"
+                  :loading="taskLoading"
+                  :items-per-page="-1"
+                  hide-default-footer
+                  density="comfortable"
+                >
+                  <template #item.title="{ item }">
+                    <div class="torrent-title-cell">
+                      <strong>{{ item.title || '未知种子' }}</strong>
+                      <span>{{ item.site_name }} · {{ formatDateTime((item.time || 0) * 1000) }}</span>
+                    </div>
+                  </template>
+                  <template #item.status="{ item }">
+                    <VChip size="small" :color="item.deleted ? 'secondary' : torrentProgress(item) >= 100 ? 'success' : 'info'" variant="tonal">
+                      {{ torrentStateText(item) }}
+                    </VChip>
+                  </template>
+                  <template #item.size="{ item }">{{ formatBytes(item.size) }}</template>
+                  <template #item.uploaded="{ item }">{{ formatBytes(item.uploaded) }}</template>
+                  <template #item.ratio="{ item }">{{ Number(item.ratio || 0).toFixed(2) }}</template>
+                  <template #item.policy="{ item }">{{ torrentPolicy(item) }}</template>
+                  <template #no-data>
+                    <div class="resourcedownload-table-empty">当前筛选下没有种子记录</div>
+                  </template>
+                </VDataTable>
+
+                <div class="resourcedownload-mobile-torrents">
+                  <article v-for="item in torrentData.items" :key="`${item.task_id}-${item.title}-${item.time}`" class="resourcedownload-mobile-torrent">
+                    <div class="resourcedownload-mobile-torrent__head">
+                      <strong>{{ item.title || '未知种子' }}</strong>
+                      <VChip size="x-small" variant="tonal">{{ torrentStateText(item) }}</VChip>
+                    </div>
+                    <div class="resourcedownload-mobile-torrent__meta">
+                      <span>{{ formatBytes(item.size) }}</span><span>上传 {{ formatBytes(item.uploaded) }}</span><span>分享率 {{ Number(item.ratio || 0).toFixed(2) }}</span>
+                    </div>
+                    <div class="text-body-2 text-medium-emphasis">{{ torrentPolicy(item) }}</div>
+                  </article>
+                  <div v-if="!torrentData.items.length" class="resourcedownload-table-empty">当前筛选下没有种子记录</div>
+                </div>
+
+                <VPagination
+                  v-if="totalTorrentPages > 1"
+                  :model-value="torrentPage"
+                  :length="totalTorrentPages"
+                  :total-visible="5"
+                  density="comfortable"
+                  @update:model-value="changeTorrentPage"
+                />
+              </VSheet>
+            </VWindowItem>
+
+            <VWindowItem value="diagnostics">
+              <div class="resourcedownload-diagnostic-head">
+                <div>
+                  <div class="text-subtitle-1 font-weight-medium">
+                    {{ latestBrushRun ? `刷流刷新 #${latestBrushRun.id.slice(0, 8)}` : '暂无刷流刷新记录' }}
+                  </div>
+                  <div class="text-body-2 text-medium-emphasis">
+                    {{ latestBrushRun ? `${formatDateTime(latestBrushRun.started_at)} · ${formatDuration(latestBrushRun.started_at, latestBrushRun.finished_at)}` : '执行一次任务后将显示筛选流水线和过滤原因' }}
+                  </div>
+                </div>
+                <VChip v-if="latestBrushRun" :color="latestBrushRun.success === false ? 'error' : 'success'" variant="tonal">
+                  {{ latestBrushRun.success === false ? '失败' : '完成' }}
+                </VChip>
+              </div>
+
+              <div class="resourcedownload-diagnostic-grid">
+                <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                  <header class="resourcedownload-panel__head">
+                    <div>
+                      <div class="text-subtitle-1 font-weight-medium">选种流水线</div>
+                      <div class="text-body-2 text-medium-emphasis">本轮候选在各阶段的剩余数量</div>
+                    </div>
+                  </header>
+                  <ol class="resourcedownload-pipeline">
+                    <li v-for="(stage, index) in pipelineStages" :key="stage.title">
+                      <span class="resourcedownload-pipeline__index">{{ index + 1 }}</span>
+                      <div><strong>{{ stage.title }}</strong><span>{{ stage.detail }}</span></div>
+                      <VChip size="small" variant="tonal">{{ stage.count }}</VChip>
+                    </li>
+                  </ol>
+                </VSheet>
+
+                <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                  <header class="resourcedownload-panel__head">
+                    <div>
+                      <div class="text-subtitle-1 font-weight-medium">过滤原因</div>
+                      <div class="text-body-2 text-medium-emphasis">本轮未进入下载器的候选分布</div>
+                    </div>
+                  </header>
+                  <div v-if="reasonEntries.length" class="resourcedownload-reasons">
+                    <div v-for="item in reasonEntries" :key="item.label" class="resourcedownload-reason">
+                      <div><span>{{ item.label }}</span><strong>{{ item.count }}</strong></div>
+                      <span class="resourcedownload-reason__track"><i :style="{ width: `${(item.count / maxReasonCount) * 100}%` }" /></span>
+                    </div>
+                  </div>
+                  <div v-else class="resourcedownload-table-empty">本轮没有记录过滤原因</div>
+                </VSheet>
+              </div>
+
+              <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                <header class="resourcedownload-panel__head">
+                  <div>
+                    <div class="text-subtitle-1 font-weight-medium">最近事件</div>
+                    <div class="text-body-2 text-medium-emphasis">刷流刷新与种子检查独立记录</div>
+                  </div>
+                </header>
+                <div class="resourcedownload-events">
+                  <article v-for="run in taskRuns" :key="run.id">
+                    <VIcon
+                      :icon="run.success === false ? 'mdi-alert-circle-outline' : run.kind === 'brush' ? 'mdi-sync' : 'mdi-progress-check'"
+                      :color="run.success === false ? 'error' : run.kind === 'brush' ? 'primary' : 'info'"
+                    />
+                    <div>
+                      <strong>{{ run.kind === 'brush' ? '刷流刷新' : '种子检查' }}</strong>
+                      <span>
+                        {{ formatDateTime(run.started_at) }} · {{ formatDuration(run.started_at, run.finished_at) }} ·
+                        {{ run.kind === 'brush' ? `新增 ${run.added_count || 0}，过滤 ${run.filtered_count || 0}` : `活跃 ${run.active_count || 0}，删除 ${run.deleted_count || 0}` }}
+                      </span>
+                      <span v-if="run.error" class="text-error">{{ run.error }}</span>
+                    </div>
+                  </article>
+                  <div v-if="!taskRuns.length" class="resourcedownload-table-empty">暂无运行事件</div>
+                </div>
+              </VSheet>
+            </VWindowItem>
+
+            <VWindowItem value="config">
+              <div class="resourcedownload-config-grid">
+                <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                  <header class="resourcedownload-panel__head">
+                    <div>
+                      <div class="text-subtitle-1 font-weight-medium">任务规则</div>
+                      <div class="text-body-2 text-medium-emphasis">当前服务端生效配置</div>
+                    </div>
+                  </header>
+                  <dl class="resourcedownload-facts resourcedownload-facts--two">
+                    <div><dt>任务状态</dt><dd>{{ selectedTask.enabled ? '启用' : '暂停' }}</dd></div>
+                    <div><dt>通知</dt><dd>{{ taskConfig.notify ? '发送' : '关闭' }}</dd></div>
+                    <div><dt>站点</dt><dd>{{ selectedTask.site_name }}</dd></div>
+                    <div><dt>下载器</dt><dd>{{ selectedTask.downloader }}</dd></div>
+                    <div><dt>种子大小</dt><dd>{{ taskConfig.size || '不限' }}</dd></div>
+                    <div><dt>做种人数</dt><dd>{{ taskConfig.seeder || '不限' }}</dd></div>
+                    <div><dt>发布时间</dt><dd>{{ taskConfig.pubtime ? `${taskConfig.pubtime} 分钟` : '不限' }}</dd></div>
+                    <div><dt>排除 H&R</dt><dd>{{ taskConfig.hr === 'yes' ? '是' : '否' }}</dd></div>
+                    <div><dt>包含规则</dt><dd>{{ taskConfig.include || '无' }}</dd></div>
+                    <div><dt>排除规则</dt><dd>{{ taskConfig.exclude || '无' }}</dd></div>
+                    <div><dt>保种上限</dt><dd>{{ taskConfig.disksize ? `${taskConfig.disksize} GB` : '不限' }}</dd></div>
+                    <div><dt>目标分享率</dt><dd>{{ taskConfig.site_ratio_control ? Number(taskConfig.site_ratio_target || 0).toFixed(2) : '关闭' }}</dd></div>
+                    <div><dt>归档天数</dt><dd>{{ taskConfig.auto_archive_days || '不自动归档' }}</dd></div>
+                  </dl>
+                </VSheet>
+
+                <VSheet tag="section" class="resourcedownload-panel app-surface-static">
+                  <header class="resourcedownload-panel__head">
+                    <div>
+                      <div class="text-subtitle-1 font-weight-medium">任务数据</div>
+                      <div class="text-body-2 text-medium-emphasis">以下操作只影响当前任务</div>
+                    </div>
+                  </header>
+                  <div class="resourcedownload-config-actions">
+                    <div>
+                      <strong>清除统计与记录</strong>
+                      <span>下载器中的任务标签种子会在下次检查时重新纳入</span>
+                      <VBtn color="warning" variant="tonal" prepend-icon="mdi-eraser" @click="clearDialog = true">清除数据</VBtn>
+                    </div>
+                    <VDivider />
+                    <div>
+                      <strong>删除任务</strong>
+                      <span>存在活跃种子时后端会拒绝删除，避免留下失管任务</span>
+                      <VBtn color="error" variant="tonal" prepend-icon="mdi-delete-outline" @click="deleteDialog = true">删除任务</VBtn>
+                    </div>
+                  </div>
+                </VSheet>
+              </div>
+            </VWindowItem>
+          </VWindow>
+        </main>
+      </div>
+    </template>
+
+    <TaskEditorDialog
+      v-model="editorOpen"
+      :task="editorTask"
+      :sites="status.options.sites"
+      :downloaders="status.options.downloaders"
+      :download-categories="status.options.download_categories || []"
+      :global-dynamic-delete="Boolean(status.global_proxy_delete)"
+      :saving="saving"
+      @save="saveTask"
+      @dedup-settings="openSettings"
+    />
+
+    <VDialog v-model="settingsDialog" :width="$vuetify.display.xs ? '100vw' : '94vw'"
+      :max-width="$vuetify.display.xs ? '100vw' : '80rem'"
+      :height="$vuetify.display.xs ? '100dvh' : '92dvh'"
+      :fullscreen="$vuetify.display.xs" :persistent="saving" scrollable>
+      <VCard class="channel-dedup__card">
+        <VCardTitle class="channel-dedup__title">
+          <VIcon icon="mdi-tune-variant" color="primary" />
+          <span>全局设置</span>
+        </VCardTitle>
+        <VCardText class="channel-dedup__body global-settings__body">
+          <VAlert v-if="settingsError || channelDedupError" type="error" variant="tonal" density="compact">
+            {{ settingsError || channelDedupError }}
+          </VAlert>
+          <div class="global-settings__progress">
+            <VProgressLinear :class="{ 'global-settings__progress--idle': !loading && !channelDedupLoading }"
+              indeterminate />
+          </div>
+          <section class="global-settings__section">
+            <h3><VIcon icon="mdi-cog-outline" />基础</h3>
+            <div class="global-settings__toggles">
+              <VSwitch v-model="settingsDraft.enabled" label="启用插件"
+                color="primary" density="compact" hide-details inset />
+              <VSwitch v-model="settingsDraft.show_sidebar_nav" label="显示侧栏入口"
+                color="primary" density="compact" hide-details inset />
+            </div>
+          </section>
+          <section class="global-settings__section">
+            <h3><VIcon icon="mdi-gauge" />运行限额与删种</h3>
+            <div class="global-settings__grid global-settings__delete-policy">
+              <VSwitch v-model="settingsDraft.global_proxy_delete" label="全局动态删种"
+                color="primary" density="compact" hide-details inset />
+              <VTextField v-if="settingsDraft.global_proxy_delete" v-model="settingsDraft.global_delete_size_range"
+                label="全局动态删种阈值（GB）" placeholder="50-100" density="comfortable" clearable hide-details />
+            </div>
+            <div class="global-settings__grid global-settings__limits">
+              <VTextField v-model.number="settingsDraft.global_disksize" type="number" min="0"
+                label="全局保种体积（GB）" density="comfortable" clearable hide-details />
+              <VTextField v-model.number="settingsDraft.global_maxdlcount" type="number" min="0"
+                label="全局同时下载任务数" density="comfortable" clearable hide-details />
+              <VTextField v-model.number="settingsDraft.global_maxupspeed" type="number" min="0"
+                label="全局总上传带宽（KB/s）" density="comfortable" clearable hide-details />
+              <VTextField v-model.number="settingsDraft.global_maxdlspeed" type="number" min="0"
+                label="全局总下载带宽（KB/s）" density="comfortable" clearable hide-details />
+              <VTextField v-model.number="settingsDraft.local_slow_download_minutes" type="number"
+                min="1" max="1440" step="1" suffix="分钟" label="下载低速观察时长"
+                density="comfortable" hide-details="auto" />
+              <VTextField v-model.number="settingsDraft.local_min_download_kib_s" type="number"
+                min="0" max="1048576" step="1" suffix="KiB/s" label="下载最低平均速度"
+                density="comfortable" hide-details="auto" />
+            </div>
+          </section>
+          <section class="global-settings__section">
+            <h3><VIcon icon="mdi-calendar-clock-outline" />播出日期规则</h3>
+            <div class="global-settings__grid global-settings__recent-date">
+              <VTextField v-model.number="settingsDraft.recent_missing_date_tolerance_days"
+                type="number" min="1" max="30" step="1"
+                label="缺失日期容差天数" hint="仅在 TMDB、豆瓣都没有逐集日期时使用"
+                persistent-hint density="comfortable" hide-details="auto" />
+              <VTextField v-model.number="settingsDraft.recent_air_timezone_grace_days"
+                type="number" min="0" max="14" step="1" suffix="天"
+                label="时差 / 字幕延迟宽限" hint="仅非国产剧生效；在任务的最近播出窗口上额外增加天数，设为 0 可关闭"
+                persistent-hint density="comfortable" hide-details="auto" />
+              <div class="global-settings__recent-ai">
+                <VSwitch v-model="settingsDraft.recent_missing_date_ai_enabled"
+                  label="启用 AI 官方排播核验" color="primary" density="compact" hide-details inset />
+              </div>
+            </div>
+            <div v-if="settingsDraft.recent_missing_date_ai_enabled"
+              class="global-settings__grid global-settings__recent-ai-config">
+              <VTextField v-model="settingsDraft.recent_ai_api_base_url"
+                label="AI API Base URL" placeholder="https://api.openai.com/v1"
+                hint="使用兼容 Chat Completions 的接口" persistent-hint
+                density="comfortable" hide-details="auto" />
+              <VTextField v-model="settingsDraft.recent_ai_model"
+                label="AI 模型名称" placeholder="模型 ID"
+                density="comfortable" hide-details="auto" />
+              <VTextField v-model="settingsDraft.recent_ai_api_key"
+                type="password" autocomplete="new-password"
+                :label="settingsDraft.recent_ai_api_key_set ? 'API Key（已保存，留空保持不变）' : 'AI API Key'"
+                density="comfortable" hide-details="auto" />
+              <VCheckbox v-if="settingsDraft.recent_ai_api_key_set"
+                v-model="settingsDraft.recent_ai_api_key_clear" label="清除已保存 API Key"
+                color="primary" density="compact" hide-details />
+            </div>
+          </section>
+          <section class="global-settings__section">
+            <h3><VIcon icon="mdi-filter-check-outline" />过滤优先级规则</h3>
+            <div class="global-settings__grid global-settings__selection">
+              <VSwitch v-model="settingsDraft.global_torrent_blacklist_enabled" label="种子黑名单"
+                hint="开启本地资源审批的任务站点之间，按完整种子名称排重"
+                persistent-hint color="primary" density="compact" inset />
+              <VSwitch v-model="settingsDraft.hide_priority_filter_records" label="不显示优先级规则过滤记录"
+                color="primary" density="compact" inset hide-details />
+              <VSelect v-model="settingsDraft.douban_only_action" :items="doubanOnlyActions"
+                class="global-settings__selection-policy" label="当仅豆瓣可识别时"
+                density="comfortable" hide-details />
+            </div>
+            <template>
+              <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
+              <p class="text-body-2 text-medium-emphasis">
+                本机按 MoviePilot 识别出的媒体类型和整理类别应用已选规则。
+              </p>
+              <VSelect v-if="priorityGroupOptions.length"
+                v-model="channelDedupDraft.priority_groups" :items="priorityGroupOptions"
+                item-title="name" item-value="name" label="MoviePilot 优先级规则组"
+                multiple chips closable-chips density="comfortable" hide-details />
+              <div v-if="priorityGroupOptions.some(option => channelDedupDraft.priority_groups.includes(option.name))"
+                class="global-settings__priority-modes">
+                <VSelect v-for="option in priorityGroupOptions.filter(item => channelDedupDraft.priority_groups.includes(item.name))"
+                  :key="`mode-${option.name}`" v-model="channelDedupDraft.priority_modes[option.name]"
+                  :label="`${option.name} 仲裁模式`"
+                  :items="[
+                    { title: '严格逐级升级', value: 'strict_upgrade' },
+                    { title: '多档并行下载', value: 'parallel_tiers' },
+                  ]" density="comfortable" hide-details />
+              </div>
+              <VAlert v-else type="warning" variant="tonal">
+                MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。
+              </VAlert>
+            </template>
+          </section>
+          <section class="global-settings__section">
+            <h3><VIcon icon="mdi-tag-multiple-outline" />规范媒体身份绑定</h3>
+            <div class="global-settings__grid global-settings__aliases">
+              <VTextarea v-model="channelDedupDraft.identity_aliases" label="剧集身份绑定"
+                placeholder="剧名或别名 = 规范 TMDB ID&#10;TMDB 336181 = 336292&#10;DOUBAN:12345 = 336292" rows="2"
+                hint="仅影响本机媒体身份匹配"
+                persistent-hint :disabled="!settingsReady"
+                density="comfortable" auto-grow hide-details="auto" />
+              <VTextarea v-model="channelDedupDraft.movie_identity_aliases" label="电影身份绑定"
+                placeholder="电影名或别名 = 规范 TMDB ID&#10;TMDB 123456 = 234567&#10;DOUBAN:12345 = 234567" rows="2"
+                hint="名称、TMDB 旧 ID 和豆瓣 ID 映射共用此处配置"
+                persistent-hint :disabled="!settingsReady"
+                density="comfortable" auto-grow hide-details="auto" />
+            </div>
+          </section>
+        </VCardText>
+        <footer class="global-settings__footer">
+          <div class="global-settings__footer-group">
+          </div>
+          <div class="global-settings__footer-group">
+            <VBtn variant="text" :disabled="saving" @click="settingsDialog = false">关闭</VBtn>
+            <VBtn color="primary" variant="flat" :loading="saving"
+              :disabled="!settingsReady || channelDedupLoading" @click="saveSettings">保存设置</VBtn>
+          </div>
+        </footer>
+      </VCard>
+    </VDialog>
+
+    <VDialog v-model="channelDedupDialog" :width="$vuetify.display.xs ? '100vw' : '94vw'"
+      :max-width="$vuetify.display.xs ? '100vw' : '80rem'"
+      :height="$vuetify.display.xs ? '100dvh' : '92dvh'"
+      :fullscreen="$vuetify.display.xs" scrollable>
+      <VCard class="channel-dedup__card">
+        <VCardTitle class="channel-dedup__title">
+          <VIcon icon="mdi-send" color="primary" />
+          <span>本机资源记录</span>
+          <VSpacer />
+          <VTooltip v-if="approvalLoading" text="加载中">
+            <template #activator="{ props: tip }">
+              <VProgressCircular v-bind="tip" indeterminate color="primary" :size="20" :width="2"
+                aria-label="加载中" class="channel-dedup__loading" />
+            </template>
+          </VTooltip>
+          <VTooltip text="刷新资源记录">
+            <template #activator="{ props: tip }">
+              <VBtn v-bind="tip" icon="mdi-refresh" variant="text" aria-label="刷新资源记录"
+                @click="refreshApprovalRecords" />
+            </template>
+          </VTooltip>
+          <VTooltip text="关闭">
+            <template #activator="{ props: tip }">
+              <VBtn v-bind="tip" icon="mdi-close" variant="text" aria-label="关闭本机资源记录"
+                @click="channelDedupDialog = false" />
+            </template>
+          </VTooltip>
+        </VCardTitle>
+        <VCardText class="channel-dedup__body">
+          <VAlert v-if="channelDedupError" type="error" variant="tonal" density="compact">
+            {{ channelDedupError }}
+          </VAlert>
+          <VAlert v-if="channelDedup.last_error" type="warning" variant="tonal" density="compact">
+            {{ channelDedup.last_error }}
+          </VAlert>
+          <VTabs v-model="approvalTab" density="compact">
+            <VTab value="requests">本机下载申请</VTab>
+            <VTab value="records">本机下载记录</VTab>
+          </VTabs>
+          <div class="channel-dedup__tab-content">
+          <LocalApprovalPanel v-if="channelDedupDialog"
+            ref="localRecordsPanel" :api="api" :plugin-base="pluginBase" :record-tab="approvalTab"
+            :hide-priority-filter-records="status.hide_priority_filter_records"
+            @loading-change="localRecordsLoading = $event" />
+          </div>
+        </VCardText>
+      </VCard>
+    </VDialog>
+
+    <VDialog v-model="deleteDialog" max-width="28rem">
+      <VCard title="删除刷流任务">
+        <VCardText>确认删除“{{ selectedTask?.name }}”？存在活跃种子时不会执行删除。</VCardText>
+        <VCardActions>
+          <VSpacer />
+          <VBtn variant="text" @click="deleteDialog = false">取消</VBtn>
+          <VBtn color="error" variant="flat" :loading="saving" @click="confirmDeleteTask">删除</VBtn>
+        </VCardActions>
+      </VCard>
+    </VDialog>
+
+    <VDialog v-model="clearDialog" max-width="28rem">
+      <VCard title="清除任务数据">
+        <VCardText>将清除当前任务的统计、运行诊断、托管和归档记录，下载器内的种子与文件不会删除。</VCardText>
+        <VCardActions>
+          <VSpacer />
+          <VBtn variant="text" @click="clearDialog = false">取消</VBtn>
+          <VBtn color="warning" variant="flat" :loading="saving" @click="confirmClearTask">清除</VBtn>
+        </VCardActions>
+      </VCard>
+    </VDialog>
+
+  </div>
+</template>
+
+<style scoped>
+.resourcedownload-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-inline-size: 0;
+  padding: 16px;
+  color: rgb(var(--v-theme-on-background));
+}
+
+.resourcedownload-page--compact {
+  padding: 20px;
+}
+
+.resourcedownload-page__header,
+.resourcedownload-page__identity,
+.resourcedownload-page__actions,
+.resourcedownload-task-head,
+.resourcedownload-task-head__identity,
+.resourcedownload-task-head__title,
+.resourcedownload-task-head__actions,
+.resourcedownload-panel__head,
+.resourcedownload-panel__title-row,
+.resourcedownload-task-item__title,
+.resourcedownload-task-item__meta,
+.resourcedownload-mobile-torrent__head,
+.resourcedownload-mobile-torrent__meta,
+.resourcedownload-diagnostic-head {
+  display: flex;
+  align-items: center;
+}
+
+.resourcedownload-page__header,
+.resourcedownload-task-head,
+.resourcedownload-panel__head,
+.resourcedownload-mobile-torrent__head,
+.resourcedownload-diagnostic-head {
+  justify-content: space-between;
+}
+
+.resourcedownload-page__header {
+  min-block-size: 48px;
+  gap: 16px;
+}
+
+.resourcedownload-page__identity,
+.resourcedownload-task-head__identity {
+  min-inline-size: 0;
+  gap: 12px;
+}
+
+.resourcedownload-page__identity h1,
+.resourcedownload-task-head h2 {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+.resourcedownload-page__identity p,
+.resourcedownload-task-head p {
+  margin: 2px 0 0;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 0.875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.resourcedownload-page__actions,
+.resourcedownload-task-head__actions,
+.resourcedownload-task-head__title,
+.resourcedownload-panel__title-row,
+.resourcedownload-mobile-torrent__meta {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.channel-dedup__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.125rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.channel-dedup__body {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-block-size: 0;
+}
+
+.channel-dedup__card {
+  block-size: 92dvh;
+  min-block-size: 92dvh;
+  max-block-size: 92dvh;
+  flex-shrink: 0;
+}
+
+.channel-dedup__tab-content { min-inline-size: 0; padding-block-start: 16px; }
+.channel-dedup__tab-content :deep(.approval-search) { display: grid; gap: 12px; }
+.channel-dedup__tab-content :deep(.approval-search > *) { min-inline-size: 0; }
+
+.global-settings__body {
+  gap: 0;
+  container: global-settings / inline-size;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.global-settings__section {
+  display: grid;
+  gap: 14px;
+  min-inline-size: 0;
+  padding-block: 16px;
+}
+
+.global-settings__section + .global-settings__section {
+  border-block-start: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.global-settings__section h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.global-settings__section h3 > .v-icon {
+  color: rgb(var(--v-theme-primary));
+}
+
+.global-settings__section h3 > span:not(.v-icon) {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.global-settings__progress {
+  block-size: 4px;
+}
+
+.global-settings__progress--idle {
+  visibility: hidden;
+}
+
+.global-settings__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 24px;
+  min-inline-size: 0;
+}
+
+.global-settings__selection-policy {
+  min-inline-size: 0;
+}
+
+.global-settings__delete-policy {
+  align-items: center;
+}
+
+.global-settings__recent-ai {
+  display: flex;
+  align-items: center;
+  min-block-size: 48px;
+}
+
+.global-settings__recent-ai-config {
+  margin-block-start: 12px;
+}
+
+.global-settings__toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 24px;
+}
+
+.global-settings__toggles > * {
+  flex: 0 0 auto;
+  min-inline-size: 0;
+}
+
+.global-settings__spec-row,
+.global-settings__attributes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  min-inline-size: 0;
+}
+
+.global-settings__priority-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 4px 20px;
+  min-inline-size: 0;
+}
+
+.global-settings__priority-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  min-inline-size: 0;
+}
+
+.global-settings__attributes > * {
+  flex: 0 0 auto;
+}
+
+.global-settings__unknown {
+  flex: 0 1 18rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.global-settings__footer {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: space-between;
+  align-items: center;
+  position: relative;
+  gap: 8px;
+  padding: 12px 20px;
+}
+
+.global-settings__footer-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.global-settings__test-feedback {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+  max-inline-size: min(18rem, 100%);
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.global-settings__test-feedback[data-tone="success"] {
+  color: rgb(var(--v-theme-success));
+  background: rgba(var(--v-theme-success), 0.12);
+}
+
+.global-settings__test-feedback[data-tone="error"] {
+  color: rgb(var(--v-theme-error));
+  background: rgba(var(--v-theme-error), 0.12);
+}
+
+@media (max-width: 599px) {
+  .global-settings__toggles { gap: 4px 14px; }
+  .global-settings__footer { padding: 8px; gap: 4px; }
+  .global-settings__footer-group { gap: 0; }
+  .global-settings__test-feedback {
+    position: absolute;
+    inset-inline: 8px;
+    inset-block-end: calc(100% + 4px);
+    max-inline-size: none;
+  }
+}
+
+@container global-settings (min-width: 480px) {
+  .global-settings__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .global-settings__selection { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container global-settings (min-width: 800px) {
+  .global-settings__limits { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .global-settings__recent-date { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .global-settings__recent-ai-config { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@container global-settings (min-width: 480px) {
+  .global-settings__selection-policy { max-inline-size: 32rem; }
+}
+
+@container global-settings (max-width: 479px) {
+  .global-settings__section { gap: 12px; padding-block: 12px; }
+  .global-settings__grid { gap: 12px; }
+  .global-settings__selection-policy { inline-size: 100%; }
+  .global-settings__priority-modes { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 599px) {
+  .channel-dedup__card { block-size: 100dvh; min-block-size: 100dvh; max-block-size: 100dvh; }
+}
+
+.channel-dedup__body :deep(.v-input) {
+  min-inline-size: 0;
+}
+
+.channel-dedup__body :deep(.v-selection-control .v-label),
+.channel-dedup__body :deep(.v-select__selection-text) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.resourcedownload-loading,
+.resourcedownload-empty {
+  min-block-size: 20rem;
+}
+
+.resourcedownload-empty {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.resourcedownload-mobile-select {
+  display: none;
+}
+
+.resourcedownload-layout {
+  display: grid;
+  grid-template-columns: minmax(13.5rem, 0.3fr) minmax(0, 1.7fr);
+  align-items: start;
+  gap: 18px;
+  min-inline-size: 0;
+}
+
+.resourcedownload-task-rail {
+  position: sticky;
+  top: 76px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-block-size: calc(100dvh - 104px);
+  padding: 12px;
+  overflow-y: auto;
+  border: var(--app-surface-border);
+  border-radius: var(--app-surface-radius);
+}
+
+.resourcedownload-task-rail__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 4px;
+}
+
+.resourcedownload-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.resourcedownload-create-task {
+  flex: 0 0 auto;
+}
+
+.resourcedownload-task-item {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  inline-size: 100%;
+  padding: 11px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--app-control-radius);
+  color: rgb(var(--v-theme-on-surface));
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.resourcedownload-task-item:hover {
+  background: rgba(var(--v-theme-primary), 0.05);
+}
+
+.resourcedownload-task-item:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+
+.resourcedownload-task-item--selected {
+  border-color: rgba(var(--v-theme-primary), 0.28);
+  background: rgba(var(--v-theme-primary), 0.1);
+}
+
+.resourcedownload-task-item__title,
+.resourcedownload-task-item__meta {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.resourcedownload-task-item__title strong {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.resourcedownload-task-item > span:not(.resourcedownload-task-item__title) {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 0.78rem;
+}
+
+.resourcedownload-status-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: rgb(var(--v-theme-secondary));
+}
+
+.resourcedownload-status-dot--success { background: rgb(var(--v-theme-success)); }
+.resourcedownload-status-dot--primary { background: rgb(var(--v-theme-primary)); }
+.resourcedownload-status-dot--info { background: rgb(var(--v-theme-info)); }
+.resourcedownload-status-dot--warning { background: rgb(var(--v-theme-warning)); }
+.resourcedownload-status-dot--error { background: rgb(var(--v-theme-error)); }
+
+.resourcedownload-workspace {
+  min-inline-size: 0;
+}
+
+.resourcedownload-task-head {
+  min-block-size: 52px;
+  gap: 12px;
+  margin-block-end: 12px;
+}
+
+.resourcedownload-tabs {
+  max-inline-size: 100%;
+}
+
+.resourcedownload-window {
+  padding-block-start: 16px;
+}
+
+.resourcedownload-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.resourcedownload-stat,
+.resourcedownload-panel {
+  border: var(--app-surface-border);
+  border-radius: var(--app-surface-radius);
+}
+
+.resourcedownload-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-block-size: 116px;
+  padding: 16px;
+}
+
+.resourcedownload-stat > span,
+.resourcedownload-stat > small {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+
+.resourcedownload-stat > strong {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.resourcedownload-stat :deep(.v-progress-linear) {
+  margin-block-start: auto;
+}
+
+.resourcedownload-overview-grid,
+.resourcedownload-diagnostic-grid,
+.resourcedownload-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-block-start: 12px;
+}
+
+.resourcedownload-panel {
+  min-inline-size: 0;
+  padding: 16px;
+}
+
+.resourcedownload-panel__head,
+.resourcedownload-diagnostic-head {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.resourcedownload-facts {
+  display: grid;
+  gap: 11px;
+  margin: 18px 0 0;
+}
+
+.resourcedownload-facts--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.resourcedownload-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.resourcedownload-facts dt {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+
+.resourcedownload-facts dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.resourcedownload-run-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 20px;
+}
+
+.resourcedownload-run-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resourcedownload-run-summary span {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 0.8rem;
+}
+
+.resourcedownload-run-summary strong {
+  font-size: 1.2rem;
+}
+
+.resourcedownload-torrents {
+  margin-block-start: 12px;
+}
+
+.resourcedownload-torrent-table {
+  margin-block-start: 8px;
+  background: transparent;
+}
+
+.torrent-title-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-inline-size: 30rem;
+}
+
+.torrent-title-cell strong,
+.torrent-title-cell span {
+  overflow-wrap: anywhere;
+}
+
+.torrent-title-cell span {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 0.78rem;
+}
+
+.resourcedownload-table-empty {
+  padding: 28px 12px;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  text-align: center;
+}
+
+.resourcedownload-mobile-torrents {
+  display: none;
+}
+
+.resourcedownload-diagnostic-head {
+  margin-block-end: 12px;
+}
+
+.resourcedownload-pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.resourcedownload-pipeline li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-block: 7px;
+}
+
+.resourcedownload-pipeline li > div,
+.resourcedownload-events article > div,
+.resourcedownload-config-actions > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.resourcedownload-pipeline li span,
+.resourcedownload-events article span,
+.resourcedownload-config-actions span {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.resourcedownload-pipeline__index {
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 50%;
+  color: rgb(var(--v-theme-on-primary));
+  background: rgb(var(--v-theme-primary));
+  font-size: 0.78rem;
+}
+
+.resourcedownload-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  max-block-size: min(30rem, 52dvh);
+  margin-block-start: 18px;
+  padding-inline-end: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.resourcedownload-reason > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block-end: 5px;
+}
+
+.resourcedownload-reason__track {
+  display: block;
+  block-size: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(var(--v-theme-on-surface), 0.08);
+}
+
+.resourcedownload-reason__track i {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: rgb(var(--v-theme-warning));
+}
+
+.resourcedownload-events {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-block-size: min(30rem, 52dvh);
+  margin-block-start: 16px;
+  padding-inline-end: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.resourcedownload-events article {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.resourcedownload-config-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-block-start: 16px;
+}
+
+.resourcedownload-config-actions :deep(.v-btn) {
+  align-self: flex-start;
+  margin-block-start: 8px;
+}
+
+@media (min-width: 960px) {
+  /* 详情弹窗由宿主提供固定高度，内部只让右侧工作区承担页面滚动。 */
+  .resourcedownload-page--compact {
+    block-size: calc(100dvh - 48px);
+    min-block-size: 0;
+    overflow: hidden;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-layout {
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-task-rail {
+    position: static;
+    block-size: 100%;
+    min-block-size: 0;
+    max-block-size: none;
+    overflow: hidden;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-task-list {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    padding-inline-end: 2px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-workspace {
+    block-size: 100%;
+    min-block-size: 0;
+    padding-inline-end: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+}
+
+@media (max-width: 1199px) {
+  .resourcedownload-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 959px) {
+  .resourcedownload-page {
+    padding: 12px;
+  }
+
+  .resourcedownload-page--compact {
+    padding-block-start: 0;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-page__header {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    margin-inline: -12px;
+    padding: 12px;
+    border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+    backdrop-filter: blur(var(--transparent-blur, 0px));
+    background-color: rgba(var(--v-theme-surface), var(--transparent-opacity-heavy, 1));
+  }
+
+  .resourcedownload-page__header,
+  .resourcedownload-task-head {
+    align-items: flex-start;
+  }
+
+  .resourcedownload-task-rail {
+    display: none;
+  }
+
+  .resourcedownload-mobile-select {
+    display: block;
+  }
+
+  .resourcedownload-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .resourcedownload-overview-grid,
+  .resourcedownload-diagnostic-grid,
+  .resourcedownload-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 699px) {
+  .resourcedownload-task-head {
+    flex-direction: column;
+  }
+
+  .resourcedownload-page__header {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  .resourcedownload-page__identity {
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .resourcedownload-page__identity > div {
+    min-inline-size: 0;
+  }
+
+  .resourcedownload-page__identity h1,
+  .resourcedownload-page__identity p {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-page__header {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  .resourcedownload-task-head__actions {
+    inline-size: 100%;
+  }
+
+  .resourcedownload-page__actions,
+  .resourcedownload-page--compact .resourcedownload-page__actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    inline-size: auto;
+    margin-inline-start: auto;
+  }
+
+  .resourcedownload-page--compact .resourcedownload-page__actions > :deep(.v-chip),
+  .resourcedownload-page--compact .resourcedownload-page__identity p {
+    display: none;
+  }
+
+  .resourcedownload-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .resourcedownload-stat {
+    min-block-size: 104px;
+    padding: 13px;
+  }
+
+  .resourcedownload-stat > strong {
+    font-size: 1.05rem;
+  }
+
+  .resourcedownload-panel {
+    padding: 14px;
+  }
+
+  .resourcedownload-panel__head {
+    flex-wrap: wrap;
+  }
+
+  .resourcedownload-facts--two {
+    grid-template-columns: 1fr;
+  }
+
+  .resourcedownload-torrent-table {
+    display: none;
+  }
+
+  .resourcedownload-mobile-torrents {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin-block-start: 12px;
+  }
+
+  .resourcedownload-mobile-torrent {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-block: 13px;
+    border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
+
+  .resourcedownload-mobile-torrent__head {
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .resourcedownload-mobile-torrent__head strong {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .resourcedownload-run-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 419px) {
+  .resourcedownload-stat-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .resourcedownload-page:not(.resourcedownload-page--compact) .resourcedownload-page__identity p {
+    display: none;
+  }
+
+  .resourcedownload-page:not(.resourcedownload-page--compact) .resourcedownload-page__header,
+  .resourcedownload-page:not(.resourcedownload-page--compact) .resourcedownload-page__identity {
+    gap: 8px;
+  }
+
+  .resourcedownload-task-head__title {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+</style>
