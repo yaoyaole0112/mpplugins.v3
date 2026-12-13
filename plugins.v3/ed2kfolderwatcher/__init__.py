@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.33"
+    plugin_version = "1.22.34"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -1303,13 +1303,15 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if not self._eligible(path):
                 return
             stat = path.stat()
-            if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
-                return
             if recovery is None:
                 cache_path = self._paths()[2]
                 records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
                 recovery = {"records": records}
             record = recovery["records"].get(str(path.resolve()))
+            if self._local_upload_mode == "mp" and self._upload_root_for(path):
+                receipt = self._mp_upload_receipt(path, stat, allow_recheck=True)
+                if not receipt or (receipt["identity"][1] != stat.st_mtime_ns and self._local_upload_terminal(record)):
+                    return
             if self._local_upload_terminal(record, path, stat):
                 if record.get("upload_terminal") is not True:
                     record["upload_terminal"] = True
@@ -2575,8 +2577,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                     self._write_results(output, cache_path, records)
                 self._remove_local_upload_queue(key)
                 return
-            if self._local_upload_mode == "mp" and self._upload_root_for(path) and self._mp_upload_receipt(path, stat) is None:
-                return
             if self._task_cancelled(str(path), (stat.st_size, stat.st_mtime_ns, stat.st_ino)):
                 return
             if stat.st_size <= 0:
@@ -2603,6 +2603,9 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 self._queue_event(path)
                 return
             if self._upload_root_for(path):
+                if self._local_upload_mode == "mp" and self._mp_upload_receipt(path, stat) is None:
+                    if not self._revalidate_mp_receipt(path, stat, record):
+                        return
                 self._process_local_upload(path, stat, output, cache_path)
                 return
             if record and record.get("upload_mode") and not record.get("upload_verified"):

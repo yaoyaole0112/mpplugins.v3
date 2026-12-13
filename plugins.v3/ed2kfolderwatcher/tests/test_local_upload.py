@@ -952,6 +952,42 @@ class LocalUploadTests(unittest.TestCase):
             receipt_path.write_text(json.dumps(receipts))
             self.assertIsNone(self.plugin._mp_upload_receipt(path, path.stat()))
 
+    def test_mp_changed_mtime_rechecks_before_hash_and_skips_delivered(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        self.plugin._pending.clear()
+        os.utime(path, (100, 100))
+        self.plugin.scan(upload_only=True)
+        self.assertIn(str(path), self.plugin._pending)
+        self.storage.file_sha1.assert_not_called()
+        self.plugin._process_file(path)
+        self.assertIsNotNone(self.plugin._mp_upload_receipt(path, path.stat()))
+        records = self.records()
+        self.assertTrue(records[str(path)]["upload_verified"])
+        records[str(path)]["telegram_sent"] = True
+        self.plugin._paths()[2].write_text(json.dumps(records))
+        self.storage.oper.upload.assert_not_called()
+        self.plugin._pending.clear()
+        os.utime(path, (200, 200))
+        self.plugin.scan(upload_only=True)
+        self.assertNotIn(str(path), self.plugin._pending)
+
+    def test_mp_same_size_changed_content_cannot_refresh_receipt(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        path.write_bytes(b"x" * path.stat().st_size)
+        os.utime(path, (100, 100))
+        with patch.object(self.module, "ed2k_hash") as hashing:
+            with self.assertRaisesRegex(self.cloud_module.CloudError, "SHA1不一致"):
+                self.plugin._process_file(path)
+            hashing.assert_not_called()
+        self.assertIsNone(self.plugin._mp_upload_receipt(path, path.stat()))
+        self.assertTrue(path.exists())
+
     def test_mp_computed_record_waits_for_verification_not_another_upload(self):
         self.configure(mode="mp")
         path = self.sample()

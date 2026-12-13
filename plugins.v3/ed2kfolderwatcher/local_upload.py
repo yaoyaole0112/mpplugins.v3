@@ -98,7 +98,7 @@ class LocalUploadMixin:
             raise ValueError("本地上传回执文件损坏，请检查local_upload_receipts.json")
         return receipts
 
-    def _mp_upload_receipt(self, path, stat):
+    def _mp_upload_receipt(self, path, stat, *, allow_recheck=False):
         with self._upload_receipt_lock:
             receipt = self._upload_receipts().get(str(path.resolve()))
         identity = receipt.get("identity") if receipt else None
@@ -107,7 +107,10 @@ class LocalUploadMixin:
             return None
         if identity != current_identity and not (
             receipt.get("ctime_tolerant_identity") is True
-            and identity[:4] == current_identity[:4]
+            and (identity[:4] == current_identity[:4] or (
+                allow_recheck and identity[1] != current_identity[1]
+                and identity[0] == current_identity[0] and identity[2:4] == current_identity[2:4]
+            ))
         ):
             return None
         item = receipt.get("item")
@@ -120,6 +123,38 @@ class LocalUploadMixin:
         except ValueError:
             return None
         return receipt
+
+    def _revalidate_mp_receipt(self, path, stat, record):
+        receipt = self._mp_upload_receipt(path, stat, allow_recheck=True)
+        if not receipt or self._local_upload_terminal(record):
+            return False
+        identity = local_identity(stat)
+        key = str(path.resolve())
+        stopping = self._stopping
+        with self._cloud_request_lock:
+            storage = self._upload_storage()
+            current = storage.fresh(receipt["item"])
+            if any(str(current.get(field)) != str(receipt["item"].get(field))
+                   for field in ("storage", "fileid", "type", "path", "name", "size")):
+                raise CloudError("MP回执目标已变化，停止时间戳复核")
+            expected = storage.file_sha1(current)
+        checksum = hashlib.sha1()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                if stopping.is_set():
+                    return False
+                checksum.update(chunk)
+        if checksum.hexdigest() != expected:
+            raise CloudError("修改时间变化后本地与115 SHA1不一致，保留源文件，等待重新整理")
+        with self._upload_receipt_lock:
+            receipts = self._upload_receipts()
+            if (stopping.is_set() or stopping is not self._stopping or receipts.get(key) != receipt
+                    or local_identity(path.stat()) != identity):
+                return False
+            receipts[key]["identity"] = identity
+            self._atomic_write(Path(self.get_data_path()) / "local_upload_receipts.json", json.dumps(receipts, ensure_ascii=False))
+        logger.info(f"自动生成ED2K链接：修改时间变化，115 SHA1复核通过，已恢复MP回执：{path.name}")
+        return True
 
     def _local_upload_identity_matches(self, path, stat, identity):
         current_identity = local_identity(stat)
