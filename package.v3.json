@@ -110,7 +110,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.19",
+    "version": "1.1.21",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -118,6 +118,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.21": "共享审批历史改为按 request_id 增量持久化，只写新增或变更记录；增加历史迁移校验、备份与回滚支持。严格优先级升级改为高档下载先启动，再异步协调远端暂停低档任务，远端暂停失败或暂时不可达不再阻塞高档下载。",
       "v1.1.19": "修复严格升级成功释放低档任务后，本机短暂查无Hash导致申请处于待核验时被误报共享占位异常；协调端确认的升级释放状态会安全同步为已释放。",
       "v1.1.18": "修复协调端重复初始化及SQLite连接时反复设置WAL导致的账本锁竞争；历史同步完成后才开放协调服务，扩大导入批次并标注初始化/同步阶段。",
       "v1.1.17": "修复协调端将本机实例误纳入远端设备心跳监测导致的假离线告警；本机状态继续由私网链路自检负责。",
@@ -240,7 +241,7 @@
     "name": "站点资源下载",
     "description": "独立站点刷流插件，各实例使用本机资源账本、MoviePilot 优先级规则和身份绑定进行本地审批，不共享资源数据。",
     "labels": "站点下载,资源去重,本地审批",
-    "version": "1.0.1",
+    "version": "1.0.3",
     "icon": "https://raw.githubusercontent.com/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -249,6 +250,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.3": "资源审批历史改为按 request_id 增量持久化，只写新增或变更记录；迁移时校验历史数据并生成备份，支持回滚，避免重启时清空或重写全部审批历史。",
       "v1.0.1": "修复 MoviePilot 以字典形式返回优先级规则组时规则组选项被清空的问题。",
       "v1.0.0": "从 ResourceFlow 独立复制为 ResourceDownload；保留站点任务、选种、优先级和资源去重，移除共享审批传输与协调端控制，改为各实例本地账本、本地规则和本地审批。"
     }
