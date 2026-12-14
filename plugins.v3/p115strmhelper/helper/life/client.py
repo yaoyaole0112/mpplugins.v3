@@ -1433,6 +1433,29 @@ class MonitorLife:
                 )
                 return
 
+    def _p115_item_exists(self, file_id: str) -> bool:
+        """
+        通过生活事件使用的 115 客户端直接确认文件状态，避免误路由到其他存储插件
+
+        :param file_id (str): 115 文件或目录 ID
+
+        :return bool: 查询结果明确时返回是否存在
+
+        :raises Exception: 115 查询失败或响应格式无效时抛出
+        """
+        response = self._client.fs_file_skim(
+            file_id, **configer.get_ios_ua_app(app=False)
+        )
+        check_response(response)
+        rows = response.get("data")
+        if not isinstance(rows, list):
+            raise RuntimeError("115 文件状态查询未返回有效文件列表")
+        return any(
+            str(row.get("file_id") or row.get("id")) == str(file_id)
+            for row in rows
+            if isinstance(row, dict)
+        )
+
     def remove(self, event: Dict[str, Any], remove_local: bool = True):
         """
         删除 STRM 文件
@@ -1511,12 +1534,11 @@ class MonitorLife:
             return
         logger.debug("【监控生活事件】匹配到网盘文件夹路径: %s", str(pan_media_dir))
 
-        # 清理数据库此路径记录
-        _databasehelper.remove_by_path(
-            path_type="folder" if file_category == 0 else "file",
-            path=str(pan_file_path),
-        )
         if not remove_local:
+            _databasehelper.remove_by_path(
+                path_type="folder" if file_category == 0 else "file",
+                path=str(pan_file_path),
+            )
             _databasehelper.remove_by_path_batch(
                 path=str(pan_file_path), only_file=False
             )
@@ -1525,21 +1547,27 @@ class MonitorLife:
             )
             return
 
-        # 检查文件是否还存在
-        storagechain = StorageChain()
-        fileitem = storagechain.get_file_item(
-            storage=configer.storage_module, path=Path(file_path)
-        )
-        if fileitem:
-            logger.warn(
-                f"【监控生活事件】网盘 {file_path} 目录存在，跳过本地删除: {fileitem}"
-            )
-            # 这里如果路径存在则更新数据库信息
-            _databasehelper.upsert_batch(
-                _databasehelper.process_fileitem(fileitem=fileitem)
+        try:
+            file_still_exists = self._p115_item_exists(str(event["file_id"]))
+        except Exception as e:
+            logger.warning(
+                "【监控生活事件】无法确认 115 文件状态，保留本地文件及数据库记录: %s - %s",
+                file_path,
+                e,
+                exc_info=True,
             )
             return
 
+        if file_still_exists:
+            logger.warn(
+                f"【监控生活事件】115 网盘 {file_path} 仍存在，跳过本地删除"
+            )
+            return
+
+        _databasehelper.remove_by_path(
+            path_type="folder" if file_category == 0 else "file",
+            path=str(pan_file_path),
+        )
         file_path = Path(target_dir) / PathUtils.sanitize_path_parts(
             Path(file_path).relative_to(pan_media_dir)
         )
