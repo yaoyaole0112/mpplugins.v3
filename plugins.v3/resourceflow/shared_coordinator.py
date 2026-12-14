@@ -636,7 +636,7 @@ class CoordinatorStore:
                 command_id = uuid.uuid4().hex
                 approved_row.update({
                     "upgrade_command_id": command_id,
-                    "upgrade_state": "pause_requested",
+                    "upgrade_state": "high_starting",
                 })
                 row["_upgrade_command_id"] = command_id
             if item.get("priority_group"):
@@ -692,7 +692,7 @@ class CoordinatorStore:
                     "high_instance,high_sender,state,created,updated,expires) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (command_id, self.group, parent_claim, row["id"], lower["instance"],
-                     lower["sender"], row["instance"], row["sender"], "pause_requested",
+                     lower["sender"], row["instance"], row["sender"], "high_starting",
                      now, now, now + 24 * 60 * 60),
                 )
         persist_seconds = time.monotonic() - phase_started
@@ -1226,12 +1226,14 @@ class CoordinatorStore:
         now = time.time()
         db.execute(
             "UPDATE upgrade_commands SET state='pause_failed', error='升级命令已过期', updated=? "
-            "WHERE group_id=? AND expires<? AND state IN ('pause_requested','paused','high_started')",
+            "WHERE group_id=? AND expires<? AND state IN ('pause_requested','paused')",
             (now, self.group, now),
         )
         rows = db.execute(
             "SELECT * FROM upgrade_commands WHERE group_id=? AND lower_instance=? "
-            "AND state IN ('pause_requested','paused','pause_failed','high_started','high_completed','high_failed') "
+            "AND (state IN ('pause_requested','paused','pause_failed','high_completed','high_failed') "
+            "OR (state='high_started' AND lower_ack NOT IN "
+            "('paused','already_paused','completed','not_found'))) "
             "ORDER BY created, id LIMIT 100",
             (self.group, instance),
         ).fetchall()
@@ -1239,7 +1241,9 @@ class CoordinatorStore:
             "ok": True,
             "commands": [{
                 "id": row["id"], "lower_claim": row["lower_claim"], "high_claim": row["high_claim"],
-                "state": row["state"], "lower_was_running": (
+                # Older lower-tier clients only understand the pause command state.
+                "state": "pause_requested" if row["state"] == "high_started" else row["state"],
+                "lower_was_running": (
                     None if row["lower_was_running"] is None else bool(row["lower_was_running"])
                 ), "lower_ack": row["lower_ack"], "high_result": row["high_result"],
                 "error": row["error"],
@@ -1283,14 +1287,16 @@ class CoordinatorStore:
         now = time.time()
         if action in {"paused", "already_paused"}:
             db.execute(
-                "UPDATE upgrade_commands SET state='paused', lower_was_running=?, lower_ack=?, "
-                "error='', updated=? WHERE id=? AND state='pause_requested'",
+                "UPDATE upgrade_commands SET state=CASE WHEN state='high_started' THEN state ELSE 'paused' END, "
+                "lower_was_running=?, lower_ack=?, error='', updated=? WHERE id=? "
+                "AND state IN ('high_starting','pause_requested','paused','high_started')",
                 (1 if body.get("was_running") is True or action == "paused" else 0,
                  action, now, command_id),
             )
         elif action == "completed":
             db.execute(
-                "UPDATE upgrade_commands SET state='pause_failed', lower_ack=?, error=?, updated=? "
+                "UPDATE upgrade_commands SET state=CASE WHEN state='high_started' THEN state ELSE 'pause_failed' END, "
+                "lower_ack=?, error=?, updated=? "
                 "WHERE id=?",
                 (action, "低档任务已经完成，不再升级", now, command_id),
             )
@@ -1308,9 +1314,9 @@ class CoordinatorStore:
             )
         else:
             db.execute(
-                "UPDATE upgrade_commands SET state='pause_failed', "
+                "UPDATE upgrade_commands SET state=CASE WHEN state='high_started' THEN state ELSE 'pause_failed' END, "
                 "lower_was_running=COALESCE(?,lower_was_running), lower_ack=?, error=?, updated=? "
-                "WHERE id=? AND state IN ('pause_requested','paused')",
+                "WHERE id=? AND state IN ('high_starting','pause_requested','paused','high_started')",
                 (1 if body.get("was_running") is True else 0
                  if body.get("was_running") is False else None,
                  action, str(body.get("error") or action)[:240], now, command_id),
@@ -1332,8 +1338,10 @@ class CoordinatorStore:
             raise SharedError("升级命令不存在或不属于当前设备")
         now = time.time()
         if result == "started":
-            if row["state"] not in {"paused", "high_started"}:
-                raise SharedError("低档任务尚未确认暂停")
+            if row["state"] not in {
+                "high_starting", "pause_requested", "paused", "pause_failed", "high_started",
+            }:
+                raise SharedError("升级命令当前不可确认高档启动")
             state = "high_started"
         elif result == "completed":
             state = "high_completed" if row["state"] != "high_completed" else row["state"]

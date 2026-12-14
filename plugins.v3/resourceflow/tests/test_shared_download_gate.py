@@ -117,6 +117,17 @@ class SharedDownloadGateTests(unittest.TestCase):
                              for tag in downloader.add_torrent.call_args.kwargs["tag"]))
         downloader.start_torrents.assert_called_once_with("a" * 40)
 
+    def test_remote_lower_pause_never_gates_high_tier_start(self):
+        entry = {
+            "request_id": "high-request",
+            "title": "Show",
+            "priority_upgrades": {},
+            "priority_upgrade_commands": {"file": "c" * 32},
+        }
+        with patch.object(self.plugin, "_shared_exchange") as exchange:
+            self.assertTrue(self.plugin._pause_priority_lowers(entry, self.task))
+        exchange.assert_not_called()
+
     def test_rejected_or_released_entry_cannot_be_started(self):
         self.fixture.add()
         entry = self.fixture.entry()

@@ -212,7 +212,31 @@ class PriorityHotReloadTests(unittest.TestCase):
         reply = self.reserve("high", instance="b" * 32)
         high = reply["approved"][0]
         self.assertEqual(high["upgrade_parent_claim"], low)
-        self.assertEqual(high["upgrade_state"], "pause_requested")
+        self.assertEqual(high["upgrade_state"], "high_starting")
+        self.assertEqual(self.send("upgrade_commands", instance="a" * 32)["commands"], [])
+        self.assertTrue(self.send(
+            "upgrade_result", instance="b" * 32,
+            command_id=high["upgrade_command_id"], result="started",
+        )["ok"])
+        command = self.send("upgrade_commands", instance="a" * 32)["commands"]
+        self.assertEqual(len(command), 1)
+        self.assertEqual(command[0]["state"], "pause_requested")
+        self.assertTrue(self.send(
+            "upgrade_ack", instance="a" * 32, command_id=high["upgrade_command_id"],
+            action="failed", was_running=True, error="模拟远端暂停暂时失败",
+        )["ok"])
+        command = self.send("upgrade_commands", instance="a" * 32)["commands"]
+        self.assertEqual(len(command), 1)
+        self.assertEqual(command[0]["state"], "pause_requested")
+        self.assertTrue(self.send(
+            "upgrade_ack", instance="a" * 32, command_id=high["upgrade_command_id"],
+            action="paused", was_running=True,
+        )["ok"])
+        status = self.send(
+            "upgrade_status", instance="b" * 32, command_id=high["upgrade_command_id"],
+        )["command"]
+        self.assertEqual(status["state"], "high_started")
+        self.assertEqual(self.send("upgrade_commands", instance="a" * 32)["commands"], [])
         old = next(row for row in self.store.recent() if row["id"] == low)
         self.assertEqual(old["state"], "queued")
         self.assertEqual(old["priority_fingerprint"], "a" * 64)
@@ -221,11 +245,15 @@ class PriorityHotReloadTests(unittest.TestCase):
         low = self.reserve()["approved"][0]["claim"]
         high = self.reserve("high", instance="b" * 32)["approved"][0]
         self.change_rules()
+        self.assertTrue(self.send(
+            "upgrade_result", instance="b" * 32,
+            command_id=high["upgrade_command_id"], result="started",
+        )["ok"])
         reply = self.send("upgrade_ack", command_id=high["upgrade_command_id"],
                           action="paused", was_running=True)
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(self.send("upgrade_status", instance="b" * 32,
-                                  command_id=high["upgrade_command_id"])["command"]["state"], "paused")
+                                  command_id=high["upgrade_command_id"])["command"]["state"], "high_started")
         self.assertEqual(next(row for row in self.store.recent() if row["id"] == low)["state"], "reserved")
 
     def test_missing_legacy_evidence_blocks_only_related_episode(self):
