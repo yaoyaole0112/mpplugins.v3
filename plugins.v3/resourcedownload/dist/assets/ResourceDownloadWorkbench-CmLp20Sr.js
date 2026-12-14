@@ -3357,53 +3357,51 @@ return (_ctx, _cache) => {
                       "hide-details": ""
                     }, null, 8, ["modelValue"])
                   ]),
-                  _createElementVNode("template", null, [
-                    _cache[107] || (_cache[107] = _createElementVNode("h4", { class: "text-subtitle-2" }, "MoviePilot 优先级规则组", -1)),
-                    _cache[108] || (_cache[108] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 本机按 MoviePilot 识别出的媒体类型和整理类别应用已选规则。 ", -1)),
-                    (priorityGroupOptions.value.length)
-                      ? (_openBlock(), _createBlock(_component_VSelect, {
-                          key: 0,
-                          modelValue: channelDedupDraft.value.priority_groups,
-                          "onUpdate:modelValue": _cache[30] || (_cache[30] = $event => ((channelDedupDraft.value.priority_groups) = $event)),
-                          items: priorityGroupOptions.value,
-                          "item-title": "name",
-                          "item-value": "name",
-                          label: "MoviePilot 优先级规则组",
-                          multiple: "",
-                          chips: "",
-                          "closable-chips": "",
-                          density: "comfortable",
-                          "hide-details": ""
-                        }, null, 8, ["modelValue", "items"]))
-                      : _createCommentVNode("", true),
-                    (priorityGroupOptions.value.some(option => channelDedupDraft.value.priority_groups.includes(option.name)))
-                      ? (_openBlock(), _createElementBlock("div", _hoisted_62, [
-                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value.filter(item => channelDedupDraft.value.priority_groups.includes(item.name)), (option) => {
-                            return (_openBlock(), _createBlock(_component_VSelect, {
-                              key: `mode-${option.name}`,
-                              modelValue: channelDedupDraft.value.priority_modes[option.name],
-                              "onUpdate:modelValue": $event => ((channelDedupDraft.value.priority_modes[option.name]) = $event),
-                              label: `${option.name} 仲裁模式`,
-                              items: [
-                    { title: '严格逐级升级', value: 'strict_upgrade' },
-                    { title: '多档并行下载', value: 'parallel_tiers' },
-                  ],
-                              density: "comfortable",
-                              "hide-details": ""
-                            }, null, 8, ["modelValue", "onUpdate:modelValue", "label"]))
-                          }), 128))
-                        ]))
-                      : (_openBlock(), _createBlock(_component_VAlert, {
-                          key: 2,
-                          type: "warning",
-                          variant: "tonal"
-                        }, {
-                          default: _withCtx(() => [...(_cache[106] || (_cache[106] = [
-                            _createTextVNode(" MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。 ", -1)
-                          ]))]),
-                          _: 1
-                        }))
-                  ])
+                  _cache[107] || (_cache[107] = _createElementVNode("h4", { class: "text-subtitle-2" }, "MoviePilot 优先级规则组", -1)),
+                  _cache[108] || (_cache[108] = _createElementVNode("p", { class: "text-body-2 text-medium-emphasis" }, " 本机按 MoviePilot 识别出的媒体类型和整理类别应用已选规则。 ", -1)),
+                  (priorityGroupOptions.value.length)
+                    ? (_openBlock(), _createBlock(_component_VSelect, {
+                        key: 0,
+                        modelValue: channelDedupDraft.value.priority_groups,
+                        "onUpdate:modelValue": _cache[30] || (_cache[30] = $event => ((channelDedupDraft.value.priority_groups) = $event)),
+                        items: priorityGroupOptions.value,
+                        "item-title": "name",
+                        "item-value": "name",
+                        label: "MoviePilot 优先级规则组",
+                        multiple: "",
+                        chips: "",
+                        "closable-chips": "",
+                        density: "comfortable",
+                        "hide-details": ""
+                      }, null, 8, ["modelValue", "items"]))
+                    : _createCommentVNode("", true),
+                  (priorityGroupOptions.value.some(option => channelDedupDraft.value.priority_groups.includes(option.name)))
+                    ? (_openBlock(), _createElementBlock("div", _hoisted_62, [
+                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(priorityGroupOptions.value.filter(item => channelDedupDraft.value.priority_groups.includes(item.name)), (option) => {
+                          return (_openBlock(), _createBlock(_component_VSelect, {
+                            key: `mode-${option.name}`,
+                            modelValue: channelDedupDraft.value.priority_modes[option.name],
+                            "onUpdate:modelValue": $event => ((channelDedupDraft.value.priority_modes[option.name]) = $event),
+                            label: `${option.name} 仲裁模式`,
+                            items: [
+                  { title: '严格逐级升级', value: 'strict_upgrade' },
+                  { title: '多档并行下载', value: 'parallel_tiers' },
+                ],
+                            density: "comfortable",
+                            "hide-details": ""
+                          }, null, 8, ["modelValue", "onUpdate:modelValue", "label"]))
+                        }), 128))
+                      ]))
+                    : (_openBlock(), _createBlock(_component_VAlert, {
+                        key: 2,
+                        type: "warning",
+                        variant: "tonal"
+                      }, {
+                        default: _withCtx(() => [...(_cache[106] || (_cache[106] = [
+                          _createTextVNode(" MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。 ", -1)
+                        ]))]),
+                        _: 1
+                      }))
                 ]),
                 _createElementVNode("section", _hoisted_63, [
                   _createElementVNode("h3", null, [
@@ -3707,6 +3705,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const ResourceDownloadWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-25c1567d"]]);
+const ResourceDownloadWorkbench = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-42a3ebbc"]]);
 
 export { ResourceDownloadWorkbench as R };

@@ -1026,29 +1026,27 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
                 class="global-settings__selection-policy" label="当仅豆瓣可识别时"
                 density="comfortable" hide-details />
             </div>
-            <template>
-              <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
-              <p class="text-body-2 text-medium-emphasis">
-                本机按 MoviePilot 识别出的媒体类型和整理类别应用已选规则。
-              </p>
-              <VSelect v-if="priorityGroupOptions.length"
-                v-model="channelDedupDraft.priority_groups" :items="priorityGroupOptions"
-                item-title="name" item-value="name" label="MoviePilot 优先级规则组"
-                multiple chips closable-chips density="comfortable" hide-details />
-              <div v-if="priorityGroupOptions.some(option => channelDedupDraft.priority_groups.includes(option.name))"
-                class="global-settings__priority-modes">
-                <VSelect v-for="option in priorityGroupOptions.filter(item => channelDedupDraft.priority_groups.includes(item.name))"
-                  :key="`mode-${option.name}`" v-model="channelDedupDraft.priority_modes[option.name]"
-                  :label="`${option.name} 仲裁模式`"
-                  :items="[
-                    { title: '严格逐级升级', value: 'strict_upgrade' },
-                    { title: '多档并行下载', value: 'parallel_tiers' },
-                  ]" density="comfortable" hide-details />
-              </div>
-              <VAlert v-else type="warning" variant="tonal">
-                MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。
-              </VAlert>
-            </template>
+            <h4 class="text-subtitle-2">MoviePilot 优先级规则组</h4>
+            <p class="text-body-2 text-medium-emphasis">
+              本机按 MoviePilot 识别出的媒体类型和整理类别应用已选规则。
+            </p>
+            <VSelect v-if="priorityGroupOptions.length"
+              v-model="channelDedupDraft.priority_groups" :items="priorityGroupOptions"
+              item-title="name" item-value="name" label="MoviePilot 优先级规则组"
+              multiple chips closable-chips density="comfortable" hide-details />
+            <div v-if="priorityGroupOptions.some(option => channelDedupDraft.priority_groups.includes(option.name))"
+              class="global-settings__priority-modes">
+              <VSelect v-for="option in priorityGroupOptions.filter(item => channelDedupDraft.priority_groups.includes(item.name))"
+                :key="`mode-${option.name}`" v-model="channelDedupDraft.priority_modes[option.name]"
+                :label="`${option.name} 仲裁模式`"
+                :items="[
+                  { title: '严格逐级升级', value: 'strict_upgrade' },
+                  { title: '多档并行下载', value: 'parallel_tiers' },
+                ]" density="comfortable" hide-details />
+            </div>
+            <VAlert v-else type="warning" variant="tonal">
+              MoviePilot 尚未配置优先级规则组，当前不能启用逐集优先级升级。
+            </VAlert>
           </section>
           <section class="global-settings__section">
             <h3><VIcon icon="mdi-tag-multiple-outline" />规范媒体身份绑定</h3>

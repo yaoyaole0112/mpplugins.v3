@@ -2,17 +2,17 @@ const currentImports = {};
       const exportSet = new Set(['Module', '__esModule', 'default', '_export_sfc']);
       let moduleMap = {
 "./Page":()=>{
-      dynamicLoadingCss(["ResourceDownloadWorkbench-Ci12KCif.css"], false, './Page');
-      return __federation_import('./__federation_expose_Page-8iImG2SC.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["ResourceDownloadWorkbench-CkJNoREV.css"], false, './Page');
+      return __federation_import('./__federation_expose_Page-BIfzJJZT.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Config":()=>{
-      dynamicLoadingCss(["ResourceDownloadWorkbench-Ci12KCif.css"], false, './Config');
-      return __federation_import('./__federation_expose_Config-wJDGomx-.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["ResourceDownloadWorkbench-CkJNoREV.css"], false, './Config');
+      return __federation_import('./__federation_expose_Config-BtEFryLj.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Dashboard":()=>{
       dynamicLoadingCss(["__federation_expose_Dashboard-BVyFa1GH.css"], false, './Dashboard');
       return __federation_import('./__federation_expose_Dashboard-Tv_MRi1N.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["ResourceDownloadWorkbench-Ci12KCif.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-BPRAVvst.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["ResourceDownloadWorkbench-CkJNoREV.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-BytMZqwz.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;

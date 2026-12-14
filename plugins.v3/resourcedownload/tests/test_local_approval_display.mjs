@@ -101,6 +101,10 @@ test('global settings hide fixed dedup policy controls and pause status polling 
   assert.match(source, /v-model="channelDedupDraft\.priority_groups" :items="priorityGroupOptions"/)
   assert.match(source, /过滤优先级规则/)
   assert.match(source, /不显示优先级规则过滤记录/)
+  const prioritySettings = source.match(/<section class="global-settings__section">[\s\S]*?MoviePilot 优先级规则组[\s\S]*?<\/section>/)?.[0]
+  assert(prioritySettings, 'MoviePilot priority settings should be inside the global settings section')
+  assert(!/<template\s*>/.test(prioritySettings), 'priority settings must not be hidden inside a plain template element')
+  assert.match(prioritySettings, /MoviePilot 尚未配置优先级规则组/)
   assert(!source.includes('国产剧仅下载 4K 及以上'))
 })
 
