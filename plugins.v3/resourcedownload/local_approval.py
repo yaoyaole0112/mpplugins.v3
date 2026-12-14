@@ -1014,7 +1014,7 @@ class LocalApprovalMixin:
                     logger.warning("共享完成证据读取未确认，保留原占位")
 
     def _local_approval_candidates(self, content, title, task, selection, spec_hint="",
-                           pending_source=None, candidate_overrides=None):
+                           pending_source=None, candidate_overrides=None, *, detail_specs=None):
         paths = selection.get("accepted") if selection else None
         recognized_files = (selection or {}).get("mp_files", {})
         priority_by_path = (selection or {}).get("priority_by_path", {})
@@ -1068,6 +1068,11 @@ class LocalApprovalMixin:
                     and getattr(self, "_douban_only_action", "exclude") != "download"):
                 reason = "仅豆瓣可识别，按全局策略排除过滤"
             if not reason:
+                confirmed = (detail_specs or {}).get(item["path"], {})
+                for field, value in confirmed.items():
+                    if (field in {"codec", "fps"} and field in self._channel_dedup_attributes
+                            and not candidate["specs"].get(field) and value not in (None, "")):
+                        candidate["specs"][field] = value
                 missing_specs = [
                     field for field in self._channel_dedup_attributes if not candidate["specs"].get(field)
                 ] if not (candidate.get("priority_group")
@@ -1281,7 +1286,8 @@ class LocalApprovalMixin:
         return title
 
     def _add_prechecked_torrent(self, content, cookies, task, downloader, service, expected_hash, selection, title,
-                               spec_hint="", pending_source=None, candidate_overrides=None, site_name=None):
+                               spec_hint="", pending_source=None, candidate_overrides=None, site_name=None, *,
+                               detail_specs=None):
         if not task.spec_dedup_enabled:
             logger.info(
                 f"本地审批旁路 [{task.name}] {title}：任务开关关闭，仅执行本地规则，"
@@ -1309,7 +1315,8 @@ class LocalApprovalMixin:
                        for row in self._local_approval_claims.values()):
                     raise LocalApprovalError("本种子已有共享申请，等待核验，不重复提交")
                 candidates, rejected = self._local_approval_candidates(
-                    content, title, task, selection, spec_hint, pending_source, candidate_overrides
+                    content, title, task, selection, spec_hint, pending_source, candidate_overrides,
+                    detail_specs=detail_specs,
                 )
                 candidates, local_blocked = self._local_approval_filter_local_duplicates(candidates, title)
                 candidates, shared_blocked = self._filter_local_approval_record_cache(candidates, title)
