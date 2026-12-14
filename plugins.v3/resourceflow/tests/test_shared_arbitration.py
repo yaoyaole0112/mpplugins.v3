@@ -660,6 +660,7 @@ class AdmissionTests(unittest.TestCase):
         p._shared_candidates = Mock(return_value=([{**file_row(), "path": "Show.S01E01.mkv"},
                                                   {**file_row(2, 2), "path": "Show.S01E02.mkv"}], []))
         p.save_data = Mock()
+        p._shared_claim_store = Mock()
         p._save_inflight_entries = Mock()
         p._shared_task_ready = Mock(return_value=True)
         p._add_local_prechecked_torrent = Mock(return_value="a" * 40)

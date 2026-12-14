@@ -298,7 +298,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
     plugin_name = "站点资源下载"
     plugin_desc = "多站点独立下载任务，使用本机规则和资源记录进行审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourcedownload_"

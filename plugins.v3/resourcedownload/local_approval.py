@@ -30,6 +30,7 @@ from .resource_cache import (
     find_resource_conflict, is_2160p_downgrade, same_media_file, same_resource,
 )
 from .local_resource_store import LocalResourceStore
+from .incremental_claim_store import IncrementalClaimStore
 from .local_resource_history import (
     AUTHORITY_VERSION, HISTORY_RETENTION_DAYS, SITE_METADATA_VERSION, completion_rows, site_label,
 )
@@ -542,7 +543,13 @@ class LocalApprovalMixin:
         self._local_approval_settings = SimpleNamespace(
             enabled=True, group="local", instance_label="本机",
         )
-        self._local_approval_claims = self.get_data("local_approval_claims") or {}
+        claim_store_path = Path(self.get_data_path()) / "local-approval-claims.sqlite3"
+        legacy_claims = (
+            None if IncrementalClaimStore.is_migrated(claim_store_path)
+            else self.get_data("local_approval_claims") or {}
+        )
+        self._local_approval_claim_store = IncrementalClaimStore(claim_store_path, legacy_claims)
+        self._local_approval_claims = self._local_approval_claim_store.load()
         self._local_approval_speed_observations = {}
         self._local_resource_history = self.get_data("local_resource_history") or {}
         self._local_approval_completed_outbox = self.get_data("local_completed_outbox") or {}
@@ -878,7 +885,12 @@ class LocalApprovalMixin:
                 logger.info(f"本地审批自动同步新规则后重试 {entry['title']}：{updated['revision'][:12]}")
 
     def _save_shared(self):
-        self.save_data("local_approval_claims", self._local_approval_claims)
+        self._local_approval_claim_store.save(self._local_approval_claims)
+
+    def _export_local_approval_claims_for_rollback(self):
+        """Refresh the legacy snapshot before rolling back to a pre-SQLite version."""
+        self.save_data("local_approval_claims",
+                       self._local_approval_claim_store.export_for_rollback())
 
     def _local_approval_phase(self, entry, phase, **changes):
         if phase == "completed":

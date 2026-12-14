@@ -20,3 +20,14 @@
 - 插件 API 基础路径为 `/api/v1/plugin/ResourceDownload`，均使用 MoviePilot Bearer 认证。
 
 前端构建产物位于 `dist/assets`。在插件目录安装依赖后运行 `npm run build` 可重新构建。
+
+## 本机申请记录增量存储
+
+`local_approval_claims` 首次升级时会原子迁移到数据目录的 `local-approval-claims.sqlite3`，按
+`request_id` 分别存储；每次保存只更新内容变化的记录或移除的编号，不再整份写入 PluginData。
+迁移前的 PluginData 键保留不动，SQLite 内另保留原始迁移副本，并在迁移时核对记录数和 SHA-256。
+迁移完成后启动直接读取 SQLite，不再从 PluginData 取回整份旧快照。
+在线备份可调用 `_local_approval_claim_store.backup_to(目标路径)`，该方法会生成包含已提交 WAL 的一致快照；
+升级前请备份整个插件数据目录。若要回退到不支持该 SQLite 文件的旧版本，先在当前版本调用
+`_export_local_approval_claims_for_rollback()` 将最新记录导回 `local_approval_claims`，再降级；
+不要直接删除 SQLite 文件。测试覆盖 2.1 万条记录迁移、单条增量更新、并发幂等保存、重启恢复和回滚导出。

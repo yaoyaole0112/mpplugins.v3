@@ -32,6 +32,7 @@ from .shared_coordinator import CoordinatorStore
 from .shared_history import (
     AUTHORITY_VERSION, HISTORY_RETENTION_DAYS, SITE_METADATA_VERSION, completion_rows, site_label,
 )
+from .incremental_claim_store import IncrementalClaimStore
 from .shared_http import (
     ApprovalBusy, ApprovalServer, HTTPSApprovalRPC, approval_socket, probe_private_approval_endpoint,
 )
@@ -716,7 +717,13 @@ class SharedResourceMixin:
         self._shared_legacy_namespace = str(raw.pop("legacy_namespace", raw.get("bot_username", "")) or "")
         self._shared_instance_id = instance_id if isinstance(instance_id, str) and len(instance_id) == 32 else uuid.uuid4().hex
         self._shared_settings = SharedSettingsPayload.model_validate(raw)
-        self._shared_claims = self.get_data("shared_claims") or {}
+        claim_store_path = Path(self.get_data_path()) / "shared-claims.sqlite3"
+        legacy_claims = (
+            None if IncrementalClaimStore.is_migrated(claim_store_path)
+            else self.get_data("shared_claims") or {}
+        )
+        self._shared_claim_store = IncrementalClaimStore(claim_store_path, legacy_claims)
+        self._shared_claims = self._shared_claim_store.load()
         self._shared_speed_observations = {}
         self._shared_history = self.get_data("shared_history") or {}
         self._shared_completed_outbox = self.get_data("shared_completed_outbox") or {}
@@ -1414,7 +1421,11 @@ class SharedResourceMixin:
                 logger.info(f"共享审批自动同步新规则后重试 {entry['title']}：{updated['revision'][:12]}")
 
     def _save_shared(self):
-        self.save_data("shared_claims", self._shared_claims)
+        self._shared_claim_store.save(self._shared_claims)
+
+    def _export_shared_claims_for_rollback(self):
+        """Refresh the legacy snapshot before rolling back to a pre-SQLite version."""
+        self.save_data("shared_claims", self._shared_claim_store.export_for_rollback())
 
     def _shared_phase(self, entry, phase, **changes):
         if phase == "completed":
