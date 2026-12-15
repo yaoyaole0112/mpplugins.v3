@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   claimLinkSummary, episodeLabel, releaseDetails, requestError, requestMediaCategory, requestMediaSummaries,
-  requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
+  requestPriorityLevels, rejectionSummaries, resourceVersionGroups, uniqueRequestRows,
 } from '../src/localApprovalDisplay.js'
 import { normalizeSettings } from '../src/utils.js'
 
@@ -124,6 +124,10 @@ test('local approval panel reads only local request and record endpoints', async
   const source = await readFile(new URL('../src/components/LocalApprovalPanel.vue', import.meta.url), 'utf8')
   assert.match(source, /\/local-approval\/records\?/)
   assert(source.includes('本机资源记录'))
+  assert(source.includes('资源版本汇总'))
+  assert.match(source, /local-approval\/versions/)
+  assert.match(source, /label="站点"/)
+  assert.match(source, /label="类别"/)
   assert(!source.includes('/shared/'))
 })
 
@@ -167,6 +171,22 @@ test('different quality files are shown separately', () => {
     assert.equal(rows.length, 2, key)
     assert(rows.every(row => row.includes('大小 1.0 GB')))
   }
+})
+
+test('resource version summary separates priority groups and tiers', () => {
+  const groups = resourceVersionGroups([
+    { ...file(1), state: 'completed', priority_group: '剧集规则', priority_order: 99, priority_level: 2 },
+    { ...file(2), state: 'queued', priority_group: '剧集规则', priority_order: 99, priority_level: 2 },
+    { ...file(3), state: 'completed', priority_group: '剧集规则', priority_order: 98, priority_level: 3 },
+    { ...file(1), state: 'completed', priority_group: '另一规则', priority_order: 99, priority_level: 2 },
+  ])
+  assert.equal(groups.length, 3)
+  const p2 = groups.find(group => group.priority_group === '剧集规则' && group.priority_level === 2)
+  assert.equal(p2.episodes, '1-2')
+  assert.equal(p2.completed_episodes, '1')
+  assert.equal(p2.active_episodes, '2')
+  assert.equal(p2.gaps, '')
+  assert.equal(p2.latest_episode, 2)
 })
 
 test('different seasons and media identities are never merged', () => {

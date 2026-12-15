@@ -739,13 +739,33 @@ class LocalApprovalMixin:
 
     def get_local_approval_records(self, kind: str = "requests", query: str = "", status: str = "",
                                    page: int = 1, page_size: int = 20, media_type: str = "",
-                                   owner: str = "", hide_priority: bool = False) -> schemas.Response:
+                                   owner: str = "", hide_priority: bool = False,
+                                   site: str = "", category: str = "") -> schemas.Response:
         if kind not in {"requests", "records"}:
             return schemas.Response(success=False, message="无效的记录类别")
         if kind == "records":
             try:
                 self._ensure_local_approval_worker()
                 data = self._local_approval_store.search_records(query, status, page, page_size, media_type, owner)
+                all_rows = []
+                if site or category:
+                    all_page = 1
+                    while True:
+                        all_data = self._local_approval_store.search_records("", "", all_page, 100)
+                        all_rows.extend(all_data.get("items", []))
+                        if all_page * all_data.get("page_size", 100) >= all_data.get("total", 0):
+                            break
+                        all_page += 1
+                    filtered = [
+                        row for row in all_rows
+                        if (not site or row.get("site_name") == site)
+                        and (not category or row.get("media_category") == category)
+                        and (not status or row.get("state") == status)
+                        and (not media_type or row.get("media_type") == media_type)
+                        and matches_record(row, query)
+                    ]
+                    data = record_page(filtered, page, page_size)
+                filter_options = self._local_approval_store.filter_options()
             except (LocalApprovalError, sqlite3.Error) as error:
                 return schemas.Response(success=False, message=f"本机资源记录暂不可用：{error}")
         else:
@@ -753,6 +773,7 @@ class LocalApprovalMixin:
             sites = {}
             with self._local_approval_lock:
                 rows = [self._local_approval_request_status(row, titles, sites) for row in self._local_approval_claims.values()]
+            all_rows = list(rows)
             owners = set()
             filtered = []
             history_cutoff = time.time() - 5 * 24 * 60 * 60
@@ -766,12 +787,38 @@ class LocalApprovalMixin:
                 matches_status = (not status or phase == status
                                   or status == "queued" and phase == "awaiting_start")
                 if (matches_status and matches_media_type(row, media_type)
-                        and matches_owner(row, owner) and matches_record(row, query)):
+                        and matches_owner(row, owner) and matches_record(row, query)
+                        and (not site or row.get("site_name") == site)
+                        and (not category or category in {
+                            value.strip() for value in str(row.get("media_category") or "").split("、")
+                        })):
                     filtered.append(row)
             rows = filtered
             rows.sort(key=lambda row: (-(row.get("created") or 0), row["request_id"]))
             data = {**record_page(rows, page, page_size), "owners": sorted(owners, key=str.casefold)}
-        return schemas.Response(success=True, data=self._local_approval_record_display_page(data, kind))
+            all_rows = [
+                row for row in all_rows if (row.get("created") or 0) >= history_cutoff
+            ]
+        display = self._local_approval_record_display_page(data, kind)
+        display["sites"] = filter_options.get("sites", []) if kind == "records" else sorted({
+            str(row.get("site_name") or "").strip()
+            for row in all_rows if row.get("site_name")
+        }, key=str.casefold)
+        display["categories"] = filter_options.get("categories", []) if kind == "records" else sorted({
+            category_value.strip()
+            for row in all_rows
+            for category_value in str(row.get("media_category") or "").split("、")
+            if category_value.strip()
+        }, key=str.casefold)
+        return schemas.Response(success=True, data=display)
+
+    def get_local_resource_versions(self) -> schemas.Response:
+        try:
+            self._ensure_local_approval_worker()
+            records = self._local_approval_store.recent(limit=5000, days=HISTORY_RETENTION_DAYS)
+        except (LocalApprovalError, sqlite3.Error) as error:
+            return schemas.Response(success=False, message=f"资源版本汇总暂不可用：{error}")
+        return schemas.Response(success=True, data={"items": records})
 
     get_local_approval_status = get_local_approval_status
     get_local_approval_records = get_local_approval_records
@@ -1099,6 +1146,44 @@ class LocalApprovalMixin:
                 self._resolve_pending_identity(candidate, task, automatic=True)
             rows.append(candidate)
         return rows, rejected
+
+    def _confirmed_missing_priority_paths(self, candidates, files):
+        """Find files absent from a previously established identity/season/tier in the local ledger."""
+        store = getattr(self, "_local_approval_store", None)
+        if not store or not candidates:
+            return set()
+        existing = store.recent(limit=5000, days=HISTORY_RETENTION_DAYS)
+        paths_by_id = {
+            hashlib.sha256(str(item.get("path") or "").encode()).hexdigest()[:24]: item.get("path")
+            for item in files if item.get("path")
+        }
+        missing = set()
+        for candidate in candidates:
+            if candidate.get("media_type") != "tv" or not candidate.get("episodes"):
+                continue
+            identity = str(candidate.get("media_id") or candidate.get("tmdb_id") or "")
+            tier_rows = [
+                row for row in existing
+                if row.get("media_type") == "tv"
+                and str(row.get("media_id") or row.get("tmdb_id") or "") == identity
+                and row.get("season") == candidate.get("season")
+                and row.get("priority_group") == candidate.get("priority_group")
+                and row.get("priority_fingerprint") == candidate.get("priority_fingerprint")
+                and row.get("priority_order") == candidate.get("priority_order")
+                and row.get("state") not in {"released", "rejected"}
+            ]
+            if not tier_rows:
+                continue
+            covered = {
+                episode for row in tier_rows
+                for episode in row.get("episodes", [])
+                if type(episode) is int
+            }
+            if not any(episode in covered for episode in candidate["episodes"]):
+                path = paths_by_id.get(candidate.get("id"))
+                if path:
+                    missing.add(path.replace("\\", "/"))
+        return missing
 
     @staticmethod
     def _local_approval_active_phases():

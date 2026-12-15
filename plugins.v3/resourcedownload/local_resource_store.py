@@ -1360,15 +1360,15 @@ class LocalResourceStore:
         )
         return {"ok": True, **self.authority(db=db)}
 
-    def recent(self, limit=100):
-        cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
+    def recent(self, limit=100, *, days=HISTORY_DISPLAY_DAYS):
+        cutoff = time.time() - min(max(int(days), 1), HISTORY_RETENTION_DAYS) * 24 * 60 * 60
         with self.connect() as db:
             rows = db.execute(
                 "SELECT id,label,title,media_title,site_name,media_type,tmdb_id,media_source,media_id,"
                 "season,episodes,specs,state,created,updated,media_category,priority_group,priority_order,priority_fingerprint,arbitration_mode "
                 "FROM claims WHERE group_id=? AND created>=? "
                 "ORDER BY updated DESC LIMIT ?",
-                (self.group, cutoff, min(int(limit), 100)),
+                (self.group, cutoff, min(int(limit), 5000)),
             ).fetchall()
         result = []
         for row in rows:
@@ -1409,6 +1409,23 @@ class LocalResourceStore:
     def media_titles(self):
         with self.connect() as db:
             return self._media_titles(db)
+
+    def filter_options(self):
+        cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
+        with self.connect() as db:
+            sites = db.execute(
+                "SELECT DISTINCT site_name FROM claims WHERE group_id=? AND created>=? AND site_name<>''",
+                (self.group, cutoff),
+            ).fetchall()
+            categories = db.execute(
+                "SELECT DISTINCT media_category FROM claims WHERE group_id=? "
+                "AND created>=? AND media_category<>''",
+                (self.group, cutoff),
+            ).fetchall()
+        return {
+            "sites": sorted({row["site_name"] for row in sites}, key=str.casefold),
+            "categories": sorted({row["media_category"] for row in categories}, key=str.casefold),
+        }
 
     def _media_titles(self, db):
         rows = db.execute(

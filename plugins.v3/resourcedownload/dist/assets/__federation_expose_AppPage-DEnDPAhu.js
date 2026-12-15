@@ -1,5 +1,5 @@
 import { importShared } from './__federation_fn_import-JrT3xvdd.js';
-import { R as ResourceDownloadWorkbench } from './ResourceDownloadWorkbench-BeZeuR09.js';
+import { R as ResourceDownloadWorkbench } from './ResourceDownloadWorkbench-TxSqL2HY.js';
 
 const {openBlock:_openBlock,createBlock:_createBlock} = await importShared('vue');
 

@@ -79,6 +79,21 @@ class RecentEpisodeRuleTest(unittest.TestCase):
         tmdb.return_value.tmdb_episodes.assert_not_called()
         douban_dates.assert_not_called()
 
+    def test_confirmed_missing_priority_file_skips_all_recent_air_checks(self):
+        plugin = ResourceDownload.__new__(ResourceDownload)
+        path = "Show.S01E12.2160p.WEB-DL.mkv"
+        plugin._mp_file_recognition = Mock(side_effect=AssertionError("must not recognize or query dates"))
+        with patch("resourcedownload.TorrentHelper") as torrent_helper, \
+                patch("resourcedownload.TmdbChain") as tmdb:
+            torrent_helper.return_value.get_fileinfo_from_torrent_content.return_value = (None, [path])
+            result = plugin._recent_episode_file_selection(
+                b"torrent", "Show", 3, bypass_paths={path},
+            )
+        self.assertEqual(result["accepted"], {path})
+        self.assertEqual(result["videos"], {path})
+        plugin._mp_file_recognition.assert_not_called()
+        tmdb.return_value.tmdb_episodes.assert_not_called()
+
     def test_douban_only_exclude_skips_date_queries_and_filters_candidate(self):
         plugin = ResourceDownload.__new__(ResourceDownload)
         plugin._douban_only_action = "exclude"

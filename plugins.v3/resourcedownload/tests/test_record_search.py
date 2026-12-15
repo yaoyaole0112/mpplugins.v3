@@ -297,6 +297,15 @@ class ApprovalSearchTests(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["task_name"], "站点")
 
+    def test_requests_filter_by_site_and_media_category(self):
+        row = self.plugin._local_approval_claims["0"]
+        row["site_name"] = "站点甲"
+        row["files"][0]["media_category"] = "欧美剧"
+        result = self.plugin.get_local_approval_records(site="站点甲", category="欧美剧").data
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["sites"], ["站点甲"])
+        self.assertEqual(result["categories"], ["欧美剧"])
+
     def test_non_coordinator_empty_and_invalid_kind(self):
         self.assertEqual(self.plugin.get_local_approval_records(kind="records").data["items"], [])
         self.assertFalse(self.plugin.get_local_approval_records(kind="private").success)

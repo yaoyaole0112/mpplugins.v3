@@ -4,7 +4,7 @@ import LocalApprovalPagination from './LocalApprovalPagination.vue'
 import { unwrapResponse } from '../utils'
 import {
   requestError, requestMediaCategory, requestMediaSummaries, requestPriorityLevels,
-  rejectionSummaries, uniqueRequestRows,
+  rejectionSummaries, resourceVersionGroups, uniqueRequestRows,
 } from '../localApprovalDisplay'
 
 const props = defineProps({
@@ -14,11 +14,22 @@ const props = defineProps({
   hidePriorityFilterRecords: { type: Boolean, default: false },
 })
 const emit = defineEmits(['loading-change'])
-const filters = ref({ query: '', media_type: '', status: '' })
+const filters = ref({ query: '', site: '', category: '', status: '' })
 const page = ref(1)
 const loading = ref(false)
 const error = ref('')
 const result = ref({ items: [], total: 0 })
+const versionItems = ref([])
+const versionGroups = computed(() => resourceVersionGroups(versionItems.value).filter(group => {
+  const query = (filters.value.query || '').trim().toLocaleLowerCase()
+  return (!query || `${group.title} ${group.priority_group} ${group.media_category} ${group.episodes}`
+    .toLocaleLowerCase().includes(query))
+    && (!filters.value.category || group.media_category === filters.value.category)
+}))
+const sites = computed(() => [{ value: '', title: '全部站点' },
+  ...(result.value.sites || []).map(value => ({ value, title: value }))])
+const categories = computed(() => [{ value: '', title: '全部类别' },
+  ...(result.value.categories || []).map(value => ({ value, title: value }))])
 const rows = computed(() => props.recordTab === 'requests'
   ? uniqueRequestRows(result.value.items).map(row => ({
     ...row, mediaSummaries: requestMediaSummaries(row), rejectionSummaries: rejectionSummaries(row),
@@ -31,10 +42,27 @@ async function refresh() {
   loading.value = true
   emit('loading-change', true)
   error.value = ''
+  if (props.recordTab === 'versions') {
+    try {
+      const data = unwrapResponse(await props.api.get(`${props.pluginBase}/local-approval/versions`))
+      if (current !== generation) return
+      versionItems.value = data?.items || []
+      result.value = { items: versionItems.value, total: versionItems.value.length }
+    } catch (failure) {
+      if (current === generation) error.value = failure?.message || '读取资源版本汇总失败'
+    } finally {
+      if (current === generation) {
+        loading.value = false
+        emit('loading-change', false)
+      }
+    }
+    return
+  }
   const query = new URLSearchParams({
     kind: props.recordTab,
     query: filters.value.query || '',
-    media_type: filters.value.media_type || '',
+    site: filters.value.site || '',
+    category: filters.value.category || '',
     status: filters.value.status || '',
     page: String(page.value),
     page_size: '20',
@@ -74,13 +102,7 @@ const statusOptions = computed(() => [
   ...['completed', 'queued', 'uncertain', 'released', 'rejected']
     .map(value => ({ value, title: phaseNames[value] })),
 ])
-const mediaTypes = [
-  { value: '', title: '全部类型' },
-  { value: 'tv', title: '剧集' },
-  { value: 'movie', title: '电影' },
-]
-
-watch(() => [props.recordTab, filters.value.query, filters.value.media_type, filters.value.status,
+watch(() => [props.recordTab, filters.value.query, filters.value.site, filters.value.category, filters.value.status,
   props.hidePriorityFilterRecords], () => {
   page.value = 1
   refresh()
@@ -95,15 +117,39 @@ defineExpose({ refresh })
     <div class="local-approval__filters">
       <VTextField v-model="filters.query" label="搜索记录" prepend-inner-icon="mdi-magnify"
         clearable maxlength="200" density="comfortable" hide-details />
-      <VSelect v-model="filters.media_type" label="类型" :items="mediaTypes"
+      <VSelect v-if="recordTab === 'requests'" v-model="filters.site" label="站点" :items="sites"
         item-title="title" item-value="value" density="comfortable" hide-details />
-      <VSelect v-model="filters.status" label="状态" :items="statusOptions"
+      <VSelect v-if="recordTab === 'requests'" v-model="filters.category" label="类别" :items="categories"
+        item-title="title" item-value="value" density="comfortable" hide-details />
+      <VSelect v-if="recordTab === 'requests'" v-model="filters.status" label="状态" :items="statusOptions"
         item-title="title" item-value="value" density="comfortable" hide-details />
     </div>
     <div v-if="loading && !rows.length" class="text-body-2 text-medium-emphasis">正在读取本机记录…</div>
-    <div v-else-if="!rows.length" class="text-body-2 text-medium-emphasis">暂无匹配记录</div>
+    <div v-else-if="recordTab === 'versions' && !versionGroups.length" class="text-body-2 text-medium-emphasis">暂无可汇总的剧集资源</div>
+    <div v-if="recordTab === 'versions'" class="version-summary">
+      <p class="text-body-2 text-medium-emphasis">按剧集、季、规则组和档位汇总；缺集仅表示当前已记录集号范围内的断档。</p>
+      <article v-for="group in versionGroups" :key="group.key" class="version-summary__group">
+        <header>
+          <strong>{{ group.title }} · S{{ String(group.season).padStart(2, '0') }}</strong>
+          <span>{{ group.media_category }} · {{ group.priority_group }} · {{ group.priority_level ? `P${group.priority_level}` : '档位未知' }}</span>
+        </header>
+        <dl>
+          <div><dt>已记录</dt><dd>{{ group.episodes || '无' }}</dd></div>
+          <div><dt>已完成</dt><dd>{{ group.completed_episodes || '无' }}</dd></div>
+          <div><dt>下载中</dt><dd>{{ group.active_episodes || '无' }}</dd></div>
+          <div><dt>范围内缺集</dt><dd>{{ group.gaps || '无' }}</dd></div>
+        </dl>
+        <ul>
+          <li v-for="record in group.records" :key="record.id">
+            <span>{{ record.episodes?.map(value => `E${String(value).padStart(2, '0')}`).join(', ') || '集数待识别' }}</span>
+            <span>{{ record.state === 'completed' ? '已完成' : '下载中' }} · {{ record.site_name || '站点未知' }} · {{ record.specs?.resolution || '规格未知' }}{{ record.specs?.effects ? ` ${record.specs.effects}` : '' }}</span>
+          </li>
+        </ul>
+      </article>
+    </div>
+    <template v-if="recordTab === 'requests'">
+    <div v-if="!rows.length" class="text-body-2 text-medium-emphasis">暂无匹配记录</div>
     <article v-for="row in rows" :key="row.request_id || row.id" class="local-approval__row">
-      <template v-if="recordTab === 'requests'">
         <div class="local-approval__head">
           <strong>{{ row.mediaSummaries?.join(' / ') || row.title }}</strong>
           <span class="local-approval__state">{{ phaseNames[row.phase] || row.phase }}</span>
@@ -119,26 +165,15 @@ defineExpose({ refresh })
           {{ reason }}
         </p>
         <small>申请 {{ row.request_id }}</small>
-      </template>
-      <template v-else>
-        <div class="local-approval__head">
-          <strong>{{ row.media_title || row.title }}</strong>
-          <span class="local-approval__state">{{ phaseNames[row.state] || row.state }}</span>
-        </div>
-        <p class="local-approval__meta">
-          {{ timestamp(row.created) }} · {{ row.site_name || '站点未知' }}
-          · {{ row.specs?.resolution || '规格未知' }} · {{ row.label || '本机' }}
-        </p>
-        <small>记录 {{ row.id }}</small>
-      </template>
     </article>
     <LocalApprovalPagination v-model="page" :total="result.total" @update:model-value="refresh" />
+    </template>
   </section>
 </template>
 
 <style scoped>
 .local-approval { display: grid; gap: 12px; min-inline-size: 0; }
-.local-approval__filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 180px) minmax(120px, 180px); gap: 10px; }
+.local-approval__filters { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(120px, 180px)); gap: 10px; }
 .local-approval__row { display: grid; gap: 6px; padding-block: 14px; border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); min-inline-size: 0; }
 .local-approval__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-inline-size: 0; }
 .local-approval__head strong { min-inline-size: 0; overflow-wrap: anywhere; }
@@ -148,5 +183,19 @@ defineExpose({ refresh })
 @media (max-width: 600px) {
   .local-approval__filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .local-approval__filters > :first-child { grid-column: 1 / -1; }
+}
+.version-summary { display: grid; gap: 8px; }
+.version-summary > p { margin: 0; }
+.version-summary__group { border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block: 12px; }
+.version-summary__group header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.version-summary__group header span, .version-summary__group li span:last-child { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
+.version-summary__group dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.version-summary__group dl div { min-width: 0; }
+.version-summary__group dt { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); font-size: .8rem; }
+.version-summary__group dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.version-summary__group ul { list-style: none; padding: 0; margin: 0; }
+.version-summary__group li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding-block: 3px; }
+@media (max-width: 600px) {
+  .version-summary__group dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

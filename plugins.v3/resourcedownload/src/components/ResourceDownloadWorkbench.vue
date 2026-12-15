@@ -486,7 +486,7 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
       <div class="resourcedownload-page__identity">
         <VIcon icon="mdi-sync" color="primary" size="28" />
         <div>
-          <h1>站点资源下载</h1>
+          <h1>资源优选</h1>
           <p>多站点任务独立调度与托管</p>
         </div>
       </div>
@@ -1113,7 +1113,7 @@ defineExpose({ loadStatus, refreshAll, loading, saving })
           </VAlert>
           <VTabs v-model="approvalTab" density="compact">
             <VTab value="requests">本机下载申请</VTab>
-            <VTab value="records">本机下载记录</VTab>
+            <VTab value="versions">资源版本汇总</VTab>
           </VTabs>
           <div class="channel-dedup__tab-content">
           <LocalApprovalPanel v-if="channelDedupDialog"

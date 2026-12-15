@@ -117,3 +117,58 @@ export function rejectionSummaries(row) {
   }
   return summaries
 }
+
+export function resourceVersionGroups(items) {
+  const groups = new Map()
+  for (const row of items || []) {
+    if (row.media_type !== 'tv' || !Number.isInteger(row.season)
+        || !['reserved', 'queued', 'adding', 'awaiting_start', 'completed'].includes(row.state)) continue
+    const key = JSON.stringify([
+      row.media_source, row.media_id || row.tmdb_id, row.season,
+      row.priority_group || '未归组', row.priority_order ?? 'unknown',
+    ])
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key, title: row.media_title || row.title || '未知剧集',
+        media_category: row.media_category || '类别未知',
+        season: row.season, priority_group: row.priority_group || '未归组',
+        priority_level: Number.isInteger(row.priority_level) ? row.priority_level : null,
+        episodes: new Set(), active: new Set(), completed: new Set(), records: [],
+      })
+    }
+    const group = groups.get(key)
+    group.records.push(row)
+    for (const episode of row.episodes || []) {
+      if (!Number.isInteger(episode)) continue
+      group.episodes.add(episode)
+      if (['reserved', 'queued', 'adding', 'awaiting_start'].includes(row.state)) group.active.add(episode)
+      if (row.state === 'completed') group.completed.add(episode)
+    }
+  }
+  return [...groups.values()].map(group => {
+    const episodes = [...group.episodes].sort((a, b) => a - b)
+    const highest = episodes.at(-1) || 0
+    const gaps = Array.from({ length: highest }, (_, index) => index + 1)
+      .filter(episode => !group.episodes.has(episode))
+    const ranges = values => {
+      const sorted = [...values].sort((a, b) => a - b)
+      const parts = []
+      for (const value of sorted) {
+        const last = parts.at(-1)
+        if (last && value === last[1] + 1) last[1] = value
+        else parts.push([value, value])
+      }
+      return parts.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join(', ')
+    }
+    return {
+      ...group,
+      episodes: ranges(episodes),
+      active_episodes: ranges(group.active),
+      completed_episodes: ranges(group.completed),
+      gaps: ranges(gaps),
+      latest_episode: highest,
+      records: group.records.sort((a, b) => Number(b.updated || 0) - Number(a.updated || 0)),
+    }
+  }).sort((a, b) => a.title.localeCompare(b.title, 'zh-CN')
+    || a.season - b.season || (b.priority_level || 0) - (a.priority_level || 0))
+}

@@ -296,10 +296,10 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
     多站点独立任务刷流插件
     """
 
-    plugin_name = "站点资源下载"
+    plugin_name = "资源优选"
     plugin_desc = "多站点独立下载任务，使用本机规则和资源记录进行审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.6"
+    plugin_version = "1.0.7"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourcedownload_"
@@ -573,7 +573,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         return [
             {
                 "nav_key": "main",
-                "title": "站点资源下载",
+                "title": "资源优选",
                 "icon": "mdi-sync",
                 "section": "organize",
                 "permission": "manage",
@@ -588,6 +588,8 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
              "auth": "bear", "summary": "获取本机审批与资源记录状态"},
             {"path": "/local-approval/records", "endpoint": self.get_local_approval_records, "methods": ["GET"],
              "auth": "bear", "summary": "搜索筛选本机申请与下载记录"},
+            {"path": "/local-approval/versions", "endpoint": self.get_local_resource_versions, "methods": ["GET"],
+             "auth": "bear", "summary": "获取本机资源版本汇总"},
             {"path": "/local-approval/reconcile", "endpoint": self.request_local_approval_reconcile, "methods": ["POST"],
              "auth": "bear", "summary": "核验本机未完成申请"},
             {"path": "/local-approval/release-confirm", "endpoint": self.confirm_local_approval_release, "methods": ["POST"],
@@ -714,7 +716,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         return (
             {"cols": 12, "sm": 6, "md": 6},
             {
-                "title": "站点资源下载",
+                "title": "资源优选",
                 "subtitle": "多任务运行概览",
                 "refresh": 30,
                 "border": True,
@@ -3695,6 +3697,19 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         if deferred and not files:
             logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：无法读取本地审批所需的种子文件清单")
             return None
+        missing_tier_paths = set()
+        if (task.recent_episodes_only and self._local_approval_participates(task)
+                and getattr(self, "_channel_dedup_priority_groups", {})):
+            priority_preselection = self._priority_rule_file_selection(
+                files, torrent, task, title_description=torrent.description or "",
+            )
+            if priority_preselection:
+                preflight_candidates, _ = self._local_approval_candidates(
+                    torrent_content, torrent.title, task, priority_preselection,
+                    " ".join([torrent.description or "", *(torrent.labels or [])]),
+                    pending_source, candidate_overrides,
+                )
+                missing_tier_paths = self._confirmed_missing_priority_paths(preflight_candidates, files)
         recent_selection = identity_preselection
         if task.recent_episodes_only and not (manual_path and manual_recent_screened):
             recent_selection = self._recent_episode_file_selection(
@@ -3707,11 +3722,14 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
                 only_path=manual_path,
                 title_description=torrent.description or "",
                 eligible_paths=None,
+                bypass_paths=missing_tier_paths,
             )
             if recent_selection and prevalidated_recent_paths is not None:
                 recent_selection = {
                     **recent_selection,
-                    "accepted": set(recent_selection.get("accepted") or []) & set(prevalidated_recent_paths),
+                    "accepted": (
+                        set(recent_selection.get("accepted") or []) & set(prevalidated_recent_paths)
+                    ) | set(missing_tier_paths),
                 }
             if not recent_selection:
                 if manual_path:
@@ -6135,6 +6153,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         allowed = {path.replace("\\", "/") for path in accepted_paths or []}
         constrained = accepted_paths is not None
         accepted, priorities = set(), {}
+        recognized = {}
         title_cache, group_cache = {}, {}
         for item in files:
             path = str(item.get("path") or "").replace("\\", "/")
@@ -6148,6 +6167,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
                     title_hint_description=title_description,
                     title_cache=title_cache,
                 )
+            recognized[path] = recognition
             _meta, media, _season, _episodes, reason = recognition
             if reason or not media:
                 logger.info(
@@ -6193,7 +6213,10 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
                 "没有文件命中所选 MoviePilot 优先级规则组"
             )
             return None
-        return {"accepted": accepted, "priority_by_path": priorities}
+        return {
+            "accepted": accepted, "priority_by_path": priorities,
+            "mp_files": recognized if self._local_approval_participates(task) else {},
+        }
 
     def _local_approval_detail_specs(self, torrent, files, selection, spec_hint, overrides=None):
         fields = {"fps", "codec"}.intersection(self._channel_dedup_attributes)
@@ -6311,6 +6334,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         only_path: Optional[str] = None,
         title_description: str = "",
         eligible_paths: Optional[Set[str]] = None,
+        bypass_paths: Optional[Set[str]] = None,
     ) -> Optional[dict]:
         """预检种子内视频，返回符合近期播出规则的文件路径及其名称。"""
         if not isinstance(torrent_content, bytes):
@@ -6325,11 +6349,20 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         video_paths = [path for path in paths if self._video_file(path)
                        and (only_path is None or path.replace("\\", "/") == only_path)
                        and (eligible_paths is None or path in eligible_paths)]
+        bypass = {
+            path.replace("\\", "/") for path in (bypass_paths or set())
+            if only_path is None or path.replace("\\", "/") == only_path
+        }
+        accepted = [path for path in video_paths if path.replace("\\", "/") in bypass]
+        checked_paths = [path for path in video_paths if path.replace("\\", "/") not in bypass]
+        video_paths = checked_paths
         if not video_paths:
+            if accepted:
+                logger.info(f"最近播出剧集规则跳过 {title}：{len(accepted)} 个文件确认包含本机规则档位缺失集")
+                return {"accepted": set(accepted), "videos": set(accepted), "rejections": {}}
             logger.info(f"最近播出剧集规则排除 {title}：种子内没有可识别的视频文件")
             return None
         today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-        accepted = []
         rejected_paths = {}
         season_candidates: Dict[tuple, list] = {}
         douban_date_cache: Dict[Tuple[str, int], Dict[int, Optional[str]]] = {}
@@ -6598,7 +6631,11 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
                     "accepted": set(), "videos": set(video_paths), "rejections": rejected_paths,
                 }
             return None
-        selection = {"accepted": set(accepted), "videos": set(video_paths), "rejections": rejected_paths}
+        selection = {
+            "accepted": set(accepted),
+            "videos": set(video_paths) | {path for path in paths if path.replace("\\", "/") in bypass},
+            "rejections": rejected_paths,
+        }
         if shared:
             selection["mp_files"] = {path: recognized_files[path] for path in accepted if path in recognized_files}
         return selection
