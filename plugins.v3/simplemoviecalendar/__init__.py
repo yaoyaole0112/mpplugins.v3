@@ -16,18 +16,18 @@ from app.sdk.logging import logger
 from app.sdk.media import MediaInfo as DomainMediaInfo
 from app.sdk.plugin import _PluginBase
 
-from .auto_subscribe import streaming_movies_due, subscribe_movie
+from .auto_subscribe import online_movies_due, subscribe_movie
 from .calendar import BEIJING, SOURCE, CalendarCache, beijing_today, fetch_snapshot, media_payload, records
 from .ui import calendar_nodes, config_form, dashboard_nodes, filter_ui
 
 
 class SimpleMovieCalendar(_PluginBase):
-    """Browse the public calendar and optionally subscribe to today's streaming releases."""
+    """Browse the public calendar and optionally subscribe to today's online releases."""
 
     plugin_name = '简单观影日历'
-    plugin_desc = '查看电影发行排期，并可按 MoviePilot 原生规则自动订阅当天平台上线的电影。'
+    plugin_desc = '查看电影发行排期，并可按 MoviePilot 原生规则自动订阅当天数字发行或平台上线的电影。'
     plugin_icon = 'https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/SimpleMovieCalendar.png'
-    plugin_version = "0.2.1"
+    plugin_version = "0.2.2"
     plugin_author = '随风飞翔'
     author_url = 'https://ys.chenhao.net/'
     plugin_config_prefix = 'simplemoviecalendar_'
@@ -161,7 +161,7 @@ class SimpleMovieCalendar(_PluginBase):
             state = self.get_data('auto_subscribe_v1')
             entries = state.get('handled') if isinstance(state, dict) and state.get('day') == day else None
             handled = {entry for entry in entries if isinstance(entry, str)} if isinstance(entries, list) else set()
-            for movie in streaming_movies_due(view['snapshot'], now):
+            for movie in online_movies_due(view['snapshot'], now):
                 movie_id = movie['id']
                 if movie_id in handled:
                     continue

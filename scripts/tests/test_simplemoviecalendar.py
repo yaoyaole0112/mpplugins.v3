@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from app.schemas.types import MediaSource, MediaType
 
 from simplemoviecalendar import SimpleMovieCalendar
-from simplemoviecalendar.auto_subscribe import streaming_movies_due, subscribe_movie
+from simplemoviecalendar.auto_subscribe import online_movies_due, subscribe_movie
 
 
 DAY = '2026-12-12'
@@ -30,13 +30,13 @@ class StreamingEligibilityTest(unittest.TestCase):
                     release('unknown_zone', time='09:00', timezone='Invalid/Zone'),
                     release('invalid_time', time='25:00'),
                     release('cross_zone', date='2026-12-11', time='17:00', timezone='America/Los_Angeles')]
-        self.assertEqual([m['id'] for m in streaming_movies_due({'movies': movies, 'releases': releases}, NOW)],
-                         ['film', 'cross_zone'])
+        self.assertEqual([m['id'] for m in online_movies_due({'movies': movies, 'releases': releases}, NOW)],
+                         ['film', 'digital', 'cross_zone'])
 
     def test_beijing_midnight_uses_the_next_day(self):
         snapshot = {'movies': [MOVIE], 'releases': [release()]}
-        self.assertEqual(streaming_movies_due(snapshot, NOW.replace(day=11, hour=16, minute=0)), [MOVIE])
-        self.assertEqual(streaming_movies_due(snapshot, NOW.replace(day=11, hour=15, minute=59)), [])
+        self.assertEqual(online_movies_due(snapshot, NOW.replace(day=11, hour=16, minute=0)), [MOVIE])
+        self.assertEqual(online_movies_due(snapshot, NOW.replace(day=11, hour=15, minute=59)), [])
 
 
 class HostHandoffTest(unittest.TestCase):

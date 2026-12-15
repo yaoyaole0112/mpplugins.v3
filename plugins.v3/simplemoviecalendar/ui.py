@@ -436,8 +436,8 @@ def config_form() -> tuple[list[dict], dict]:
             ]),
         ]),
         _node('VSwitch', props={
-            'model': 'auto_subscribe', 'label': '自动订阅今日平台上线的电影',
-            'hint': '仅处理“平台上线”排期；数字发行和实体盘不会自动订阅。',
+            'model': 'auto_subscribe', 'label': '自动订阅今日上线的电影',
+            'hint': '处理当天的“数字发行”和“平台上线”排期；实体盘不会自动订阅。',
             'persistent-hint': True, 'class': 'mb-4',
         }),
         _node('VTextField', props={

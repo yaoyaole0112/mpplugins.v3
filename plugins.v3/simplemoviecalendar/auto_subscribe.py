@@ -1,4 +1,4 @@
-"""Select due streaming releases and hand them to the host subscription chain."""
+"""Select due digital or streaming releases and hand them to the host subscription chain."""
 from __future__ import annotations
 
 import re
@@ -10,8 +10,8 @@ from app.schemas.types import MediaSource, MediaType
 from .calendar import BEIJING, _text, _valid_day
 
 
-def _streaming_due(release: dict, now: datetime) -> bool:
-    if release.get('kind') != 'streaming' or not _valid_day(release):
+def _online_release_due(release: dict, now: datetime) -> bool:
+    if release.get('kind') not in {'digital', 'streaming'} or not _valid_day(release):
         return False
     clock = release.get('time')
     if clock in (None, ''):
@@ -27,10 +27,10 @@ def _streaming_due(release: dict, now: datetime) -> bool:
     return local.date() == now.date() and local <= now
 
 
-def streaming_movies_due(snapshot: dict, now: datetime) -> list[dict]:
-    """Match visible movies whose streaming start is due on the current Beijing day."""
+def online_movies_due(snapshot: dict, now: datetime) -> list[dict]:
+    """Match visible movies whose digital or streaming release is due today in Beijing."""
     now = now.astimezone(BEIJING)
-    due = {r['movie_id'] for r in snapshot['releases'] if _streaming_due(r, now)}
+    due = {r['movie_id'] for r in snapshot['releases'] if _online_release_due(r, now)}
     return [movie for movie in snapshot['movies'] if not movie.get('hidden') and movie['id'] in due]
 
 
