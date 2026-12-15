@@ -4,7 +4,7 @@
 
 ## 安装与启用
 
-将 `https://github.com/yaoyaole0112/mpplugins.v3` 加入插件市场，从该来源安装或切换到「简单观影日历」`0.2.0`。然后在「我的插件」打开设置，开启「启用简单观影日历」并保存。
+将 `https://github.com/yaoyaole0112/mpplugins.v3` 加入插件市场，从该来源安装或切换到「简单观影日历」`0.2.1`。然后在「我的插件」打开设置，开启「启用简单观影日历」并保存。
 
 ## 查看排期
 
@@ -29,4 +29,4 @@
 
 源自 [jxxghp/MoviePilot-Plugins 的 SimpleMovieCalendar 0.1.10](https://github.com/jxxghp/MoviePilot-Plugins/tree/ed70ca355334a51c8dd08389bf10a7ef39ef09b9/plugins.v3/simplemoviecalendar)，原作者随风飞翔。本目录沿用上游 [GPL-3.0](LICENSE)。
 
-此分支于 2026-12-12 新增自动订阅模块、调度任务及配置项，版本更新为 0.2.0。
+此分支于 2026-12-12 新增自动订阅模块、调度任务及配置项，版本更新为 0.2.0；2026-12-15 调整设置页布局并明确自动订阅支持范围，更新至 0.2.1。

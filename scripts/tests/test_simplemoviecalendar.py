@@ -163,9 +163,24 @@ class SchedulingTest(unittest.TestCase):
         form, defaults = plugin.get_form()
         self.assertFalse(defaults['auto_subscribe'])
         self.assertEqual(defaults['auto_subscribe_minutes'], 60)
-        models = [node.get('props', {}).get('model') for node in form[0]['content']]
+        def walk(nodes):
+            for node in nodes:
+                yield node
+                yield from walk(node.get('content') or [])
+
+        controls = list(walk(form))
+        models = [node.get('props', {}).get('model') for node in controls]
         self.assertIn('auto_subscribe', models)
         self.assertIn('auto_subscribe_minutes', models)
+        self.assertTrue(any(
+            node['component'] == 'VRow'
+            and {'cols': 12, 'md': 6} in [child.get('props') for child in node.get('content', [])]
+            for node in controls
+        ))
+        self.assertTrue(all(
+            node.get('props', {}).get('class') for node in controls
+            if node['component'] == 'VTextField'
+        ))
 
 
 if __name__ == '__main__':

@@ -416,14 +416,37 @@ def config_form() -> tuple[list[dict], dict]:
     defaults = {'enabled': True, 'refresh_minutes': 30, 'dashboard_count': 6,
                 'auto_subscribe': False, 'auto_subscribe_minutes': 60}
     controls = [
-        _node('VSwitch', props={'model': 'enabled', 'label': '启用简单观影日历'}),
-        _node('VTextField', props={'model': 'refresh_minutes', 'label': '数据更新间隔（分钟，5–360）', 'type': 'number', 'min': 5, 'max': 360}),
-        _node('VTextField', props={'model': 'dashboard_count', 'label': '仪表板影片数量（1–20）', 'type': 'number', 'min': 1, 'max': 20}),
-        _node('VSwitch', props={'model': 'auto_subscribe', 'label': '自动订阅今日平台上线的电影',
-                               'hint': '开启后自动添加当天所有符合排期的电影，搜索与下载沿用 MP 电影订阅规则。',
-                               'persistent-hint': True}),
-        _node('VTextField', props={'model': 'auto_subscribe_minutes', 'label': '上线排期扫描间隔（分钟，5–360）',
-                                 'type': 'number', 'min': 5, 'max': 360}),
-        _node('VAlert', '探索来源随插件启用。仪表板组件需在 MP 的仪表板设置中手动添加。', {'type': 'info', 'variant': 'tonal'}),
+        _node('VSwitch', props={
+            'model': 'enabled', 'label': '启用简单观影日历', 'class': 'mb-3',
+        }),
+        _node('VRow', props={'class': 'mb-2'}, content=[
+            _node('VCol', props={'cols': 12, 'md': 6}, content=[
+                _node('VTextField', props={
+                    'model': 'refresh_minutes', 'label': '数据更新间隔（分钟，5–360）',
+                    'type': 'number', 'min': 5, 'max': 360, 'variant': 'outlined',
+                    'density': 'comfortable', 'hide-details': 'auto', 'class': 'mb-3',
+                }),
+            ]),
+            _node('VCol', props={'cols': 12, 'md': 6}, content=[
+                _node('VTextField', props={
+                    'model': 'dashboard_count', 'label': '仪表板影片数量（1–20）',
+                    'type': 'number', 'min': 1, 'max': 20, 'variant': 'outlined',
+                    'density': 'comfortable', 'hide-details': 'auto', 'class': 'mb-3',
+                }),
+            ]),
+        ]),
+        _node('VSwitch', props={
+            'model': 'auto_subscribe', 'label': '自动订阅今日平台上线的电影',
+            'hint': '仅处理“平台上线”排期；数字发行和实体盘不会自动订阅。',
+            'persistent-hint': True, 'class': 'mb-4',
+        }),
+        _node('VTextField', props={
+            'model': 'auto_subscribe_minutes', 'label': '上线排期扫描间隔（分钟，5–360）',
+            'type': 'number', 'min': 5, 'max': 360, 'variant': 'outlined',
+            'density': 'comfortable', 'hide-details': 'auto', 'class': 'mb-4',
+        }),
+        _node('VAlert', '探索来源随插件启用。仪表板组件需在 MP 的仪表板设置中手动添加。', {
+            'type': 'info', 'variant': 'tonal', 'class': 'mt-2',
+        }),
     ]
-    return [_node('VForm', content=controls)], defaults
+    return [_node('VForm', props={'class': 'pa-2'}, content=controls)], defaults

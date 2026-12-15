@@ -3,7 +3,7 @@
     "name": "简单观影日历",
     "description": "查看电影发行排期，并可按 MoviePilot 原生规则自动订阅当天平台上线的电影。",
     "labels": "影视,日历,探索,仪表盘,订阅",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/SimpleMovieCalendar.png",
     "author": "随风飞翔",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -12,6 +12,7 @@
     "system_version": ">=3.3.3,<4",
     "level": 1,
     "history": {
+      "v0.2.1": "修复设置页字段拥挤：常规数字设置改为响应式双列，增加控件间距，并明确自动订阅仅处理平台上线排期。",
       "v0.2.0": "新增默认关闭的今日平台上线自动订阅及扫描间隔，沿用 MoviePilot 电影订阅和下载规则。",
       "v0.1.10": "移植上游版本，保留插件详情、探索和仪表板。"
     }

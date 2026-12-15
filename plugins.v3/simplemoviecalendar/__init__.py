@@ -27,7 +27,7 @@ class SimpleMovieCalendar(_PluginBase):
     plugin_name = '简单观影日历'
     plugin_desc = '查看电影发行排期，并可按 MoviePilot 原生规则自动订阅当天平台上线的电影。'
     plugin_icon = 'https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/SimpleMovieCalendar.png'
-    plugin_version = "0.2.0"
+    plugin_version = "0.2.1"
     plugin_author = '随风飞翔'
     author_url = 'https://ys.chenhao.net/'
     plugin_config_prefix = 'simplemoviecalendar_'
