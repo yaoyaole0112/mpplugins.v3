@@ -20,7 +20,7 @@ const _hoisted_10$2 = { class: "editor-section" };
 const _hoisted_11$2 = { class: "editor-section" };
 const _hoisted_12$2 = { class: "editor-section" };
 const _hoisted_13$2 = { class: "editor-section" };
-const _hoisted_14$1 = { class: "editor-section__head" };
+const _hoisted_14$2 = { class: "editor-section__head" };
 const _hoisted_15$1 = { class: "text-subtitle-1 font-weight-medium" };
 const _hoisted_16$1 = { class: "text-body-2 text-medium-emphasis" };
 const _hoisted_17$1 = { class: "editor-section" };
@@ -849,7 +849,7 @@ return (_ctx, _cache) => {
                       _createVNode$3(_component_VWindowItem, { value: "delete" }, {
                         default: _withCtx$2(() => [
                           _createElementVNode$3("section", _hoisted_13$2, [
-                            _createElementVNode$3("header", _hoisted_14$1, [
+                            _createElementVNode$3("header", _hoisted_14$2, [
                               _createElementVNode$3("div", null, [
                                 _createElementVNode$3("div", _hoisted_15$1, _toDisplayString$3(__props.globalDynamicDelete ? '全局删种托管' : '删除模式'), 1),
                                 _createElementVNode$3("div", _hoisted_16$1, _toDisplayString$3(__props.globalDynamicDelete ? '选择此任务是否参加全局阈值兜底淘汰' : '动态模式会在超过体积阈值后按现有算法托管删种'), 1)
@@ -1265,8 +1265,19 @@ function uniqueMediaValues(row, key, format = value => value) {
   return [...new Set(values.map(format))].filter(Boolean).join('、')
 }
 
+function requestMediaCategory(row) {
+  return uniqueMediaValues(row, 'media_category')
+}
+
 function requestPriorityLevels(row) {
   return uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '')
+}
+
+function requestError(row) {
+  const error = row.error || '';
+  const releaseReason = row.release_reason || '';
+  if (!releaseReason || !error.startsWith(releaseReason)) return error
+  return error.slice(releaseReason.length).replace(/^[;；,，\s]+/, '')
 }
 
 function requestMediaSummaries(row) {
@@ -1318,13 +1329,12 @@ function rejectionSummaries(row) {
     const status = reason === '同规格已占位或已完成'
       ? ['reserved', 'queued'].includes(item.state) ? '命中记录：正在下载' : '命中记录：已完成'
       : '';
-    if (!reason && !item.owner) continue
+    if (!reason) continue
     const key = JSON.stringify([status, reason]);
-    if (!reasons.has(key)) reasons.set(key, { status, reason, owners: new Set() });
-    if (item.owner) reasons.get(key).owners.add(item.owner);
+    if (!reasons.has(key)) reasons.set(key, { status, reason });
   }
-  const summaries = [...reasons.values()].map(({ status, reason, owners }) =>
-    [status, owners.size ? `下载方：${[...owners].join('、')}` : '', reason && !status ? reason : '']
+  const summaries = [...reasons.values()].map(({ status, reason }) =>
+    [status, reason && !status ? reason : '']
       .filter(Boolean).join(' · '));
   if (row.phase === 'rejected' && row.error && ![...reasons.values()].some(item => item.reason)) {
     summaries.push(row.error);
@@ -1349,17 +1359,18 @@ const _hoisted_5$1 = { class: "local-approval__head" };
 const _hoisted_6$1 = { class: "local-approval__state" };
 const _hoisted_7$1 = { class: "local-approval__meta" };
 const _hoisted_8$1 = { key: 0 };
-const _hoisted_9$1 = {
+const _hoisted_9$1 = { key: 1 };
+const _hoisted_10$1 = {
   key: 0,
   class: "local-approval__meta"
 };
-const _hoisted_10$1 = {
+const _hoisted_11$1 = {
   key: 1,
   class: "local-approval__error"
 };
-const _hoisted_11$1 = { class: "local-approval__head" };
-const _hoisted_12$1 = { class: "local-approval__state" };
-const _hoisted_13$1 = { class: "local-approval__meta" };
+const _hoisted_12$1 = { class: "local-approval__head" };
+const _hoisted_13$1 = { class: "local-approval__state" };
+const _hoisted_14$1 = { class: "local-approval__meta" };
 
 const {computed: computed$1,onMounted: onMounted$1,ref: ref$1,watch: watch$1} = await importShared('vue');
 
@@ -1522,13 +1533,16 @@ return (_ctx, _cache) => {
                 _createTextVNode$1(_toDisplayString$1(timestamp(row.created)) + " · " + _toDisplayString$1(row.site_name || '站点未知') + " ", 1),
                 (_unref$1(requestPriorityLevels)(row))
                   ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_8$1, " · " + _toDisplayString$1(_unref$1(requestPriorityLevels)(row)), 1))
+                  : _createCommentVNode$1("", true),
+                (_unref$1(requestMediaCategory)(row))
+                  ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_9$1, " · " + _toDisplayString$1(_unref$1(requestMediaCategory)(row)), 1))
                   : _createCommentVNode$1("", true)
               ]),
               (row.release_reason)
-                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_9$1, "释放原因：" + _toDisplayString$1(row.release_reason), 1))
+                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_10$1, "释放原因：" + _toDisplayString$1(row.release_reason), 1))
                 : _createCommentVNode$1("", true),
-              (row.error)
-                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_10$1, _toDisplayString$1(row.error), 1))
+              (_unref$1(requestError)(row))
+                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_11$1, _toDisplayString$1(_unref$1(requestError)(row)), 1))
                 : _createCommentVNode$1("", true),
               (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(row.rejectionSummaries, (reason, index) => {
                 return (_openBlock$1(), _createElementBlock$1("p", {
@@ -1539,11 +1553,11 @@ return (_ctx, _cache) => {
               _createElementVNode$1("small", null, "申请 " + _toDisplayString$1(row.request_id), 1)
             ], 64))
           : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 1 }, [
-              _createElementVNode$1("div", _hoisted_11$1, [
+              _createElementVNode$1("div", _hoisted_12$1, [
                 _createElementVNode$1("strong", null, _toDisplayString$1(row.media_title || row.title), 1),
-                _createElementVNode$1("span", _hoisted_12$1, _toDisplayString$1(phaseNames[row.state] || row.state), 1)
+                _createElementVNode$1("span", _hoisted_13$1, _toDisplayString$1(phaseNames[row.state] || row.state), 1)
               ]),
-              _createElementVNode$1("p", _hoisted_13$1, _toDisplayString$1(timestamp(row.created)) + " · " + _toDisplayString$1(row.site_name || '站点未知') + " · " + _toDisplayString$1(row.specs?.resolution || '规格未知') + " · " + _toDisplayString$1(row.label || '本机'), 1),
+              _createElementVNode$1("p", _hoisted_14$1, _toDisplayString$1(timestamp(row.created)) + " · " + _toDisplayString$1(row.site_name || '站点未知') + " · " + _toDisplayString$1(row.specs?.resolution || '规格未知') + " · " + _toDisplayString$1(row.label || '本机'), 1),
               _createElementVNode$1("small", null, "记录 " + _toDisplayString$1(row.id), 1)
             ], 64))
       ]))
@@ -1561,7 +1575,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const LocalApprovalPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-3672d66c"]]);
+const LocalApprovalPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-5a8b714f"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  claimLinkSummary, episodeLabel, releaseDetails, requestMediaCategory, requestMediaSummaries,
+  claimLinkSummary, episodeLabel, releaseDetails, requestError, requestMediaCategory, requestMediaSummaries,
   requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
 } from '../src/localApprovalDisplay.js'
 import { normalizeSettings } from '../src/utils.js'
@@ -38,6 +38,7 @@ test('request summaries retain identity and selected specs without display-only 
   assert(!requestMediaSummaries({ files: [row] })[0].includes('国产剧'))
   assert.equal(requestMediaCategory({ files: [row] }), '国产剧')
   assert.equal(requestPriorityLevels({ files: [row] }), 'P2')
+  assert.match(`${requestPriorityLevels({ files: [row] })} · ${requestMediaCategory({ files: [row] })}`, /^P2 · 国产剧$/)
 })
 
 test('six physical files show real range and total size', () => {
@@ -85,6 +86,17 @@ test('linked claims show first distinct ID and total only when multiple', () => 
   assert.equal(claimLinkSummary({ claim_links: ['first', 'b', 'c', 'd', 'e', 'b'] }), 'first 等5个')
   assert.equal(claimLinkSummary({ claim_links: ['first', 'first'] }), 'first')
   assert.equal(claimLinkSummary({}), '')
+})
+
+test('release reason is not repeated in the red error summary', () => {
+  const reason = '观察 10.1 分钟，平均下载速度 0.0 KiB/s，低于阈值 100 KiB/s'
+  assert.equal(requestError({ release_reason: reason, error: `${reason}；下载任务已移除但数据保留` }),
+    '下载任务已移除但数据保留')
+  assert.equal(requestError({
+    release_reason: '高优先级资源已完成，低优先级任务已移除；已下载数据保留',
+    error: '高优先级资源已完成，低优先级任务已移除；已下载数据保留',
+  }), '')
+  assert.equal(requestError({ error: '单独的错误信息' }), '单独的错误信息')
 })
 
 test('global settings hide fixed dedup policy controls and pause status polling while open', async () => {
@@ -191,7 +203,7 @@ test('same owner and duplicate reason collapse into one line without claim IDs',
   const rows = rejectionSummaries({ rejected: Array.from({ length: 6 }, (_, index) => ({
     reason: '同规格已占位或已完成', owner: '设备B', state: 'completed', claim: `claim-${index}`,
   })) })
-  assert.deepEqual(rows, ['命中记录：已完成 · 下载方：设备B'])
+  assert.deepEqual(rows, ['命中记录：已完成'])
 })
 
 test('multiple owners are preserved in a single reason line', () => {
@@ -199,7 +211,7 @@ test('multiple owners are preserved in a single reason line', () => {
     { reason: '同规格已占位或已完成', owner: '设备B' },
     { reason: '同规格已占位或已完成', owner: '设备A' },
     { reason: '同规格已占位或已完成', owner: '设备B' },
-  ] }), ['命中记录：已完成 · 下载方：设备B、设备A'])
+  ] }), ['命中记录：已完成'])
 })
 
 test('in-progress conflicts are distinguished from completed downloads', () => {
@@ -207,13 +219,13 @@ test('in-progress conflicts are distinguished from completed downloads', () => {
     { reason: '同规格已占位或已完成', owner: '设备A', state: 'queued' },
     { reason: '同规格已占位或已完成', owner: '设备B', state: 'reserved' },
     { reason: '同规格已占位或已完成', owner: '设备C', state: 'completed' },
-  ] }), ['命中记录：正在下载 · 下载方：设备A、设备B', '命中记录：已完成 · 下载方：设备C'])
+  ] }), ['命中记录：正在下载', '命中记录：已完成'])
 })
 
 test('filtered request distinguishes its own rejection from another downloader match', () => {
   assert.deepEqual(rejectionSummaries({ phase: 'rejected', rejected: [
     { reason: '同规格已占位或已完成', owner: '边城旧事', state: 'queued' },
-  ] }), ['命中记录：正在下载 · 下载方：边城旧事'])
+  ] }), ['命中记录：正在下载'])
 })
 
 test('distinct non-duplicate rejection reasons remain visible', () => {
@@ -239,4 +251,6 @@ test('empty legacy records remain displayable', () => {
 test('released applications render their persisted local release reason', async () => {
   const source = await readFile(new URL('../src/components/LocalApprovalPanel.vue', import.meta.url), 'utf8')
   assert.match(source, /释放原因：\{\{ row\.release_reason/)
+  assert.match(source, /requestError\(row\)/)
+  assert.match(source, /requestMediaCategory\(row\)/)
 })

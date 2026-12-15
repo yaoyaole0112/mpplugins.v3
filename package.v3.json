@@ -242,7 +242,7 @@
     "name": "站点资源下载",
     "description": "独立站点刷流插件，各实例使用本机资源账本、MoviePilot 优先级规则和身份绑定进行本地审批，不共享资源数据。",
     "labels": "站点下载,资源去重,本地审批",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "icon": "https://raw.githubusercontent.com/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -251,6 +251,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.6": "启动前核验复用 MoviePilot 优先级历史重评，避免旧档位完成记录误拦截更高档候选，并返回具体冲突原因；本机申请记录补充媒体类别，隐藏下载方标签，释放原因不再与错误摘要重复显示。",
       "v1.0.5": "修复全局设置中 MoviePilot 优先级规则组被隐藏模板包裹而无法显示的问题；可见并可配置规则组与仲裁模式。",
       "v1.0.4": "本地审批缺帧率或编码时，从单视频种子的站点详情页 MediaInfo 补查，不覆盖已识别规格或将单文件规格套用于整包；支持识别 H.266/VVC。",
       "v1.0.3": "资源审批历史改为按 request_id 增量持久化，只写新增或变更记录；迁移时校验历史数据并生成备份，支持回滚，避免重启时清空或重写全部审批历史。",

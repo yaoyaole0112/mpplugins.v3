@@ -5,13 +5,14 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from resourcedownload import ResourceDownload
 from resourcedownload.record_search import (
     matches_owner, matches_record, matches_media_type, record_display_title, record_page,
 )
 from resourcedownload.local_resource_store import LocalResourceStore
+from resourcedownload.local_approval_protocol import LocalApprovalError
 
 
 class RecordSearchTests(unittest.TestCase):
@@ -436,6 +437,83 @@ class StoreSearchTests(unittest.TestCase):
             db.execute("UPDATE claims SET media_title='其他共享组' WHERE group_id='other'")
             db.execute("UPDATE claims SET media_title='最新中文名称' WHERE id='124'")
         self.assertEqual(self.store.media_titles(), {("tv", 123): "最新中文名称"})
+
+    def test_start_verification_allows_higher_priority_tier_after_lower_tier_completed(self):
+        store = LocalResourceStore(
+            Path(self.temp.name) / "priority-store.sqlite3", "priority",
+            ["resolution", "effects"], 5,
+            priority_groups={"国产剧": "国产剧规则"},
+            priority_group_fingerprints={"国产剧规则": "a" * 64},
+            priority_modes={"国产剧规则": "strict_upgrade"},
+        )
+        with store.connect() as db:
+            for claim, state, order, resolution, fingerprint in (
+                ("a" * 32, "completed", 97, "1080p", "b" * 64),
+                ("b" * 32, "reserved", 99, "2160p", "a" * 64),
+            ):
+                db.execute(
+                    """INSERT INTO claims (
+                        id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,
+                        media_source,media_id,season,episodes,specs,title,media_title,state,
+                        priority_group,priority_order,priority_fingerprint,arbitration_mode,created,updated
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (claim, "priority", 11, "instance", "本机", claim, "f" * 24, "tv", 331822,
+                     "themoviedb", "331822", 1, "[3]", f'{{"resolution":"{resolution}","effects":"SDR"}}',
+                     "Show.S01E03", "加州阳光少女", state, "国产剧规则", order, fingerprint,
+                     "strict_upgrade", time.time(), time.time()),
+                )
+            db.execute(
+                "INSERT INTO priority_evidence VALUES (?,?)",
+                ("a" * 32, '{"media_context":{},"torrent_fields":{},"revision":"old"}'),
+            )
+            with patch(
+                "resourcedownload.local_resource_store.evaluate_priority_context",
+                return_value={
+                    "matched": True, "media_type": "tv", "group": "国产剧规则",
+                    "order": 97, "priority": 4,
+                    "fingerprint": "a" * 64,
+                },
+            ):
+                result = store._update(db, 11, "instance", {
+                    "updates": [{"claim": "b" * 32, "state": "queued"}],
+                })
+        self.assertTrue(result["ok"])
+
+    def test_start_verification_still_blocks_same_or_lower_priority_completed_tier(self):
+        store = LocalResourceStore(
+            Path(self.temp.name) / "priority-block-store.sqlite3", "priority",
+            ["resolution", "effects"], 5,
+            priority_groups={"国产剧": "国产剧规则"},
+            priority_group_fingerprints={"国产剧规则": "a" * 64},
+            priority_modes={"国产剧规则": "strict_upgrade"},
+        )
+        with store.connect() as db:
+            db.execute(
+                """INSERT INTO claims (
+                    id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,
+                    media_source,media_id,season,episodes,specs,title,media_title,state,
+                    priority_group,priority_order,priority_fingerprint,arbitration_mode,created,updated
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("a" * 32, "priority", 11, "instance", "本机", "a" * 32, "f" * 24, "tv", 331822,
+                 "themoviedb", "331822", 1, "[3]", '{"resolution":"2160p","effects":"HDR"}',
+                 "Show.S01E03", "加州阳光少女", "completed", "国产剧规则", 99, "a" * 64,
+                 "strict_upgrade", time.time(), time.time()),
+            )
+            db.execute(
+                """INSERT INTO claims (
+                    id,group_id,sender,instance,label,request_id,file_id,media_type,tmdb_id,
+                    media_source,media_id,season,episodes,specs,title,media_title,state,
+                    priority_group,priority_order,priority_fingerprint,arbitration_mode,created,updated
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("b" * 32, "priority", 11, "instance", "本机", "b" * 32, "e" * 24, "tv", 331822,
+                 "themoviedb", "331822", 1, "[3]", '{"resolution":"2160p","effects":"HDR"}',
+                 "Show.S01E03", "加州阳光少女", "reserved", "国产剧规则", 99, "a" * 64,
+                 "strict_upgrade", time.time(), time.time()),
+            )
+            with self.assertRaisesRegex(LocalApprovalError, "启动前核验发现"):
+                store._update(db, 11, "instance", {
+                    "updates": [{"claim": "b" * 32, "state": "queued"}],
+                })
 
     def test_existing_bilingual_claim_titles_are_searchable_without_updating_the_ledger(self):
         with self.store.connect() as db:

@@ -1202,15 +1202,27 @@ class LocalResourceStore:
             if current == "completed" and target != "completed" or current == "released" and target != "released":
                 raise LocalApprovalError("不能回退已完成或已释放的占位")
             if target == "queued":
-                completed = db.execute(
-                    "SELECT * FROM claims WHERE group_id=? AND media_type=? "
-                    "AND season IS ? AND state='completed' AND id!=?",
-                    (self.group, row["media_type"], row["season"], row["id"])).fetchall()
-                candidate = {**dict(row), "episodes": json.loads(row["episodes"]),
-                             "specs": json.loads(row["specs"])}
-                conflict = find_resource_conflict(candidate, map(display_record, completed), self.policy)
+                candidate = display_record(row)
+                if self.policy.get("priority_groups"):
+                    completed = self._priority_records(
+                        db, candidate, {}, {"remaining": PRIORITY_RECHECK_LIMIT,
+                                            "deadline": time.monotonic() + PRIORITY_RECHECK_SECONDS},
+                    )
+                    completed = (
+                        record for record in completed
+                        if record.get("state") == "completed" and record.get("id") != row["id"]
+                    )
+                else:
+                    rows = db.execute(
+                        "SELECT * FROM claims WHERE group_id=? AND media_type=? "
+                        "AND season IS ? AND state='completed' AND id!=?",
+                        (self.group, row["media_type"], row["season"], row["id"]),
+                    ).fetchall()
+                    completed = map(display_record, rows)
+                conflict = find_resource_conflict(candidate, completed, self.policy)
                 if conflict:
-                    raise LocalApprovalError("启动前核验发现同规格资源已完成，保持暂停，不重复下载")
+                    detail = conflict.get("_match_reason") or "同规格资源已完成"
+                    raise LocalApprovalError(f"启动前核验发现{detail}，保持暂停，不重复下载")
             changes.append((target, time.time(), name, row["id"]))
         db.executemany("UPDATE claims SET state=?, updated=?, "
                        "site_name=CASE WHEN site_name='' THEN ? ELSE site_name END WHERE id=?", changes)

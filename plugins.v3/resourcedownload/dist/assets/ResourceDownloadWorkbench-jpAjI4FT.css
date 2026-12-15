@@ -130,26 +130,26 @@
 }
 }
 
-.local-approval[data-v-3672d66c] { display: grid; gap: 12px; min-inline-size: 0;
+.local-approval[data-v-5a8b714f] { display: grid; gap: 12px; min-inline-size: 0;
 }
-.local-approval__filters[data-v-3672d66c] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 180px) minmax(120px, 180px); gap: 10px;
+.local-approval__filters[data-v-5a8b714f] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 180px) minmax(120px, 180px); gap: 10px;
 }
-.local-approval__row[data-v-3672d66c] { display: grid; gap: 6px; padding-block: 14px; border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); min-inline-size: 0;
+.local-approval__row[data-v-5a8b714f] { display: grid; gap: 6px; padding-block: 14px; border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); min-inline-size: 0;
 }
-.local-approval__head[data-v-3672d66c] { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-inline-size: 0;
+.local-approval__head[data-v-5a8b714f] { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-inline-size: 0;
 }
-.local-approval__head strong[data-v-3672d66c] { min-inline-size: 0; overflow-wrap: anywhere;
+.local-approval__head strong[data-v-5a8b714f] { min-inline-size: 0; overflow-wrap: anywhere;
 }
-.local-approval__state[data-v-3672d66c] { flex: 0 0 auto; color: rgb(var(--v-theme-primary));
+.local-approval__state[data-v-5a8b714f] { flex: 0 0 auto; color: rgb(var(--v-theme-primary));
 }
-.local-approval__meta[data-v-3672d66c], .local-approval small[data-v-3672d66c] { margin: 0; color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); overflow-wrap: anywhere;
+.local-approval__meta[data-v-5a8b714f], .local-approval small[data-v-5a8b714f] { margin: 0; color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); overflow-wrap: anywhere;
 }
-.local-approval__error[data-v-3672d66c] { margin: 0; color: rgb(var(--v-theme-error));
+.local-approval__error[data-v-5a8b714f] { margin: 0; color: rgb(var(--v-theme-error));
 }
 @media (max-width: 600px) {
-.local-approval__filters[data-v-3672d66c] { grid-template-columns: repeat(2, minmax(0, 1fr));
+.local-approval__filters[data-v-5a8b714f] { grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.local-approval__filters[data-v-3672d66c] > :first-child { grid-column: 1 / -1;
+.local-approval__filters[data-v-5a8b714f] > :first-child { grid-column: 1 / -1;
 }
 }
 

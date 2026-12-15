@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import LocalApprovalPagination from './LocalApprovalPagination.vue'
 import { unwrapResponse } from '../utils'
 import {
-  requestMediaSummaries, requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
+  requestError, requestMediaCategory, requestMediaSummaries, requestPriorityLevels,
+  rejectionSummaries, uniqueRequestRows,
 } from '../localApprovalDisplay'
 
 const props = defineProps({
@@ -110,9 +111,10 @@ defineExpose({ refresh })
         <p class="local-approval__meta">
           {{ timestamp(row.created) }} · {{ row.site_name || '站点未知' }}
           <span v-if="requestPriorityLevels(row)"> · {{ requestPriorityLevels(row) }}</span>
+          <span v-if="requestMediaCategory(row)"> · {{ requestMediaCategory(row) }}</span>
         </p>
         <p v-if="row.release_reason" class="local-approval__meta">释放原因：{{ row.release_reason }}</p>
-        <p v-if="row.error" class="local-approval__error">{{ row.error }}</p>
+        <p v-if="requestError(row)" class="local-approval__error">{{ requestError(row) }}</p>
         <p v-for="(reason, index) in row.rejectionSummaries" :key="index" class="local-approval__meta">
           {{ reason }}
         </p>

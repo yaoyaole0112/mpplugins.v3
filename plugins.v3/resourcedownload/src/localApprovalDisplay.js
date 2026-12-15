@@ -44,6 +44,13 @@ export function requestPriorityLevels(row) {
   return uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '')
 }
 
+export function requestError(row) {
+  const error = row.error || ''
+  const releaseReason = row.release_reason || ''
+  if (!releaseReason || !error.startsWith(releaseReason)) return error
+  return error.slice(releaseReason.length).replace(/^[;；,，\s]+/, '')
+}
+
 export function requestMediaSummaries(row) {
   const groups = new Map()
   for (const [index, file] of (row.files || []).entries()) {
@@ -98,13 +105,12 @@ export function rejectionSummaries(row) {
     const status = reason === '同规格已占位或已完成'
       ? ['reserved', 'queued'].includes(item.state) ? '命中记录：正在下载' : '命中记录：已完成'
       : ''
-    if (!reason && !item.owner) continue
+    if (!reason) continue
     const key = JSON.stringify([status, reason])
-    if (!reasons.has(key)) reasons.set(key, { status, reason, owners: new Set() })
-    if (item.owner) reasons.get(key).owners.add(item.owner)
+    if (!reasons.has(key)) reasons.set(key, { status, reason })
   }
-  const summaries = [...reasons.values()].map(({ status, reason, owners }) =>
-    [status, owners.size ? `下载方：${[...owners].join('、')}` : '', reason && !status ? reason : '']
+  const summaries = [...reasons.values()].map(({ status, reason }) =>
+    [status, reason && !status ? reason : '']
       .filter(Boolean).join(' · '))
   if (row.phase === 'rejected' && row.error && ![...reasons.values()].some(item => item.reason)) {
     summaries.push(row.error)

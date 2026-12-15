@@ -2,17 +2,17 @@ const currentImports = {};
       const exportSet = new Set(['Module', '__esModule', 'default', '_export_sfc']);
       let moduleMap = {
 "./Page":()=>{
-      dynamicLoadingCss(["ResourceDownloadWorkbench-CkJNoREV.css"], false, './Page');
-      return __federation_import('./__federation_expose_Page-BIfzJJZT.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["ResourceDownloadWorkbench-jpAjI4FT.css"], false, './Page');
+      return __federation_import('./__federation_expose_Page-DwuK-3YB.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Config":()=>{
-      dynamicLoadingCss(["ResourceDownloadWorkbench-CkJNoREV.css"], false, './Config');
-      return __federation_import('./__federation_expose_Config-BtEFryLj.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
+      dynamicLoadingCss(["ResourceDownloadWorkbench-jpAjI4FT.css"], false, './Config');
+      return __federation_import('./__federation_expose_Config-CLEX61MD.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./Dashboard":()=>{
       dynamicLoadingCss(["__federation_expose_Dashboard-BVyFa1GH.css"], false, './Dashboard');
       return __federation_import('./__federation_expose_Dashboard-Tv_MRi1N.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},
 "./AppPage":()=>{
-      dynamicLoadingCss(["ResourceDownloadWorkbench-CkJNoREV.css"], false, './AppPage');
-      return __federation_import('./__federation_expose_AppPage-BytMZqwz.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
+      dynamicLoadingCss(["ResourceDownloadWorkbench-jpAjI4FT.css"], false, './AppPage');
+      return __federation_import('./__federation_expose_AppPage-CWnXc-dG.js').then(module =>Object.keys(module).every(item => exportSet.has(item)) ? () => module.default : () => module)},};
       const seen = {};
       const dynamicLoadingCss = (cssFilePaths, dontAppendStylesToHead, exposeItemName) => {
         const metaUrl = import.meta.url;
