@@ -243,7 +243,7 @@
     "name": "站点资源下载",
     "description": "独立站点刷流插件，各实例使用本机资源账本、MoviePilot 优先级规则和身份绑定进行本地审批，不共享资源数据。",
     "labels": "站点下载,资源去重,本地审批",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "icon": "https://raw.githubusercontent.com/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -252,6 +252,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.0.8": "低速任务确认移除并释放未完成集后，立即触发原任务补刷；已释放种子记录不再作为重复项阻止重新获取。仍遵守原有做种人数、发布时间、优先级和下载条件。",
       "v1.0.7": "新增资源版本汇总，按剧集、季、MoviePilot 优先级规则组和档位汇总已完成及下载中的集数覆盖；增加本机下载申请的站点和媒体类别筛选；确认缺失集时跳过最近播出限制及 AI 核验；插件名称调整为资源优选。",
       "v1.0.6": "启动前核验复用 MoviePilot 优先级历史重评，避免旧档位完成记录误拦截更高档候选，并返回具体冲突原因；本机申请记录补充媒体类别，隐藏下载方标签，释放原因不再与错误摘要重复显示。",
       "v1.0.5": "修复全局设置中 MoviePilot 优先级规则组被隐藏模板包裹而无法显示的问题；可见并可配置规则组与仲裁模式。",

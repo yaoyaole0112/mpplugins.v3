@@ -59,6 +59,56 @@ class DownloadDedupTest(unittest.TestCase):
     def download(self):
         return self.plugin._ResourceDownload__download(self.torrent)
 
+    def test_released_torrent_record_does_not_block_same_title_or_page(self):
+        self.task = BrushTaskConfig({
+            "name": "test", "downloader": "QB", "tag": "resourcedownload-test",
+            "freeleech": "",
+        })
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        self.torrent.page_url = "https://example.org/details/1"
+        self.torrent.downloadvolumefactor = 0
+        released = {
+            "site_name": "Fixture", "title": self.torrent.title,
+            "page_url": self.torrent.page_url, "deleted": True,
+        }
+
+        result = self.plugin._ResourceDownload__evaluate_conditions_for_brush(
+            self.torrent, {"old": released},
+        )
+
+        self.assertEqual(result, (True, None))
+
+    def test_active_torrent_record_still_blocks_same_title(self):
+        self.task = BrushTaskConfig({"name": "test", "downloader": "QB"})
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        active = {"site_name": "Fixture", "title": self.torrent.title, "deleted": False}
+
+        result = self.plugin._ResourceDownload__evaluate_conditions_for_brush(
+            self.torrent, {"old": active},
+        )
+
+        self.assertEqual(result, (False, "重复种子"))
+
+    def test_released_record_is_retired_and_immediate_brush_is_queued(self):
+        task = self.task
+        row = {"title": self.torrent.title, "deleted": False}
+        self.plugin._task_configs = {task.id: task}
+        self.plugin._task_locks = {task.id: threading.Lock()}
+        self.plugin._get_task_data = Mock(return_value={self.expected_hash: row})
+        self.plugin._save_task_data = Mock()
+        self.plugin.get_state = Mock(return_value=True)
+        entry = {"task_id": task.id, "hash": self.expected_hash}
+
+        self.plugin._retire_released_brush_record(entry)
+        with patch("resourcedownload.local_approval.ThreadHelper") as helper:
+            self.plugin._queue_released_brush_retry(entry)
+
+        self.assertTrue(row["deleted"])
+        self.plugin._save_task_data.assert_called_once()
+        helper.return_value.submit.assert_called_once_with(self.plugin.brush, task.id)
+
     def test_douban_search_prefers_tmdb_mapping_when_available(self):
         with patch("resourcedownload.MediaChain") as media_chain:
             media_chain.return_value.convert_media_identity.return_value = {

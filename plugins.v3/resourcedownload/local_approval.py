@@ -12,6 +12,7 @@ import uuid
 from types import SimpleNamespace
 
 from app import schemas
+from app.runtime.thread import ThreadHelper
 from app.schemas import NotificationType
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
@@ -2194,8 +2195,46 @@ class LocalApprovalMixin:
         if remaining:
             self._local_approval_update(entry, [{"claim": claim, "state": "released"} for claim in remaining],
                                 absent=True)
+        self._retire_released_brush_record(entry)
         self._resume_priority_lowers(entry)
         reason = entry.get("slow_cancel_reason") or entry.get("timeout_reason") or "旧版超时处理"
         entry.pop("timeout_cancel_pending", None)
         self._local_approval_phase(entry, "released", release_reason=reason,
                            error=f"{reason}；下载任务已移除但数据保留，未完成文件占位已释放")
+        self._queue_released_brush_retry(entry)
+
+    def _retire_released_brush_record(self, entry):
+        task_id, torrent_hash = entry.get("task_id"), entry.get("hash")
+        if not task_id or not torrent_hash:
+            return
+        task_lock = getattr(self, "_task_locks", {}).setdefault(task_id, threading.Lock())
+        task_lock.acquire()
+        try:
+            rows = self._get_task_data(task_id, "torrents") or {}
+            row = rows.get(torrent_hash)
+            if not isinstance(row, dict) or row.get("deleted"):
+                return
+            row.update({"deleted": True, "deleted_time": time.time()})
+            self._save_task_data(task_id, "torrents", rows)
+            logger.info(
+                f"低速下载释放后标记旧刷流记录：任务 {task_id}；Hash {torrent_hash}"
+            )
+        except Exception as error:
+            logger.warning(
+                f"低速下载释放后更新刷流记录失败：任务 {task_id}；"
+                f"Hash {torrent_hash}；{type(error).__name__}"
+            )
+        finally:
+            task_lock.release()
+
+    def _queue_released_brush_retry(self, entry):
+        task_id = entry.get("task_id")
+        task = getattr(self, "_task_configs", {}).get(task_id)
+        if not task or not task.enabled or not self.get_state():
+            return
+        try:
+            ThreadHelper().submit(self.brush, task_id)
+        except Exception as error:
+            logger.warning(
+                f"低速下载释放后立即补刷失败：任务 {task.name}；{type(error).__name__}"
+            )

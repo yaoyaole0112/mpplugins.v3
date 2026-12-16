@@ -299,7 +299,7 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
     plugin_name = "资源优选"
     plugin_desc = "多站点独立下载任务，使用本机规则和资源记录进行审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.0.7"
+    plugin_version = "1.0.8"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourcedownload_"
@@ -2609,12 +2609,20 @@ class ResourceDownload(LocalApprovalMixin, _PluginBase):
         task = self._get_task_config()
         if not task:
             return False, "任务配置不存在"
+        active_rows = (
+            item for item in torrent_tasks.values()
+            if isinstance(item, dict) and not item.get("deleted")
+        )
         task_key = f"{torrent.site_name}{torrent.title}"
-        if any(task_key == f"{item.get('site_name')}{item.get('title')}" for item in torrent_tasks.values()):
+        if any(task_key == f"{item.get('site_name')}{item.get('title')}" for item in active_rows):
             return False, "重复种子"
         if torrent.page_url:
             page_key = f"{torrent.site_name}{torrent.page_url}"
-            if any(page_key == f"{item.get('site_name')}{item.get('page_url')}" for item in torrent_tasks.values()):
+            active_rows = (
+                item for item in torrent_tasks.values()
+                if isinstance(item, dict) and not item.get("deleted")
+            )
+            if any(page_key == f"{item.get('site_name')}{item.get('page_url')}" for item in active_rows):
                 return False, "重复种子"
         if torrent.title and any(
             torrent.site_name != item.get("site_name")
