@@ -1,0 +1,135 @@
+"""Read file-level video evidence from a torrent detail page."""
+
+import re
+from pathlib import PurePosixPath
+from unicodedata import normalize
+
+from .channel_dedup import parse_video_codec
+
+
+_MEDIAINFO = re.compile(r"media\s*info|媒体信息|媒體資訊|媒体参数", re.I)
+_TRACK = re.compile(
+    r"(?P<video>video(?:\s*(?:track|stream))?|视频(?:轨道|轨)?|視訊(?:軌道|軌)?)|"
+    r"general|audio(?:\s*(?:track|stream))?|text|menu|image|other|"
+    r"概要|常规|音频|音訊|字幕|菜单|選單",
+    re.I,
+)
+_FILENAME = re.compile(r"(?:complete\s*name|file\s*name|完整名称|完整名稱|文件名)\s*[:：]\s*(.+)", re.I)
+_CODEC = re.compile(r"(?:format|codec\s*id|格式|编码\s*ID|編碼\s*ID)\s*[:：]\s*(.+)", re.I)
+_VIDEO_CODEC = re.compile(r"(?:视频编码|視訊編碼|video codec)\s*[:：]\s*(.+)", re.I)
+_FPS = re.compile(r"(?:frame\s*rate|帧率|幀率|帧频)\s*[:：]\s*(\d{1,3}(?:\.\d{1,3})?)(?![\d.])", re.I)
+_FIELD_NAME = re.compile(
+    r"^(?:complete\s*name|file\s*name|format|codec\s*id|frame\s*rate|"
+    r"视频编码|視訊編碼|帧率|幀率|帧频)\s*[:：]?$",
+    re.I,
+)
+
+
+def media_filename(value: str) -> str:
+    return PurePosixPath(normalize("NFKC", value.strip().strip('"')).replace("\\", "/")).name.casefold()
+
+
+def _video_fields(text: str, labeled: bool) -> dict:
+    codecs, rates, names = set(), set(), set()
+    track, video_count = None, 0
+    text = normalize("NFKC", text).replace("\xa0", " ")
+    text = re.sub(
+        r"(?i)\s+(?=(?:general|video(?:\s*(?:track|stream))?|audio(?:\s*(?:track|stream))?|"
+        r"text|menu|image|other|概要|常规|音频|音訊|字幕|菜单|選單)\b)",
+        "\n",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\s+(?=(?:complete\s*name|file\s*name|format|codec\s*id|frame\s*rate|"
+        r"视频编码|視訊編碼|帧率|幀率|帧频)\s*[:：])",
+        "\n",
+        text,
+    )
+    raw_lines = [line.strip() for line in re.split(r"[\r\n;；]+", text) if line.strip()]
+    lines = []
+    index = 0
+    while index < len(raw_lines):
+        line = raw_lines[index]
+        if (_FIELD_NAME.fullmatch(line) and index + 1 < len(raw_lines)
+                and not _FIELD_NAME.fullmatch(raw_lines[index + 1])
+                and not _TRACK.fullmatch(raw_lines[index + 1])):
+            lines.append(f"{line.rstrip(':：')}: {raw_lines[index + 1]}")
+            index += 2
+            continue
+        lines.append(line)
+        index += 1
+    for line in lines:
+        kind = _TRACK.fullmatch(re.sub(r"\s*#?\s*\d+$", "", line).rstrip(":：").strip())
+        if kind:
+            track = "video" if kind["video"] else "other"
+            video_count += track == "video"
+            continue
+        if name := _FILENAME.search(line):
+            names.add(media_filename(name[1]))
+        if track == "video" or (track is None and labeled):
+            codec = _VIDEO_CODEC.search(line)
+            if not codec:
+                codec = _CODEC.search(line)
+            if codec and (value := parse_video_codec(codec[1])):
+                codecs.add(value)
+            if fps := _FPS.search(line):
+                rate = float(fps[1])
+                if 10 <= rate <= 240:
+                    rates.add(rate)
+    if video_count > 1 or len(names) > 1 or (not labeled and not names):
+        return {}
+    result = {}
+    if len(codecs) == 1:
+        result["codec"] = codecs.pop()
+    if len(rates) == 1:
+        result["fps"] = rates.pop()
+    if result and names:
+        result["filename"] = names.pop()
+    return result
+
+
+def parse_mediainfo_video(html: str) -> dict:
+    """Return only unambiguous video evidence from a MediaInfo block or named report."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup((html or "")[:1_000_000], "html.parser")
+    for tag in soup.select("script, style, noscript"):
+        tag.decompose()
+
+    labeled = list(soup.select('[id*="mediainfo" i], [class*="mediainfo" i]'))
+    for label in soup.find_all(string=_MEDIAINFO):
+        node = label.parent
+        for _ in range(6):
+            if not node:
+                break
+            text = node.get_text("\n", strip=True)
+            has_video_track = re.search(r"(?i)(?:^|\n)(?:video|视频|視訊)\b", text)
+            has_video_codec = re.search(r"(?i)(?:视频编码|視訊編碼|video codec)", text)
+            has_quality_field = re.search(
+                r"(?i)(?:codec|format|frame\s*rate|编码|幀率|帧率)", text
+            )
+            if has_quality_field and (has_video_track or has_video_codec):
+                labeled.append(node)
+                break
+            node = node.parent
+    reports = [(node, True) for node in labeled]
+    reports.extend((node, False) for node in soup.select("pre, code, .codemain")
+                   if not any(node is block or any(parent is block for parent in node.parents)
+                              for block in labeled))
+    for tag in soup.select("br"):
+        tag.replace_with("\n")
+    for row in reversed(soup.select("tr")):
+        cells = row.find_all(["th", "td"], recursive=False)
+        if (len(cells) == 2 and cells[1].get_text(strip=True)
+                and not cells[0].find(["table", "tr"])
+                and not cells[1].find(["table", "tr"])):
+            cells[0].string = f"{cells[0].get_text(' ', strip=True)}: {cells[1].get_text(' ', strip=True)}"
+            cells[1].decompose()
+    for tag in soup.select("div, p, h2, h3, h4"):
+        tag.append("\n")
+    matches = {
+        tuple(sorted(values.items()))
+        for node, is_labeled in reports
+        if (values := _video_fields(node.get_text("\n", strip=True), is_labeled))
+    }
+    return dict(matches.pop()) if len(matches) == 1 else {}

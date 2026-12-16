@@ -60,6 +60,92 @@ class DownloadDedupTest(unittest.TestCase):
     def download(self):
         return self.plugin._ResourceFlow__download(self.torrent)
 
+    def test_released_torrent_record_does_not_block_same_title_or_page(self):
+        self.task = BrushTaskConfig({
+            "name": "test", "downloader": "QB", "tag": "resourceflow-test",
+            "freeleech": "",
+        })
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        self.torrent.page_url = "https://example.org/details/1"
+        self.torrent.downloadvolumefactor = 0
+        released = {
+            "site_name": "Fixture", "title": self.torrent.title,
+            "page_url": self.torrent.page_url, "deleted": True,
+        }
+
+        result = self.plugin._ResourceFlow__evaluate_conditions_for_brush(
+            self.torrent, {"old": released},
+        )
+
+        self.assertEqual(result, (True, None))
+
+    def test_active_torrent_record_still_blocks_same_title(self):
+        self.task = BrushTaskConfig({"name": "test", "downloader": "QB"})
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        active = {"site_name": "Fixture", "title": self.torrent.title, "deleted": False}
+
+        result = self.plugin._ResourceFlow__evaluate_conditions_for_brush(
+            self.torrent, {"old": active},
+        )
+
+        self.assertEqual(result, (False, "重复种子"))
+
+    def test_released_torrent_still_must_pass_seeders_and_publish_time(self):
+        self.task = BrushTaskConfig({
+            "name": "test", "downloader": "QB", "freeleech": "",
+            "seeder": "2-100", "pubtime": "30",
+        })
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        released = {"old": {
+            "site_name": "Fixture", "title": self.torrent.title, "deleted": True,
+        }}
+        self.torrent.seeders = 1
+        evaluate = self.plugin._ResourceFlow__evaluate_conditions_for_brush
+        self.assertEqual(evaluate(self.torrent, released), (False, "做种人数不在范围内"))
+        self.torrent.seeders = 5
+        with patch.object(self.plugin, "_ResourceFlow__get_pubminutes", return_value=60):
+            self.assertEqual(evaluate(self.torrent, released), (False, "发布时间超过上限"))
+
+    def test_released_record_is_retired_and_immediate_brush_is_queued(self):
+        task = self.task
+        row = {"title": self.torrent.title, "deleted": False}
+        self.plugin._task_configs = {task.id: task}
+        self.plugin._task_locks = {task.id: threading.Lock()}
+        self.plugin._get_task_data = Mock(return_value={self.expected_hash: row})
+        self.plugin._save_task_data = Mock()
+        self.plugin.get_state = Mock(return_value=True)
+        entry = {"task_id": task.id, "hash": self.expected_hash}
+
+        self.plugin._retire_released_brush_record(entry)
+        with patch("resourceflow.shared_plugin.ThreadHelper") as helper:
+            self.plugin._queue_released_brush_retry(entry)
+
+        self.assertTrue(row["deleted"])
+        self.plugin._save_task_data.assert_called_once()
+        helper.return_value.submit.assert_called_once_with(self.plugin._refresh_after_released_download, entry)
+
+    def test_release_refresh_retires_record_before_running_normal_brush(self):
+        entry = {"task_id": self.task.id, "hash": self.expected_hash}
+        calls = Mock()
+        self.plugin._retire_released_brush_record = calls.retire
+        self.plugin.brush = calls.brush
+        self.plugin._refresh_after_released_download(entry)
+        self.assertEqual(calls.mock_calls, [
+            unittest.mock.call.retire(entry), unittest.mock.call.brush(self.task.id),
+        ])
+
+    def test_release_does_not_request_refresh_if_coordinator_release_fails(self):
+        self.plugin._shared_update = Mock(side_effect=RuntimeError("unavailable"))
+        self.plugin._queue_released_brush_retry = Mock()
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            self.plugin._release_cancelled_download({
+                "approved": {"file": "claim"}, "done": [],
+            })
+        self.plugin._queue_released_brush_retry.assert_not_called()
+
     def test_douban_search_prefers_tmdb_mapping_when_available(self):
         with patch("resourceflow.MediaChain") as media_chain:
             media_chain.return_value.convert_media_identity.return_value = {

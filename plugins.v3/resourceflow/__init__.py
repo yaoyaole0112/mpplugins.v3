@@ -71,6 +71,7 @@ from .recent_air_search import (
 )
 from .recent_air_ai import OpenAICompatibleChatModel, RecentAirAIError
 from .active_dedup import download_complete, download_files, download_state, paths_agree
+from .mediainfo import media_filename, parse_mediainfo_video
 from .channel_dedup import (
     candidate_file_specs, filename_title_aliases, is_year_season, long_title_prefix_matches, normalize_title,
     normalize_specs, parse_candidate_file, parse_channel_messages, parse_episode, parse_specs, parse_torrent_files,
@@ -298,7 +299,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.21"
+    plugin_version = "1.1.22"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -2658,11 +2659,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not task:
             return False, "任务配置不存在"
         task_key = f"{torrent.site_name}{torrent.title}"
-        if any(task_key == f"{item.get('site_name')}{item.get('title')}" for item in torrent_tasks.values()):
+        if any(task_key == f"{item.get('site_name')}{item.get('title')}"
+               for item in torrent_tasks.values() if isinstance(item, dict) and not item.get('deleted')):
             return False, "重复种子"
         if torrent.page_url:
             page_key = f"{torrent.site_name}{torrent.page_url}"
-            if any(page_key == f"{item.get('site_name')}{item.get('page_url')}" for item in torrent_tasks.values()):
+            if any(page_key == f"{item.get('site_name')}{item.get('page_url')}"
+                   for item in torrent_tasks.values() if isinstance(item, dict) and not item.get('deleted')):
                 return False, "重复种子"
         if torrent.title and any(
             torrent.site_name != item.get("site_name")
@@ -3860,12 +3863,17 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         ) as reservation:
             if reservation["blocked"]:
                 return None
+            spec_hint = " ".join([torrent.description or "", *(torrent.labels or [])])
+            detail_specs = self._shared_detail_specs(
+                torrent, files, reservation["selection"], spec_hint, candidate_overrides,
+            ) if self._shared_participates(task) else {}
             result = self._add_prechecked_torrent(
                 torrent_content, cookies, task, downloader, service, expected_hash, reservation["selection"], torrent.title,
-                spec_hint=" ".join([torrent.description or "", *(torrent.labels or [])]),
+                spec_hint=spec_hint,
                 pending_source=pending_source,
                 candidate_overrides=candidate_overrides,
                 site_name=getattr(torrent, "site_name", None),
+                detail_specs=detail_specs,
             )
             reservation["added"] = bool(result)
             if result:
@@ -6240,15 +6248,47 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return None
         return {"accepted": accepted, "priority_by_path": priorities}
 
+    def _shared_detail_specs(self, torrent, files, selection, spec_hint, overrides=None):
+        fields = {"fps", "codec"}.intersection(self._channel_dedup_attributes)
+        if not fields:
+            return {}
+        videos = [item for item in files if self._video_file(item["path"])]
+        # A pack-level report cannot establish the specs of every file in the pack.
+        if len(videos) != 1:
+            return {}
+        item = videos[0]
+        path = item["path"]
+        accepted = (selection or {}).get("accepted")
+        if accepted is not None and path not in accepted:
+            return {}
+        specs, inferred = candidate_file_specs(Path(path.replace("\\", "/")).name, item.get("size"),
+                                               torrent.title, spec_hint)
+        candidate = self._apply_pending_candidate_override(
+            {"specs": specs, "inferred_attributes": inferred}, path, item.get("size"), overrides,
+        )
+        missing = {field for field in fields if not (candidate or {}).get("specs", {}).get(field)}
+        if not missing:
+            return {}
+        _, evidence = self._site_detail_quality(torrent)
+        if evidence.get("filename") and evidence["filename"] != media_filename(path):
+            return {}
+        confirmed = {field: evidence[field] for field in sorted(missing & evidence.keys())}
+        if confirmed:
+            logger.info(f"共享审批从种子详情页 MediaInfo 补齐 {path}：{confirmed}")
+        return {path: confirmed} if confirmed else {}
+
     def _priority_detail_quality_evidence(self, torrent: TorrentInfo) -> str:
-        """Fetch bounded MediaInfo text from the candidate's authenticated site detail page."""
+        return self._site_detail_quality(torrent)[0]
+
+    def _site_detail_quality(self, torrent: TorrentInfo) -> tuple[str, dict]:
+        """Share one authenticated page request between priority and file spec checks."""
         page_url = str(getattr(torrent, "page_url", "") or "").strip()
         site_id = getattr(torrent, "site", None)
         if not page_url or not site_id:
             logger.info(
                 f"优先级质量字段详情核验跳过 {torrent.title}：站点详情页链接不可用"
             )
-            return ""
+            return "", {}
         cache_key = hashlib.sha256(f"{site_id}\n{page_url}".encode("utf-8")).hexdigest()
         now = time.time()
         with self._priority_detail_quality_lock:
@@ -6259,6 +6299,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
 
         status = "详情页不可用"
         detail_text = ""
+        video_specs = {}
         try:
             parsed_url = urlparse(page_url)
             if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
@@ -6280,21 +6321,24 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 proxies=settings.PROXY if getattr(torrent, "site_proxy", False) else None,
                 ua=getattr(torrent, "site_ua", None),
                 timeout=self.PRIORITY_DETAIL_QUALITY_TIMEOUT,
-            ).get_res(page_url, allow_redirects=True)
+            ).get_res(page_url, allow_redirects=False)
             if not response or not getattr(response, "ok", False):
                 status = f"详情页请求失败（HTTP {getattr(response, 'status_code', '无响应')}）"
+            elif 300 <= response.status_code < 400:
+                status = "详情页重定向，未读取 MediaInfo"
             else:
-                detail_text = parse_detail_quality_evidence(
-                    (getattr(response, "text", "") or "")[:1_000_000]
-                )
-                status = "未解析到 MediaInfo 内容" if not detail_text else "读取到 MediaInfo 内容"
+                html = (getattr(response, "text", "") or "")[:1_000_000]
+                detail_text = parse_detail_quality_evidence(html)
+                video_specs = parse_mediainfo_video(html)
+                status = "读取到 MediaInfo 内容" if detail_text or video_specs else "未解析到 MediaInfo 内容"
         except Exception as error:
             status = f"详情页读取失败（{type(error).__name__}）"
 
-        ttl = (self.PRIORITY_DETAIL_QUALITY_SUCCESS_TTL if detail_text
+        ttl = (self.PRIORITY_DETAIL_QUALITY_SUCCESS_TTL if detail_text or video_specs
                else self.PRIORITY_DETAIL_QUALITY_FAILURE_TTL)
+        evidence = (detail_text, video_specs)
         with self._priority_detail_quality_lock:
-            self._priority_detail_quality_cache[cache_key] = (now + ttl, detail_text)
+            self._priority_detail_quality_cache[cache_key] = (now + ttl, evidence)
             if len(self._priority_detail_quality_cache) > self.PRIORITY_DETAIL_QUALITY_CACHE_MAX:
                 expired = [
                     key for key, (expires_at, _value) in self._priority_detail_quality_cache.items()
@@ -6308,8 +6352,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         key=lambda key: self._priority_detail_quality_cache[key][0],
                     )
                     self._priority_detail_quality_cache.pop(oldest, None)
-        logger.info(f"优先级质量字段详情核验 {torrent.title}：{status}")
-        return detail_text
+        logger.info(f"种子详情页 MediaInfo 核验 {torrent.title}：{status}")
+        return evidence
 
     def _recent_episode_file_selection(
         self, torrent_content: Union[str, bytes], title: str, days: int = 3,

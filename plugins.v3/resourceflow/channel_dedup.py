@@ -169,19 +169,24 @@ def normalize_specs(specs: dict) -> dict:
             normalize_resolution(value) if key == "resolution" else value for key, value in specs.items()}
 
 
-def parse_specs(text: Any, size: Any = None) -> dict:
-    value = normalize("NFKC", str(text or "")).upper()
-    codec = None
+def parse_video_codec(text: str) -> Optional[str]:
+    value = normalize("NFKC", text).upper()
     for pattern, label in (
-        (r"(?:H\.?\s*265|HEVC|X265|H265)", "H.265"),
-        (r"(?:H\.?\s*264|AVC|X264|H264)", "H.264"),
-        (r"(?:AV1|AOM AV1)", "AV1"),
+        (r"H[ ._-]?266|VVC1?|VVI1|X266", "H.266"),
+        (r"H[ ._-]?265|HEVC|HVC1|HEV1|X265", "H.265"),
+        (r"H[ ._-]?264|AVC1?|X264", "H.264"),
+        (r"AV1|AV01", "AV1"),
         (r"VC[- ]?1", "VC-1"),
         (r"MPEG[- ]?2", "MPEG-2"),
     ):
-        if re.search(pattern, value):
-            codec = label
-            break
+        if re.search(rf"(?<![A-Z0-9])(?:{pattern})(?![A-Z0-9])", value):
+            return label
+    return None
+
+
+def parse_specs(text: Any, size: Any = None) -> dict:
+    value = normalize("NFKC", str(text or "")).upper()
+    codec = parse_video_codec(value)
     source = None
     for pattern, label in (
         (r"REMUX", "REMUX"),

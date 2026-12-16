@@ -39,13 +39,15 @@ class PriorityDetailFpsTests(unittest.TestCase):
 
             self.assertIn("60.000 FPS", self.plugin._priority_detail_quality_evidence(self.torrent))
             self.assertIn("60.000 FPS", self.plugin._priority_detail_quality_evidence(self.torrent))
+            self.assertEqual(self.plugin._site_detail_quality(self.torrent)[1],
+                             {"codec": "H.265", "fps": 60})
 
         request.assert_called_once()
         request.assert_called_with(
             cookies="session=secret", proxies=None, ua="MoviePilot test", timeout=6,
         )
         request.return_value.get_res.assert_called_once_with(
-            self.torrent.page_url, allow_redirects=True,
+            self.torrent.page_url, allow_redirects=False,
         )
 
     def test_rejects_a_page_url_outside_the_configured_site(self):
@@ -58,7 +60,7 @@ class PriorityDetailFpsTests(unittest.TestCase):
             sites.return_value.get_indexers.return_value = [{
                 "id": 7, "domain": "https://pt.example/",
             }]
-            self.assertIsNone(self.plugin._priority_detail_frame_rate(self.torrent))
+            self.assertEqual(self.plugin._priority_detail_quality_evidence(self.torrent), "")
 
         request.assert_not_called()
 

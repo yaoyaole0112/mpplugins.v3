@@ -16,6 +16,7 @@ from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
 from app.sdk.services import DownloaderHelper
 from app.modules.themoviedb.tmdbapi import TmdbApi
+from app.runtime.thread import ThreadHelper
 
 from .active_dedup import download_files, paths_agree
 from .channel_dedup import candidate_file_specs, normalize_specs, parse_torrent_files
@@ -46,6 +47,7 @@ QB_FILE_RETRY_ATTEMPTS = 3
 QB_FILE_RETRY_WINDOW = 18
 QB_FILE_WAIT_MESSAGE = "QB 文件清单暂不可用，选集核验后自动启动"
 QB_SPEED_OBSERVATION_MAX_GAP = 180
+QB_SPEED_ACTIVE_TIME_TOLERANCE = 2
 QB_SPEED_OBSERVATION_STATES = {"downloading", "stalleddl", "forceddl"}
 SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
@@ -89,7 +91,7 @@ def is_priority_filter_reason(reason):
 
 class SharedResourceMixin:
     def _shared_slow_download_reason(self, entry, torrent):
-        """Measure actual bytes transferred over a complete, regularly observed window."""
+        """Measure transferred bytes while observations or QB active time confirm continuity."""
         minutes = getattr(self, "_shared_slow_download_minutes",
                           SHARED_SLOW_DOWNLOAD_DEFAULTS["shared_slow_download_minutes"])
         minimum = getattr(self, "_shared_min_download_kib_s",
@@ -104,18 +106,31 @@ class SharedResourceMixin:
             observed.pop(request_id, None)
             return None
         now = time.monotonic()
+        active_time = torrent.get("time_active")
+        if type(active_time) is not int or active_time < 0:
+            active_time = None
         policy = (minutes, minimum)
         previous = observed.get(request_id)
-        old_policy, started, initial_bytes, last_seen, last_bytes = previous or (None, now, downloaded, now, downloaded)
+        old_policy, started, initial_bytes, last_seen, last_bytes, last_active = previous or (
+            None, now, downloaded, now, downloaded, active_time,
+        )
+        gap = now - last_seen
+        interrupted = not 0 <= gap <= QB_SPEED_OBSERVATION_MAX_GAP
+        if active_time is not None and last_active is not None:
+            # Reconciliation is batched and may revisit a running torrent after
+            # several minutes. QB's counter can confirm activity across that gap.
+            active_gap = active_time - last_active
+            interrupted = (gap < 0 or active_gap < 0
+                           or abs(active_gap - gap) > QB_SPEED_ACTIVE_TIME_TOLERANCE)
         if (policy != old_policy or downloaded < last_bytes
-                or not 0 <= now - last_seen <= QB_SPEED_OBSERVATION_MAX_GAP):
-            observed[request_id] = (policy, now, downloaded, now, downloaded)
+                or interrupted):
+            observed[request_id] = (policy, now, downloaded, now, downloaded, active_time)
             return None
         elapsed = now - started
         if elapsed < minutes * 60:
-            observed[request_id] = (policy, started, initial_bytes, now, downloaded)
+            observed[request_id] = (policy, started, initial_bytes, now, downloaded, active_time)
             return None
-        observed[request_id] = (policy, now, downloaded, now, downloaded)
+        observed[request_id] = (policy, now, downloaded, now, downloaded, active_time)
         average = (downloaded - initial_bytes) / elapsed / 1024
         if average < minimum:
             return f"观察 {elapsed / 60:.1f} 分钟，平均下载速度 {average:.1f} KiB/s，低于阈值 {minimum} KiB/s"
@@ -1559,7 +1574,7 @@ class SharedResourceMixin:
                     logger.warning("共享完成证据读取未确认，保留原占位")
 
     def _shared_candidates(self, content, title, task, selection, spec_hint="",
-                           pending_source=None, candidate_overrides=None):
+                           pending_source=None, candidate_overrides=None, *, detail_specs=None):
         paths = selection.get("accepted") if selection else None
         recognized_files = (selection or {}).get("mp_files", {})
         priority_by_path = (selection or {}).get("priority_by_path", {})
@@ -1613,6 +1628,11 @@ class SharedResourceMixin:
                     and getattr(self, "_douban_only_action", "exclude") != "download"):
                 reason = "仅豆瓣可识别，按全局策略排除过滤"
             if not reason:
+                confirmed = (detail_specs or {}).get(item["path"], {})
+                for field, value in confirmed.items():
+                    if (field in {"codec", "fps"} and field in self._channel_dedup_attributes
+                            and not candidate["specs"].get(field) and value not in (None, "")):
+                        candidate["specs"][field] = value
                 missing_specs = [
                     field for field in self._channel_dedup_attributes if not candidate["specs"].get(field)
                 ] if not (candidate.get("priority_group")
@@ -1833,7 +1853,8 @@ class SharedResourceMixin:
         return title
 
     def _add_prechecked_torrent(self, content, cookies, task, downloader, service, expected_hash, selection, title,
-                               spec_hint="", pending_source=None, candidate_overrides=None, site_name=None):
+                               spec_hint="", pending_source=None, candidate_overrides=None, site_name=None,
+                               detail_specs=None):
         if not task.spec_dedup_enabled:
             logger.info(
                 f"共享审批旁路 [{task.name}] {title}：任务开关关闭，仅执行本地规则，"
@@ -1861,7 +1882,8 @@ class SharedResourceMixin:
                        for row in self._shared_claims.values()):
                     raise SharedError("本种子已有共享申请，等待核验，不重复提交")
                 candidates, rejected = self._shared_candidates(
-                    content, title, task, selection, spec_hint, pending_source, candidate_overrides
+                    content, title, task, selection, spec_hint, pending_source, candidate_overrides,
+                    detail_specs=detail_specs,
                 )
                 candidates, local_blocked = self._shared_filter_local_duplicates(candidates, title)
                 candidates, shared_blocked = self._filter_shared_record_cache(candidates, title)
@@ -2677,8 +2699,51 @@ class SharedResourceMixin:
         if remaining:
             self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining],
                                 absent=True)
+            # A client mirror may still contain the just-released claims.
+            # Bypass it until the next sync and let the coordinator arbitrate.
+            self._shared_cache_sync_failed = True
+            self._shared_cache_next_sync = 0
+            self._shared_cache_activity = time.time()
         self._resume_priority_lowers(entry)
         reason = entry.get("slow_cancel_reason") or entry.get("timeout_reason") or "旧版超时处理"
         entry.pop("timeout_cancel_pending", None)
         self._shared_phase(entry, "released", release_reason=reason,
                            error=f"{reason}；下载任务已移除但数据保留，未完成文件占位已释放")
+        self._queue_released_brush_retry(entry)
+
+    def _retire_released_brush_record(self, entry):
+        task_id, torrent_hash = entry.get("task_id"), entry.get("hash")
+        if not task_id or not torrent_hash:
+            return
+        task_lock = getattr(self, "_task_locks", {}).setdefault(task_id, threading.Lock())
+        with task_lock:
+            rows = self._get_task_data(task_id, "torrents") or {}
+            row = rows.get(torrent_hash)
+            if not isinstance(row, dict) or row.get("deleted"):
+                return
+            row.update({"deleted": True, "deleted_time": time.time()})
+            self._save_task_data(task_id, "torrents", rows)
+
+    def _queue_released_brush_retry(self, entry):
+        task_id = entry.get("task_id")
+        task = getattr(self, "_task_configs", {}).get(task_id)
+        if not task:
+            return
+        try:
+            # Reconciliation holds the shared lock. Acquire the task lock on a
+            # worker to preserve the task -> shared lock order used by brush.
+            ThreadHelper().submit(self._refresh_after_released_download, dict(entry))
+        except Exception as error:
+            logger.warning(
+                f"低速下载释放后立即补刷失败：任务 {task.name}；{type(error).__name__}"
+            )
+
+    def _refresh_after_released_download(self, entry):
+        try:
+            self._retire_released_brush_record(entry)
+            self.brush(entry["task_id"])
+        except Exception as error:
+            logger.warning(
+                f"低速下载释放后补刷失败：任务 {entry.get('task_id')}；"
+                f"Hash {entry.get('hash')}；{type(error).__name__}"
+            )

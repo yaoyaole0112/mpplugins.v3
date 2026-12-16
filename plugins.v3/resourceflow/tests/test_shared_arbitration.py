@@ -645,6 +645,9 @@ class StoreTests(unittest.TestCase):
 
 class AdmissionTests(unittest.TestCase):
     def setUp(self):
+        worker = patch("resourceflow.shared_plugin.ThreadHelper")
+        self.thread_helper = worker.start()
+        self.addCleanup(worker.stop)
         self.plugin = SharedResourceMixin()
         p = self.plugin
         p._shared_settings = SharedSettingsPayload(enabled=True, bot_username="@testbot")
@@ -1052,8 +1055,9 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.events, ["update", "start"])
         self.assertEqual(self.entry()["phase"], "queued")
 
-    def observe_speed(self, seconds, downloaded=0, state="stalledDL", files=None):
-        owned = [{"tags": self.plugin._shared_tag(self.entry()), "state": state, "downloaded": downloaded}]
+    def observe_speed(self, seconds, downloaded=0, state="stalledDL", files=None, active_time=None):
+        owned = [{"tags": self.plugin._shared_tag(self.entry()), "state": state,
+                  "downloaded": downloaded, "time_active": active_time}]
         if files is None:
             files = [{"index": 0, "name": "Show.S01E01.mkv", "size": 10, "progress": 0.4, "priority": 1}]
         with patch("resourceflow.shared_plugin.time.monotonic", return_value=seconds):
@@ -1085,9 +1089,14 @@ class AdmissionTests(unittest.TestCase):
                             if any(row["state"] == "released" for row in body["updates"]))
         self.assertTrue(release_body["confirmed_absent"])
         self.assertEqual(self.entry()["phase"], "released")
+        self.assertTrue(self.plugin._shared_cache_sync_failed)
+        self.assertEqual(self.plugin._shared_cache_next_sync, 0)
         self.assertIn("数据保留", self.entry()["error"])
         self.assertIn("平均下载速度 0.0 KiB/s", self.entry()["error"])
         self.downloader.delete_torrents.assert_called_once_with(ids="a" * 40, delete_file=False)
+        self.thread_helper.return_value.submit.assert_called_once_with(
+            self.plugin._refresh_after_released_download, self.entry(),
+        )
 
     def test_long_running_download_is_kept_until_window_is_complete_and_when_average_meets_threshold(self):
         self.plugin._shared_slow_download_minutes = 1
@@ -1112,6 +1121,80 @@ class AdmissionTests(unittest.TestCase):
         self.observe_speed(280, downloaded=0)
         self.observe_speed(500, downloaded=0)
         self.observe_speed(530, downloaded=0)
+        self.downloader.stop_torrents.assert_not_called()
+        self.assertEqual(self.entry()["phase"], "queued")
+
+    def test_slow_download_releases_after_sparse_checks_with_continuous_qb_active_time(self):
+        self.plugin._shared_slow_download_minutes = 10
+        self.add()
+        self.observe_speed(100, active_time=1000)
+        self.observe_speed(460.4, active_time=1360)
+        self.downloader.stop_torrents.assert_not_called()
+        owned = [{"tags": self.plugin._shared_tag(self.entry()), "state": "stalledDL",
+                  "downloaded": 0, "time_active": 1600}]
+        self.downloader.get_torrents.side_effect = [(owned, None), ([], None)]
+        self.downloader.stop_torrents.return_value = True
+        self.downloader.delete_torrents.return_value = True
+        self.observe_speed(700.8, active_time=1600)
+        self.assertEqual(self.entry()["phase"], "released")
+        self.assertIn("观察 10.0 分钟", self.entry()["release_reason"])
+        self.assertIn("平均下载速度 0.0 KiB/s", self.entry()["release_reason"])
+        self.downloader.delete_torrents.assert_called_once_with(ids="a" * 40, delete_file=False)
+
+    def test_sparse_checks_keep_download_with_sufficient_average_speed(self):
+        self.plugin._shared_slow_download_minutes = 10
+        self.add()
+        self.observe_speed(100, downloaded=1000, active_time=1000)
+        self.observe_speed(460, downloaded=1000 + 360 * 110 * 1024, active_time=1360)
+        self.observe_speed(700, downloaded=1000 + 600 * 110 * 1024, active_time=1600)
+        self.downloader.stop_torrents.assert_not_called()
+        self.assertEqual(self.entry()["phase"], "queued")
+
+    def test_sparse_checks_restart_window_without_matching_active_time(self):
+        self.plugin._shared_slow_download_minutes = 10
+        self.add()
+        for active_time in (None, True, -1, "1600", 1600.0, 500, 1000, 1590, 1700):
+            with self.subTest(active_time=active_time):
+                self.plugin._shared_speed_observations = {}
+                self.observe_speed(100, active_time=1000)
+                self.observe_speed(700, active_time=active_time)
+                self.downloader.stop_torrents.assert_not_called()
+                self.assertEqual(self.entry()["phase"], "queued")
+
+    def test_active_time_detects_pause_between_otherwise_regular_checks(self):
+        self.plugin._shared_slow_download_minutes = 1
+        self.add()
+        self.observe_speed(100, active_time=1000)
+        self.observe_speed(140, active_time=1000)
+        self.observe_speed(160, active_time=1020)
+        self.downloader.stop_torrents.assert_not_called()
+        self.assertEqual(self.entry()["phase"], "queued")
+
+    def test_observed_pause_resets_window_even_with_matching_active_time(self):
+        self.plugin._shared_slow_download_minutes = 10
+        self.add()
+        self.observe_speed(100, active_time=1000)
+        self.observe_speed(460, state="stoppedDL", active_time=1360)
+        self.observe_speed(700, active_time=1600)
+        self.downloader.stop_torrents.assert_not_called()
+        self.assertEqual(self.entry()["phase"], "queued")
+
+    def test_query_failure_resets_window_even_with_matching_active_time(self):
+        self.plugin._shared_slow_download_minutes = 10
+        self.add()
+        self.observe_speed(100, active_time=1000)
+        with patch.object(self.plugin, "_reconcile_shared_entry", side_effect=SharedError("查询失败")):
+            self.plugin._reconcile_shared_entry_safely(self.entry())
+        self.observe_speed(700, active_time=1600)
+        self.downloader.stop_torrents.assert_not_called()
+        self.assertEqual(self.entry()["phase"], "queued")
+
+    def test_speed_policy_change_resets_window_even_with_matching_active_time(self):
+        self.plugin._shared_slow_download_minutes = 10
+        self.add()
+        self.observe_speed(100, active_time=1000)
+        self.plugin._shared_slow_download_minutes = 5
+        self.observe_speed(700, active_time=1600)
         self.downloader.stop_torrents.assert_not_called()
         self.assertEqual(self.entry()["phase"], "queued")
 
@@ -1153,6 +1236,7 @@ class AdmissionTests(unittest.TestCase):
             if call.args[1]["op"] == "update"
             for row in call.args[1]["updates"]
         ))
+        self.thread_helper.return_value.submit.assert_not_called()
 
 
 class TransportTests(unittest.TestCase):
