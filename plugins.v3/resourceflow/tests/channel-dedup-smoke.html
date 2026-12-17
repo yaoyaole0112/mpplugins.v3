@@ -107,7 +107,7 @@
     shared.requests[0].claim_links = ['9'.repeat(32)]
     shared.requests[0].rejected[0].claim = '8'.repeat(32)
     shared.records[0].request_id = 'b'.repeat(32)
-    shared.integrity_error = '共享占位关联异常 1 个，暂缓新增下载'
+    shared.link_audit_warning = '共享占位关联异常 1 个，后台继续核验，不影响新增下载'
     shared.history_sync = { pending: 2, unverified: 3 }
   }
   if (new URLSearchParams(location.search).get('pack') === '1') {

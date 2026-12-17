@@ -475,6 +475,35 @@ class SharedResourceMixin:
         }}
         return {"file": file, "torrent": body["priority_torrent"], "revision": body.get("revision")}
 
+    def _schedule_shared_history_repair(self):
+        progress = getattr(self, "_shared_history", {})
+        broken_claims = {
+            entry.get("approved", {}).get(file_id)
+            for entry in getattr(self, "_shared_claims", {}).values()
+            if entry.get("integrity_error")
+            for file_id in set(entry.get("done", [])) | set(entry.get("observed_completed", []))
+            if entry.get("approved", {}).get(file_id)
+        }
+        rows, _ = self._shared_history_rows()
+        repair_ids = {
+            row["id"] for row in rows
+            if row.get("original_claim") in broken_claims
+        }
+        if not repair_ids:
+            return
+        repair_fingerprint = digest(sorted(repair_ids))
+        if progress.get("repair_fingerprint") == repair_fingerprint:
+            return
+        for key in ("acknowledged", "acknowledged_sites", "ignored"):
+            if not isinstance(progress.get(key), dict):
+                progress[key] = {}
+            for evidence_id in repair_ids:
+                progress.get(key, {}).pop(evidence_id, None)
+        progress["repair_fingerprint"] = repair_fingerprint
+        progress["repair"] = uuid.uuid4().hex
+        self._shared_history = progress
+        self.save_data("shared_history", self._shared_history)
+
     def _shared_approved_paths(self, task, torrent_hash):
         with self._shared_lock:
             return {item["path"] for entry in self._shared_claims.values()
@@ -503,12 +532,9 @@ class SharedResourceMixin:
         now = time.time()
         retry_at = getattr(self, "_shared_audit_retry_at", 0)
         if now < retry_at and not full:
-            if force:
+            if force and now < getattr(self, "_shared_audit_busy_retry_at", 0):
                 raise ApprovalBusy("协调端审批繁忙（inspect），核验冷却中，本次暂缓")
             return
-        if (force and not full and getattr(self, "_shared_integrity_error", "")
-                and now - getattr(self, "_shared_audit_at", 0) < SHARED_AUDIT_RETRY_DELAY):
-            raise SharedError(self._shared_integrity_error)
         if not force and not full and now - getattr(self, "_shared_audit_at", 0) < SHARED_AUDIT_INTERVAL:
             return
         requested, owners = [], {}
@@ -530,6 +556,12 @@ class SharedResourceMixin:
         if not requested:
             self._shared_audit_at = now
             self._shared_audit_retry_at = 0
+            unresolved = sum(bool(entry.get("integrity_error")) for entry in self._shared_claims.values())
+            self._shared_integrity_error = ""
+            self._shared_link_audit_warning = (
+                f"共享占位关联异常 {unresolved} 个，后台继续核验，不影响新增下载"
+                if unresolved else ""
+            )
             return
         logger.info(
             f"共享占位核验：本轮检查 {len(requested)} / {total} 条关联"
@@ -567,19 +599,23 @@ class SharedResourceMixin:
                             entry["done"] = sorted(set(entry.get("done", [])) | {file_id})
         except ApprovalBusy:
             self._shared_audit_retry_at = time.time() + SHARED_AUDIT_RETRY_DELAY
+            self._shared_audit_busy_retry_at = self._shared_audit_retry_at
             raise
         self._shared_audit_at = time.time()
         self._shared_audit_retry_at = 0
+        self._shared_audit_busy_retry_at = 0
         unresolved = sum(bool(entry.get("integrity_error")) for entry in self._shared_claims.values())
-        self._shared_integrity_error = f"共享占位关联异常 {unresolved} 个，暂缓新增下载" if unresolved else ""
+        self._shared_integrity_error = ""
+        self._shared_link_audit_warning = (
+            f"共享占位关联异常 {unresolved} 个，后台继续核验，不影响新增下载"
+            if unresolved else ""
+        )
         if unresolved:
             self._shared_audit_retry_at = time.time() + SHARED_AUDIT_RETRY_DELAY
-        self._save_shared()
-        if unresolved:
-            # Force a replay of confirmed completion evidence on the next attempt.
-            self._shared_history = {"repair": uuid.uuid4().hex}
+            self._schedule_shared_history_repair()
+        elif getattr(self, "_shared_history", {}).pop("repair_fingerprint", None):
             self.save_data("shared_history", self._shared_history)
-            raise SharedError(self._shared_integrity_error)
+        self._save_shared()
 
     def update_channel_dedup_settings(self, payload: ChannelDedupSettingsPayload) -> schemas.Response:
         with getattr(self, "_shared_rpc_lock", threading.RLock()):
@@ -744,9 +780,11 @@ class SharedResourceMixin:
         self._shared_history = self.get_data("shared_history") or {}
         self._shared_completed_outbox = self.get_data("shared_completed_outbox") or {}
         self._shared_integrity_error = ""
+        self._shared_link_audit_warning = ""
         self._shared_audit_at = 0
         self._shared_audit_cursor = 0
         self._shared_audit_retry_at = 0
+        self._shared_audit_busy_retry_at = 0
         self._load_shared_backoff()
         self._shared_probe = None
         self._shared_cache = None
@@ -1130,6 +1168,7 @@ class SharedResourceMixin:
                 "ignored": len(getattr(self, "_shared_history", {}).get("ignored", {})),
             },
             "integrity_error": getattr(self, "_shared_integrity_error", ""),
+            "link_audit_warning": getattr(self, "_shared_link_audit_warning", ""),
         })
 
     def get_shared_records(self, kind: str = "requests", query: str = "", status: str = "",

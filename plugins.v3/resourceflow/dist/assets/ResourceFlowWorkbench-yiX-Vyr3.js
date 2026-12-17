@@ -1796,9 +1796,22 @@ return (_ctx, _cache) => {
           _: 1
         }))
       : _createCommentVNode$1("", true),
-    (state.value.history_sync?.pending)
+    (state.value.link_audit_warning)
       ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
           key: 3,
+          type: "warning",
+          variant: "tonal",
+          density: "compact"
+        }, {
+          default: _withCtx$1(() => [
+            _createTextVNode$1(_toDisplayString$1(state.value.link_audit_warning), 1)
+          ]),
+          _: 1
+        }))
+      : _createCommentVNode$1("", true),
+    (state.value.history_sync?.pending)
+      ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
+          key: 4,
           type: "warning",
           variant: "tonal",
           density: "compact"
@@ -1810,7 +1823,7 @@ return (_ctx, _cache) => {
         }))
       : _createCommentVNode$1("", true),
     (__props.mode === 'settings')
-      ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 4 }, [
+      ? (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 5 }, [
           (state.value.https_listener_error)
             ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
                 key: 0,
@@ -2020,7 +2033,7 @@ return (_ctx, _cache) => {
               ]))
             : _createCommentVNode$1("", true)
         ], 64))
-      : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 5 }, [
+      : (_openBlock$1(), _createElementBlock$1(_Fragment$1, { key: 6 }, [
           (activeFilter.value)
             ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_12$1, [
                 _createVNode$1(_component_VTextField, {
@@ -2243,7 +2256,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-15733699"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-487d29db"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

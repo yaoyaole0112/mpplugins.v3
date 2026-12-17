@@ -424,6 +424,7 @@ class SharedAuthorityTests(unittest.TestCase):
     def make_plugin(self):
         p = ResourceFlow.__new__(ResourceFlow)
         p.get_data, p.save_data, p.update_config = Mock(return_value=None), Mock(), Mock()
+        p.get_data_path = Mock(return_value=Path(self.temp.name))
         p.chain = SimpleNamespace(recognize_media=Mock(return_value=None))
         p.init_plugin({})
         p._shared_settings = SharedSettingsPayload(enabled=True, bot_username="@testbot", instance_label="设备A")
@@ -587,16 +588,60 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertIsNone(p._add_prechecked_torrent(b"torrent", None, task, Mock(), Mock(), "a" * 40, None, "Show"))
         p._add_local_prechecked_torrent.assert_not_called()
 
-    def test_missing_active_claim_is_reported_without_reapproval(self):
+    def test_missing_active_claim_is_reported_without_blocking_new_downloads(self):
         p = self.make_plugin()
         p._shared_claims = {"c" * 32: {
-            "request_id": "c" * 32, "phase": "queued", "approved": {"d" * 24: "e" * 32}, "files": [],
+            "request_id": "c" * 32, "phase": "queued", "approved": {"d" * 24: "e" * 32},
+            "files": [], "hash": "b" * 40, "downloader": "QB",
         }}
-        with self.assertRaisesRegex(SharedError, "关联异常"):
-            p._audit_shared_links(force=True)
+        p._audit_shared_links(force=True)
         self.assertIn("缺失", p._shared_claims["c" * 32]["integrity_error"])
+        self.assertEqual(p._shared_integrity_error, "")
+        self.assertIn("不影响新增下载", p._shared_link_audit_warning)
+        self.assertFalse(p._shared_history.get("repair"))
         self.assertEqual(self.store.recent(), [])
         self.assertFalse(any(call.args[1]["op"] == "reserve" for call in p._shared_exchange.call_args_list))
+        audit_calls = p._shared_exchange.call_count
+        p._audit_shared_links(force=True)
+        self.assertEqual(p._shared_exchange.call_count, audit_calls)
+
+    def test_new_download_continues_while_association_warning_is_present(self):
+        p = self.make_plugin()
+        p._shared_claims = {"c" * 32: {
+            "request_id": "c" * 32, "phase": "queued", "approved": {"d" * 24: "e" * 32},
+            "files": [], "hash": "b" * 40, "downloader": "QB",
+        }}
+        p._audit_shared_links(force=True)
+        self.assertTrue(p._shared_link_audit_warning)
+        self.assertEqual(p._shared_integrity_error, "")
+
+        candidate = {
+            **self.media_file(279155, "f" * 24),
+            "path": "Show.S01E10.1080p.SDR.mkv",
+        }
+        p._check_shared_available = Mock()
+        p._sync_shared_history = Mock()
+        p._shared_candidates = Mock(return_value=([candidate], []))
+        p._shared_filter_local_duplicates = Mock(side_effect=lambda rows, _title: (rows, []))
+        p._filter_shared_record_cache = Mock(side_effect=lambda rows, _title: (rows, []))
+        p._shared_request_site = Mock(return_value="")
+        p._shared_task_ready = Mock(return_value=True)
+        p._pause_priority_lowers = Mock()
+        p._add_local_prechecked_torrent = Mock(return_value=True)
+        p._start_shared_download = Mock()
+        p._notify_priority_upgrade = Mock()
+        task = SimpleNamespace(
+            id="task-1", name="test", downloader="QB", brush_tag="resourceflow",
+            spec_dedup_enabled=True,
+        )
+
+        result = p._add_prechecked_torrent(
+            b"torrent", None, task, Mock(), Mock(), "a" * 40, None, "Show",
+        )
+
+        self.assertTrue(result, p._shared_claims)
+        p._add_local_prechecked_torrent.assert_called_once()
+        self.assertEqual(len(self.store.recent()), 1)
 
     def test_routine_audit_is_bounded_rotating_and_skips_terminal_history(self):
         p = self.make_plugin()
@@ -684,12 +729,14 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual(self.store.recent()[0]["id"], claim)
         with self.store.connect() as db:
             db.execute("DELETE FROM claims")
-        with self.assertRaises(SharedError):
-            p._audit_shared_links(force=True, full=True)
+        p._audit_shared_links(force=True, full=True)
+        self.assertEqual(p._shared_integrity_error, "")
+        self.assertIn("不影响新增下载", p._shared_link_audit_warning)
         p._sync_shared_history()
         p._audit_shared_links(force=True, full=True)
         self.assertEqual(self.store.recent()[0]["id"], claim)
         self.assertEqual(p._shared_integrity_error, "")
+        self.assertEqual(p._shared_link_audit_warning, "")
 
     def test_shared_completed_view_reads_authority_not_local_archive(self):
         p = self.make_plugin()

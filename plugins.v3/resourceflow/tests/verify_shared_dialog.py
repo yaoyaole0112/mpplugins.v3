@@ -653,7 +653,7 @@ async def verify(base_url, output, executable_path, host_css=None):
             assert await dialog.get_by_text("全部参与设备的共享下载记录", exact=True).count() == 0
             assert await dialog.get_by_role("tab").all_text_contents() == [
                 '本机下载申请', '共享下载记录']
-            await dialog.get_by_text("共享占位关联异常 1 个，暂缓新增下载", exact=True).wait_for()
+            await dialog.get_by_text("共享占位关联异常 1 个，后台继续核验，不影响新增下载", exact=True).wait_for()
             await dialog.get_by_text("历史完成证据待同步：2 条；同步确认前暂缓新增下载。", exact=True).wait_for()
             assert await dialog.get_by_text("历史完成证据不完整", exact=False).count() == 0
             await dialog.get_by_text(f"关联占位：{'9' * 32}", exact=True).wait_for()

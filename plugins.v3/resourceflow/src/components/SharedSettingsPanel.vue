@@ -291,6 +291,9 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
       {{ state.last_error }}
     </VAlert>
     <VAlert v-if="state.integrity_error" type="error" variant="tonal" density="compact">{{ state.integrity_error }}</VAlert>
+    <VAlert v-if="state.link_audit_warning" type="warning" variant="tonal" density="compact">
+      {{ state.link_audit_warning }}
+    </VAlert>
     <VAlert v-if="state.history_sync?.pending" type="warning" variant="tonal" density="compact">
       历史完成证据待同步：{{ state.history_sync.pending }} 条；同步确认前暂缓新增下载。
     </VAlert>
