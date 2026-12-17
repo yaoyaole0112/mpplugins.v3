@@ -9,7 +9,10 @@ from pathlib import Path
 
 from .channel_dedup import filename_title_aliases, normalize_specs, normalize_title, specs_match
 from .record_search import (
-    localized_record_titles, matches_owner, matches_record, record_display_title, record_page,
+    CATEGORY_FILTER_VERSION, aggregate_shared_records, localized_record_titles,
+    matches_media_category, matches_media_type, matches_owner, matches_record, matches_shared_status,
+    matches_site_name, media_categories, record_owners,
+    record_display_title, record_page,
 )
 from .shared_protocol import ID_PATTERN, SharedError, canonical
 
@@ -361,32 +364,39 @@ class SharedRecordCache:
                 return candidates, []
             return filter_records(db, candidates, rules, mirror=True, completed_only=age >= ACTIVE_MAX_AGE)
 
-    def search(self, scope, query, status, page, page_size, media_type, owner=""):
+    def search(self, scope, query, status, page, page_size, media_type="", owner="",
+               media_category="", site_name="", grouped=False):
         cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
         with self.connect() as db:
             db.execute("BEGIN")
             if self.progress(scope, db)["more"]:
                 return None
             titles = self._media_titles(db)
-            owners = {row[0] for row in db.execute(
-                "SELECT DISTINCT json_extract(data, '$.label') FROM mirror "
-                "WHERE COALESCE(json_extract(data, '$.label'), '') <> '' "
-                "AND json_extract(data, '$.created')>=?",
-                (cutoff,))}
             rows = db.execute(
-                "SELECT data FROM mirror WHERE (?='' OR state=?) AND (?='' OR media_type=?) "
-                "AND json_extract(data, '$.created')>=? "
-                "ORDER BY json_extract(data, '$.created') DESC, id",
-                (status, status, media_type, media_type, cutoff),
-            )
+                "SELECT data FROM mirror WHERE json_extract(data, '$.created')>=? "
+                "ORDER BY json_extract(data, '$.created') DESC, id", (cutoff,))
             items = []
             for row in rows:
                 item = json.loads(row["data"])
                 item["specs"] = normalize_specs(item["specs"])
                 item["media_title"] = record_display_title(item, titles)
-                if matches_owner(item, owner) and matches_record(item, query):
-                    items.append(item)
-            return {**record_page(items, page, page_size), "owners": sorted(owners, key=str.casefold)}
+                items.append(item)
+        owners = {owner for item in items for owner in record_owners(item)}
+        categories = {value for item in items for value in media_categories(item)}
+        sites = {item["site_name"] for item in items if item.get("site_name")}
+        if grouped:
+            items = aggregate_shared_records(items)
+        items = [item for item in items
+                 if matches_shared_status(item, status) and matches_media_type(item, media_type)
+                 and matches_media_category(item, media_category) and matches_site_name(item, site_name)
+                 and matches_owner(item, owner) and matches_record(item, query)]
+        return {
+            **record_page(items, page, page_size),
+            "owners": sorted(owners, key=str.casefold),
+            "category_options": sorted(categories, key=str.casefold),
+            "site_options": sorted(sites, key=str.casefold),
+            "filter_version": CATEGORY_FILTER_VERSION,
+        }
 
     def media_titles(self, scope):
         with self.connect() as db:

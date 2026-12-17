@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   claimLinkSummary, episodeLabel, releaseDetails, requestMediaCategory, requestMediaSummaries,
-  requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
+  requestPriorityLevels, rejectionSummaries, sharedRecordMediaSummaries, uniqueRequestRows,
 } from '../src/sharedRecordDisplay.js'
 import { normalizeSettings } from '../src/utils.js'
 
@@ -25,11 +25,31 @@ test('request summary omits codec and source while shared-record summary puts ef
   const row = file()
   assert.equal(requestMediaSummaries({ files: [row] })[0],
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
-  assert.equal(releaseDetails(row, {
-    order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'],
-  }), '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 大小 1.0 GB · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS')
+  assert.equal(sharedRecordMediaSummaries({ files: [row] })[0],
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 大小 1.0 GB · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS')
   const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
-  assert.match(source, /releaseDetails\(row, \{ order: \['resolution', 'effects', 'size'/)
+  assert.match(source, /sharedRecordMediaSummaries\(row\)/)
+})
+
+test('shared torrent summary combines consecutive episodes and counts each physical file once', () => {
+  const files = [4, 5, 6].map(episode => file(episode, {
+    file_id: `physical-${episode}`,
+    media_title: '新聊斋',
+    specs: { ...file().specs, size: 500 * 1024 ** 2 },
+  }))
+  const summary = sharedRecordMediaSummaries({ files })[0]
+  assert.match(summary, /新聊斋 · S01E04-06/)
+  assert.match(summary, /大小 1.5 GB/)
+
+  const repeatedPhysicalFile = files.map(item => ({
+    ...item, file_id: 'same-physical-file', path: 'OneTorrent.S01E04-06.mkv',
+  }))
+  assert.match(sharedRecordMediaSummaries({ files: repeatedPhysicalFile })[0], /大小 500 MB/)
+})
+
+test('shared record summary explicitly marks an unavailable historical size', () => {
+  const item = file(1, { specs: { resolution: '1080p', effects: 'SDR' } })
+  assert.match(sharedRecordMediaSummaries({ files: [item] })[0], /特效 SDR · 大小 未知/)
 })
 
 test('record heading omits category and priority while details expose both after the site', async () => {
@@ -119,9 +139,12 @@ test('priority-filter visibility setting is sent only for local request records'
 
 test('shared approval record details include category and P tier but omit ignored-history alert', async () => {
   const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
-  assert(source.includes('媒体类别：{{ row.media_category'))
-  assert(source.includes('命中档位：P{{ row.priority_level }}'))
+  assert(source.includes('媒体类别：{{ requestMediaCategory(row) }}'))
+  assert(source.includes('命中档位：{{ requestPriorityLevels(row) }}'))
   assert(!source.includes('state.history_sync?.ignored'))
+  assert.match(source, /const showSharedWarning = message => showSharedNotice\(message\)/)
+  assert.match(source, /const showSharedError = showSharedNotice/)
+  assert.match(source, /!message\.includes\('不能回退已完成或已释放的占位'\)/)
 })
 
 test('timezone and subtitle grace defaults to two days and supports disabling', () => {
@@ -142,6 +165,14 @@ test('one multi-episode physical file counts its size once', () => {
 test('repeated physical path cannot inflate the total', () => {
   const files = [file(1), file(2, { path: file(1).path })]
   assert.match(requestMediaSummaries({ files })[0], /S01E01-02.*大小 1.0 GB$/)
+})
+
+test('known size survives a duplicate row with missing size', () => {
+  const files = [
+    file(1, { path: 'Show.S01E01.mkv', specs: { ...file().specs, size: 100 } }),
+    file(2, { path: 'Show.S01E01.mkv', specs: { ...file().specs, size: null } }),
+  ]
+  assert.match(requestMediaSummaries({ files })[0], /大小 100 B$/)
 })
 
 test('conflicting sizes for the same path are not presented as a verified total', () => {

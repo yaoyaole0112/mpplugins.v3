@@ -3,8 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import SharedRecordPagination from './SharedRecordPagination.vue'
 import { unwrapResponse } from '../utils'
 import {
-  claimLinkSummary, releaseDetails, requestMediaCategory, requestMediaSummaries,
-  requestPriorityLevels, rejectionSummaries, uniqueRequestRows,
+  claimLinkSummary, requestMediaCategory, requestMediaSummaries,
+  requestPriorityLevels, rejectionSummaries, sharedRecordMediaSummaries, uniqueRequestRows,
 } from '../sharedRecordDisplay'
 
 const props = defineProps({
@@ -31,12 +31,15 @@ const requestRows = computed(() => uniqueRequestRows(recordRows.value.items).map
   ...row, mediaSummaries: requestMediaSummaries(row), rejectionSummaries: rejectionSummaries(row),
   claimSummary: claimLinkSummary(row),
 })))
+const sharedRecordRows = computed(() => recordRows.value.items.map(row => ({
+  ...row, mediaSummaries: sharedRecordMediaSummaries(row),
+})))
 const recordPage = ref(1)
 const recordsLoading = ref(false)
 const releaseBusyId = ref('')
 const recordFilters = ref({
-  requests: { query: '', owner: '', media_type: '', status: '' },
-  records: { query: '', owner: '', media_type: '', status: '' },
+  requests: { query: '', owner: '', media_category: '', site_name: '', status: '' },
+  records: { query: '', owner: '', media_category: '', site_name: '', status: '' },
 })
 const activeFilter = computed(() => recordFilters.value[props.recordTab])
 const ownerOptions = computed(() => {
@@ -48,11 +51,24 @@ const ownerOptions = computed(() => {
       .map(value => ({ value, title: value })),
   ]
 })
-const mediaTypeOptions = [
-  { value: '', title: '全部类型' },
-  { value: 'tv', title: '剧集' },
-  { value: 'movie', title: '电影' },
-]
+const categoryOptions = computed(() => {
+  const categories = new Set(recordRows.value.category_options || [])
+  if (activeFilter.value?.media_category) categories.add(activeFilter.value.media_category)
+  return [
+    { value: '', title: '全部类别' },
+    ...[...categories].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+      .map(value => ({ value, title: value })),
+  ]
+})
+const siteOptions = computed(() => {
+  const sites = new Set(recordRows.value.site_options || [])
+  if (activeFilter.value?.site_name) sites.add(activeFilter.value.site_name)
+  return [
+    { value: '', title: '全部站点' },
+    ...[...sites].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+      .map(value => ({ value, title: value })),
+  ]
+})
 let searchTimer
 let recordsGeneration = 0
 const phaseNames = {
@@ -75,8 +91,11 @@ const phaseIcons = {
   queued: 'mdi-check-circle-outline', completed: 'mdi-check-circle-outline',
   released: 'mdi-minus-circle-outline', rejected: 'mdi-close-circle-outline', uncertain: 'mdi-help-circle-outline',
 }
-const showSharedWarning = message => Boolean(message) &&
+const showSharedNotice = message => Boolean(message) &&
+  !message.includes('不能回退已完成或已释放的占位')
+const showSharedWarning = message => showSharedNotice(message) &&
   !message.includes('启动前核验发现同规格资源已完成，保持暂停，不重复下载')
+const showSharedError = showSharedNotice
 const statusOptions = computed(() => [
   { value: '', title: '全部状态' },
   ...(props.recordTab === 'requests'
@@ -93,7 +112,8 @@ async function loadRecords() {
   error.value = ''
   const params = new URLSearchParams({
     kind: props.recordTab, query: activeFilter.value.query || '', owner: activeFilter.value.owner || '',
-    media_type: activeFilter.value.media_type || '', status: activeFilter.value.status || '',
+    media_category: activeFilter.value.media_category || '', site_name: activeFilter.value.site_name || '',
+    status: activeFilter.value.status || '',
     page: String(recordPage.value), page_size: '20',
   })
   if (props.recordTab === 'requests' && props.hidePriorityFilterRecords) {
@@ -130,6 +150,23 @@ function requestSummary(row) {
   if (row.phase === 'completed') return `已完成（${completed || approved}）`
   if (['reserved', 'adding'].includes(row.phase)) return `已批准（${approved}）`
   return phaseNames[row.phase] || row.phase
+}
+
+function sharedRecordStateLabel(row) {
+  const states = Object.entries(row.state_counts || {})
+  if (states.length > 1) {
+    return states.map(([state, count]) => `${phaseNames[state] || state}（${count}）`).join('、')
+  }
+  return phaseNames[row.state] || row.state
+}
+
+function sharedRecordIds(row) {
+  const ids = row.claim_ids || [row.id]
+  return ids.length > 1 ? `${ids[0]} 等${ids.length}个` : ids[0]
+}
+
+function sharedRecordOwner(row) {
+  return (row.labels || [row.label]).filter(Boolean).join('、') || '-'
 }
 
 async function load(reset = false) {
@@ -228,7 +265,8 @@ watch(() => [draft.value.enabled, draft.value.host_coordinator], ([enabled, host
 }, { immediate: true })
 watch(recordsLoading, value => emit('loading-change', value), { immediate: true })
 watch(() => [props.recordTab, activeFilter.value?.query, activeFilter.value?.owner,
-  activeFilter.value?.media_type, activeFilter.value?.status, props.hidePriorityFilterRecords], (values, previous) => {
+  activeFilter.value?.media_category, activeFilter.value?.site_name,
+  activeFilter.value?.status, props.hidePriorityFilterRecords], (values, previous) => {
   if (props.mode !== 'records') return
   clearTimeout(searchTimer)
   recordsGeneration += 1
@@ -239,7 +277,7 @@ watch(() => [props.recordTab, activeFilter.value?.query, activeFilter.value?.own
   recordPage.value = 1
   if (!activeFilter.value) return
   const delay = values[0] === previous[0] && values[2] === previous[2]
-    && values[3] === previous[3] && values[4] === previous[4] ? 300 : 0
+    && values[3] === previous[3] && values[4] === previous[4] && values[5] === previous[5] ? 300 : 0
   searchTimer = setTimeout(loadRecords, delay)
 })
 onUnmounted(() => { clearTimeout(searchTimer); recordsGeneration += 1 })
@@ -248,7 +286,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 
 <template>
   <section class="shared-settings" :class="{ 'shared-settings--compact': mode === 'settings' }">
-    <VAlert v-if="error" type="error" variant="tonal" density="compact">{{ error }}</VAlert>
+    <VAlert v-if="showSharedError(error)" type="error" variant="tonal" density="compact">{{ error }}</VAlert>
     <VAlert v-if="showSharedWarning(state.last_error)" type="warning" variant="tonal" density="compact">
       {{ state.last_error }}
     </VAlert>
@@ -332,14 +370,16 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         clearable maxlength="200" density="comfortable" hide-details />
       <VSelect v-model="activeFilter.owner" label="下载方筛选" :items="ownerOptions"
         item-title="title" item-value="value" clearable density="comfortable" hide-details />
-      <VSelect v-model="activeFilter.media_type" label="类型筛选" :items="mediaTypeOptions"
+      <VSelect v-model="activeFilter.media_category" label="类别筛选" :items="categoryOptions"
+        item-title="title" item-value="value" density="comfortable" hide-details />
+      <VSelect v-model="activeFilter.site_name" label="站点筛选" :items="siteOptions"
         item-title="title" item-value="value" density="comfortable" hide-details />
       <VSelect v-model="activeFilter.status" label="状态筛选" :items="statusOptions"
         density="comfortable" hide-details />
     </div>
     <div v-if="recordTab === 'requests'" class="shared-settings__records">
       <div v-if="!recordsLoading && !recordRows.items.length" class="text-body-2 text-medium-emphasis">
-        {{ activeFilter.query || activeFilter.owner || activeFilter.media_type || activeFilter.status ? '无匹配记录' : '暂无共享申请' }}
+        {{ activeFilter.query || activeFilter.owner || activeFilter.media_category || activeFilter.site_name || activeFilter.status ? '无匹配记录' : '暂无共享申请' }}
       </div>
       <article v-for="row in requestRows" :key="row.request_id" class="shared-settings__record">
         <div class="shared-settings__record-head">
@@ -390,30 +430,31 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
     </div>
     <div v-else-if="recordTab === 'records' && (state.host_coordinator || state.enabled)" class="shared-settings__records">
       <div v-if="!recordsLoading && !recordRows.items.length" class="text-body-2 text-medium-emphasis">
-        {{ activeFilter.query || activeFilter.owner || activeFilter.media_type || activeFilter.status ? '无匹配记录' : '暂无共享占位' }}
+        {{ activeFilter.query || activeFilter.owner || activeFilter.media_category || activeFilter.site_name || activeFilter.status ? '无匹配记录' : '暂无共享占位' }}
       </div>
-      <article v-for="row in recordRows.items" :key="row.id" class="shared-settings__record">
+      <article v-for="row in sharedRecordRows" :key="row.id" class="shared-settings__record">
         <div class="shared-settings__record-head">
           <div class="shared-settings__heading">
-            <div class="shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2">
-              <span>{{ releaseDetails(row, { order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'] }) }}</span>
+            <div v-for="(summary, index) in row.mediaSummaries" :key="index"
+              class="shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2">
+              <span>{{ summary }}</span>
             </div>
           </div>
           <span class="shared-settings__badge" :data-tone="phaseColors[row.state] || 'secondary'">
             <VIcon :icon="phaseIcons[row.state] || 'mdi-clock-outline'" size="16" />
-            {{ phaseNames[row.state] || row.state }}
+            {{ sharedRecordStateLabel(row) }}
           </span>
         </div>
         <strong class="shared-settings__torrent-title">{{ row.title }}</strong>
         <div class="shared-settings__meta shared-settings__claim-meta text-caption">
           <span>下载时间：{{ timestamp(row.created) }}</span><span>最近更新：{{ timestamp(row.updated) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
-          <span v-if="row.media_category">媒体类别：{{ row.media_category }}</span>
-          <span v-if="Number.isInteger(row.priority_level)">命中档位：P{{ row.priority_level }}</span>
-          <span class="shared-settings__claim-owner">下载方：{{ row.label || '-' }}</span>
+          <span v-if="requestMediaCategory(row)">媒体类别：{{ requestMediaCategory(row) }}</span>
+          <span v-if="requestPriorityLevels(row)">命中档位：{{ requestPriorityLevels(row) }}</span>
+          <span class="shared-settings__claim-owner">下载方：{{ sharedRecordOwner(row) }}</span>
         </div>
         <div class="shared-settings__ids">
-          <span class="shared-settings__id text-caption">占位编号：{{ row.id }}</span>
+          <span class="shared-settings__id text-caption">占位编号：{{ sharedRecordIds(row) }}</span>
           <span v-if="row.request_id" class="shared-settings__id text-caption">关联申请：{{ row.request_id }}</span>
         </div>
       </article>
@@ -433,7 +474,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
   container: shared-panel / inline-size;
 }
 .shared-settings--compact { gap: 12px; }
-.shared-settings__search { grid-template-columns: minmax(0, 1fr) minmax(150px, 210px) 160px minmax(150px, 170px); }
+.shared-settings__search { grid-template-columns: minmax(0, 1fr) repeat(4, minmax(135px, 180px)); }
 .shared-settings__grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px 24px; min-inline-size: 0; }
 .shared-settings__grid > * { min-inline-size: 0; }
 .shared-settings__subsection { display: grid; gap: 16px; min-inline-size: 0; }

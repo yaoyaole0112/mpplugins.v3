@@ -18,13 +18,15 @@ export function episodeLabel(row) {
     `E${pad(first)}${first === last ? '' : `-${pad(last)}`}`).join(',')}`
 }
 
-export function releaseDetails(row, { omit = [], order } = {}) {
+export function releaseDetails(row, { omit = [], order, showUnknownSize = false } = {}) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认']
   const specKeys = order || Object.keys(specLabels)
   const specs = specKeys.filter(key => !omit.includes(key)).flatMap(key => {
     const label = specLabels[key]
     const value = row.specs?.[key]
-    if (value === undefined || value === null || value === '') return []
+    if (value === undefined || value === null || value === '') {
+      return key === 'size' && showUnknownSize ? ['大小 未知'] : []
+    }
     return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? `${value} FPS` : value}`]
   })
   return [...identity.filter(Boolean), ...specs].join(' · ')
@@ -37,18 +39,25 @@ function uniqueMediaValues(row, key, format = value => value) {
 }
 
 export function requestMediaCategory(row) {
-  return uniqueMediaValues(row, 'media_category')
+  return [...new Set([
+    ...uniqueMediaValues(row, 'media_category').split('、'),
+    ...(row.media_categories || []),
+  ].filter(Boolean))].join('、')
 }
 
 export function requestPriorityLevels(row) {
-  return uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '')
+  return [...new Set([
+    ...uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '').split('、'),
+    ...(row.priority_levels || []).map(value => Number.isInteger(value) ? `P${value}` : ''),
+  ].filter(Boolean))].join('、')
 }
 
-export function requestMediaSummaries(row) {
+function mediaSummaries(row, { omit = ['codec', 'source'], order, showUnknownSize = false } = {}) {
   const groups = new Map()
   for (const [index, file] of (row.files || []).entries()) {
+    const identity = file.tmdb_id || `${file.media_source || ''}:${file.media_id || `unknown-${index}`}`
     const key = JSON.stringify([
-      file.media_type, file.tmdb_id || `unknown-${index}`, file.season,
+      file.media_type, identity, file.season,
       ...qualityKeys.map(field => file.specs?.[field] === '' ? null : file.specs?.[field] ?? null),
     ])
     if (!groups.has(key)) groups.set(key, { file, episodes: new Set(), sizes: new Map() })
@@ -56,22 +65,38 @@ export function requestMediaSummaries(row) {
     for (const episode of file.episodes || []) group.episodes.add(episode)
     if (!group.file.media_title && file.media_title) group.file = file
     // A physical multi-episode file contributes its size once, not once per episode.
-    const physicalFile = file.path || file.id || index
+    const physicalFile = file.path || file.file_id || file.id || index
     const size = file.specs?.size
     const validSize = typeof size === 'number' && Number.isFinite(size) && size > 0
-    const previous = group.sizes.get(physicalFile)
-    if (!group.sizes.has(physicalFile)) group.sizes.set(physicalFile, validSize ? size : null)
-    else if (previous !== size) group.sizes.set(physicalFile, null)
+    if (!group.sizes.has(physicalFile)) group.sizes.set(physicalFile, { size: null, conflict: false })
+    const physicalSize = group.sizes.get(physicalFile)
+    if (validSize && !physicalSize.conflict) {
+      if (physicalSize.size === null) physicalSize.size = size
+      else if (physicalSize.size !== size) {
+        physicalSize.size = null
+        physicalSize.conflict = true
+      }
+    }
   }
   const summaries = [...groups.values()].map(group => {
-    const sizes = [...group.sizes.values()]
+    const sizes = [...group.sizes.values()].map(item => item.size)
     const total = sizes.every(value => value !== null) ? sizes.reduce((sum, value) => sum + value, 0) : null
     const size = Number.isFinite(total) && total > 0 ? total : null
     return releaseDetails({
       ...group.file, episodes: [...group.episodes], specs: { ...group.file.specs, size },
-    }, { omit: ['codec', 'source'] })
+    }, { omit, order, showUnknownSize })
   })
   return [...new Set(summaries)]
+}
+
+export function requestMediaSummaries(row) {
+  return mediaSummaries(row)
+}
+
+export function sharedRecordMediaSummaries(row) {
+  return mediaSummaries({ files: row.files?.length ? row.files : [row] }, {
+    omit: [], order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'], showUnknownSize: true,
+  })
 }
 
 export function uniqueRequestRows(items) {

@@ -1247,13 +1247,15 @@ function episodeLabel(row) {
     `E${pad(first)}${first === last ? '' : `-${pad(last)}`}`).join(',')}`
 }
 
-function releaseDetails(row, { omit = [], order } = {}) {
+function releaseDetails(row, { omit = [], order, showUnknownSize = false } = {}) {
   const identity = [row.media_title, episodeLabel(row), row.tmdb_id ? `TMDB ${row.tmdb_id}` : '身份待确认'];
   const specKeys = order || Object.keys(specLabels);
   const specs = specKeys.filter(key => !omit.includes(key)).flatMap(key => {
     const label = specLabels[key];
     const value = row.specs?.[key];
-    if (value === undefined || value === null || value === '') return []
+    if (value === undefined || value === null || value === '') {
+      return key === 'size' && showUnknownSize ? ['大小 未知'] : []
+    }
     return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? `${value} FPS` : value}`]
   });
   return [...identity.filter(Boolean), ...specs].join(' · ')
@@ -1266,18 +1268,25 @@ function uniqueMediaValues(row, key, format = value => value) {
 }
 
 function requestMediaCategory(row) {
-  return uniqueMediaValues(row, 'media_category')
+  return [...new Set([
+    ...uniqueMediaValues(row, 'media_category').split('、'),
+    ...(row.media_categories || []),
+  ].filter(Boolean))].join('、')
 }
 
 function requestPriorityLevels(row) {
-  return uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '')
+  return [...new Set([
+    ...uniqueMediaValues(row, 'priority_level', value => Number.isInteger(value) ? `P${value}` : '').split('、'),
+    ...(row.priority_levels || []).map(value => Number.isInteger(value) ? `P${value}` : ''),
+  ].filter(Boolean))].join('、')
 }
 
-function requestMediaSummaries(row) {
+function mediaSummaries(row, { omit = ['codec', 'source'], order, showUnknownSize = false } = {}) {
   const groups = new Map();
   for (const [index, file] of (row.files || []).entries()) {
+    const identity = file.tmdb_id || `${file.media_source || ''}:${file.media_id || `unknown-${index}`}`;
     const key = JSON.stringify([
-      file.media_type, file.tmdb_id || `unknown-${index}`, file.season,
+      file.media_type, identity, file.season,
       ...qualityKeys.map(field => file.specs?.[field] === '' ? null : file.specs?.[field] ?? null),
     ]);
     if (!groups.has(key)) groups.set(key, { file, episodes: new Set(), sizes: new Map() });
@@ -1285,22 +1294,38 @@ function requestMediaSummaries(row) {
     for (const episode of file.episodes || []) group.episodes.add(episode);
     if (!group.file.media_title && file.media_title) group.file = file;
     // A physical multi-episode file contributes its size once, not once per episode.
-    const physicalFile = file.path || file.id || index;
+    const physicalFile = file.path || file.file_id || file.id || index;
     const size = file.specs?.size;
     const validSize = typeof size === 'number' && Number.isFinite(size) && size > 0;
-    const previous = group.sizes.get(physicalFile);
-    if (!group.sizes.has(physicalFile)) group.sizes.set(physicalFile, validSize ? size : null);
-    else if (previous !== size) group.sizes.set(physicalFile, null);
+    if (!group.sizes.has(physicalFile)) group.sizes.set(physicalFile, { size: null, conflict: false });
+    const physicalSize = group.sizes.get(physicalFile);
+    if (validSize && !physicalSize.conflict) {
+      if (physicalSize.size === null) physicalSize.size = size;
+      else if (physicalSize.size !== size) {
+        physicalSize.size = null;
+        physicalSize.conflict = true;
+      }
+    }
   }
   const summaries = [...groups.values()].map(group => {
-    const sizes = [...group.sizes.values()];
+    const sizes = [...group.sizes.values()].map(item => item.size);
     const total = sizes.every(value => value !== null) ? sizes.reduce((sum, value) => sum + value, 0) : null;
     const size = Number.isFinite(total) && total > 0 ? total : null;
     return releaseDetails({
       ...group.file, episodes: [...group.episodes], specs: { ...group.file.specs, size },
-    }, { omit: ['codec', 'source'] })
+    }, { omit, order, showUnknownSize })
   });
   return [...new Set(summaries)]
+}
+
+function requestMediaSummaries(row) {
+  return mediaSummaries(row)
+}
+
+function sharedRecordMediaSummaries(row) {
+  return mediaSummaries({ files: row.files?.length ? row.files : [row] }, {
+    omit: [], order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'], showUnknownSize: true,
+  })
 }
 
 function uniqueRequestRows(items) {
@@ -1341,7 +1366,7 @@ function rejectionSummaries(row) {
   return summaries
 }
 
-const {toDisplayString:_toDisplayString$1,createTextVNode:_createTextVNode$1,resolveComponent:_resolveComponent$1,withCtx:_withCtx$1,openBlock:_openBlock$1,createBlock:_createBlock$1,createCommentVNode:_createCommentVNode$1,createVNode:_createVNode$1,createElementVNode:_createElementVNode$1,createElementBlock:_createElementBlock$1,Fragment:_Fragment$1,renderList:_renderList$1,unref:_unref$1,normalizeClass:_normalizeClass$1} = await importShared('vue');
+const {unref:_unref$1,toDisplayString:_toDisplayString$1,createTextVNode:_createTextVNode$1,resolveComponent:_resolveComponent$1,withCtx:_withCtx$1,openBlock:_openBlock$1,createBlock:_createBlock$1,createCommentVNode:_createCommentVNode$1,createVNode:_createVNode$1,createElementVNode:_createElementVNode$1,createElementBlock:_createElementBlock$1,Fragment:_Fragment$1,renderList:_renderList$1,normalizeClass:_normalizeClass$1} = await importShared('vue');
 
 
 const _hoisted_1$1 = { class: "shared-settings__grid shared-settings__grid--switches" };
@@ -1422,16 +1447,15 @@ const _hoisted_31$1 = {
 };
 const _hoisted_32$1 = { class: "shared-settings__record-head" };
 const _hoisted_33$1 = { class: "shared-settings__heading" };
-const _hoisted_34$1 = { class: "shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2" };
-const _hoisted_35$1 = ["data-tone"];
-const _hoisted_36$1 = { class: "shared-settings__torrent-title" };
-const _hoisted_37$1 = { class: "shared-settings__meta shared-settings__claim-meta text-caption" };
-const _hoisted_38$1 = { key: 0 };
-const _hoisted_39$1 = { key: 1 };
-const _hoisted_40$1 = { class: "shared-settings__claim-owner" };
-const _hoisted_41$1 = { class: "shared-settings__ids" };
-const _hoisted_42$1 = { class: "shared-settings__id text-caption" };
-const _hoisted_43$1 = {
+const _hoisted_34$1 = ["data-tone"];
+const _hoisted_35$1 = { class: "shared-settings__torrent-title" };
+const _hoisted_36$1 = { class: "shared-settings__meta shared-settings__claim-meta text-caption" };
+const _hoisted_37$1 = { key: 0 };
+const _hoisted_38$1 = { key: 1 };
+const _hoisted_39$1 = { class: "shared-settings__claim-owner" };
+const _hoisted_40$1 = { class: "shared-settings__ids" };
+const _hoisted_41$1 = { class: "shared-settings__id text-caption" };
+const _hoisted_42$1 = {
   key: 0,
   class: "shared-settings__id text-caption"
 };
@@ -1469,12 +1493,15 @@ const requestRows = computed$1(() => uniqueRequestRows(recordRows.value.items).m
   ...row, mediaSummaries: requestMediaSummaries(row), rejectionSummaries: rejectionSummaries(row),
   claimSummary: claimLinkSummary(row),
 })));
+const sharedRecordRows = computed$1(() => recordRows.value.items.map(row => ({
+  ...row, mediaSummaries: sharedRecordMediaSummaries(row),
+})));
 const recordPage = ref$1(1);
 const recordsLoading = ref$1(false);
 const releaseBusyId = ref$1('');
 const recordFilters = ref$1({
-  requests: { query: '', owner: '', media_type: '', status: '' },
-  records: { query: '', owner: '', media_type: '', status: '' },
+  requests: { query: '', owner: '', media_category: '', site_name: '', status: '' },
+  records: { query: '', owner: '', media_category: '', site_name: '', status: '' },
 });
 const activeFilter = computed$1(() => recordFilters.value[props.recordTab]);
 const ownerOptions = computed$1(() => {
@@ -1486,11 +1513,24 @@ const ownerOptions = computed$1(() => {
       .map(value => ({ value, title: value })),
   ]
 });
-const mediaTypeOptions = [
-  { value: '', title: '全部类型' },
-  { value: 'tv', title: '剧集' },
-  { value: 'movie', title: '电影' },
-];
+const categoryOptions = computed$1(() => {
+  const categories = new Set(recordRows.value.category_options || []);
+  if (activeFilter.value?.media_category) categories.add(activeFilter.value.media_category);
+  return [
+    { value: '', title: '全部类别' },
+    ...[...categories].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+      .map(value => ({ value, title: value })),
+  ]
+});
+const siteOptions = computed$1(() => {
+  const sites = new Set(recordRows.value.site_options || []);
+  if (activeFilter.value?.site_name) sites.add(activeFilter.value.site_name);
+  return [
+    { value: '', title: '全部站点' },
+    ...[...sites].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+      .map(value => ({ value, title: value })),
+  ]
+});
 let searchTimer;
 let recordsGeneration = 0;
 const phaseNames = {
@@ -1513,8 +1553,11 @@ const phaseIcons = {
   queued: 'mdi-check-circle-outline', completed: 'mdi-check-circle-outline',
   released: 'mdi-minus-circle-outline', rejected: 'mdi-close-circle-outline', uncertain: 'mdi-help-circle-outline',
 };
-const showSharedWarning = message => Boolean(message) &&
+const showSharedNotice = message => Boolean(message) &&
+  !message.includes('不能回退已完成或已释放的占位');
+const showSharedWarning = message => showSharedNotice(message) &&
   !message.includes('启动前核验发现同规格资源已完成，保持暂停，不重复下载');
+const showSharedError = showSharedNotice;
 const statusOptions = computed$1(() => [
   { value: '', title: '全部状态' },
   ...(props.recordTab === 'requests'
@@ -1531,7 +1574,8 @@ async function loadRecords() {
   error.value = '';
   const params = new URLSearchParams({
     kind: props.recordTab, query: activeFilter.value.query || '', owner: activeFilter.value.owner || '',
-    media_type: activeFilter.value.media_type || '', status: activeFilter.value.status || '',
+    media_category: activeFilter.value.media_category || '', site_name: activeFilter.value.site_name || '',
+    status: activeFilter.value.status || '',
     page: String(recordPage.value), page_size: '20',
   });
   if (props.recordTab === 'requests' && props.hidePriorityFilterRecords) {
@@ -1568,6 +1612,23 @@ function requestSummary(row) {
   if (row.phase === 'completed') return `已完成（${completed || approved}）`
   if (['reserved', 'adding'].includes(row.phase)) return `已批准（${approved}）`
   return phaseNames[row.phase] || row.phase
+}
+
+function sharedRecordStateLabel(row) {
+  const states = Object.entries(row.state_counts || {});
+  if (states.length > 1) {
+    return states.map(([state, count]) => `${phaseNames[state] || state}（${count}）`).join('、')
+  }
+  return phaseNames[row.state] || row.state
+}
+
+function sharedRecordIds(row) {
+  const ids = row.claim_ids || [row.id];
+  return ids.length > 1 ? `${ids[0]} 等${ids.length}个` : ids[0]
+}
+
+function sharedRecordOwner(row) {
+  return (row.labels || [row.label]).filter(Boolean).join('、') || '-'
 }
 
 async function load(reset = false) {
@@ -1666,7 +1727,8 @@ watch$1(() => [draft.value.enabled, draft.value.host_coordinator], ([enabled, ho
 }, { immediate: true });
 watch$1(recordsLoading, value => emit('loading-change', value), { immediate: true });
 watch$1(() => [props.recordTab, activeFilter.value?.query, activeFilter.value?.owner,
-  activeFilter.value?.media_type, activeFilter.value?.status, props.hidePriorityFilterRecords], (values, previous) => {
+  activeFilter.value?.media_category, activeFilter.value?.site_name,
+  activeFilter.value?.status, props.hidePriorityFilterRecords], (values, previous) => {
   if (props.mode !== 'records') return
   clearTimeout(searchTimer);
   recordsGeneration += 1;
@@ -1677,7 +1739,7 @@ watch$1(() => [props.recordTab, activeFilter.value?.query, activeFilter.value?.o
   recordPage.value = 1;
   if (!activeFilter.value) return
   const delay = values[0] === previous[0] && values[2] === previous[2]
-    && values[3] === previous[3] && values[4] === previous[4] ? 300 : 0;
+    && values[3] === previous[3] && values[4] === previous[4] && values[5] === previous[5] ? 300 : 0;
   searchTimer = setTimeout(loadRecords, delay);
 });
 onUnmounted$1(() => { clearTimeout(searchTimer); recordsGeneration += 1; });
@@ -1695,7 +1757,7 @@ return (_ctx, _cache) => {
   return (_openBlock$1(), _createElementBlock$1("section", {
     class: _normalizeClass$1(["shared-settings", { 'shared-settings--compact': __props.mode === 'settings' }])
   }, [
-    (error.value)
+    (_unref$1(showSharedError)(error.value))
       ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
           key: 0,
           type: "error",
@@ -1877,19 +1939,19 @@ return (_ctx, _cache) => {
                 (draft.value.https_listener)
                   ? (_openBlock$1(), _createElementBlock$1("dl", _hoisted_7$1, [
                       _createElementVNode$1("div", null, [
-                        _cache[18] || (_cache[18] = _createElementVNode$1("dt", null, "协调端：", -1)),
+                        _cache[19] || (_cache[19] = _createElementVNode$1("dt", null, "协调端：", -1)),
                         _createElementVNode$1("dd", null, _toDisplayString$1(state.value.host_coordinator ? state.value.coordinator_running ? '本机运行中' : '本机未运行' : '远端'), 1)
                       ]),
                       _createElementVNode$1("div", null, [
-                        _cache[19] || (_cache[19] = _createElementVNode$1("dt", null, "最近审批确认：", -1)),
+                        _cache[20] || (_cache[20] = _createElementVNode$1("dt", null, "最近审批确认：", -1)),
                         _createElementVNode$1("dd", null, _toDisplayString$1(timestamp(state.value.last_ok)), 1)
                       ]),
                       _createElementVNode$1("div", null, [
-                        _cache[20] || (_cache[20] = _createElementVNode$1("dt", null, "协调端规则版本：", -1)),
+                        _cache[21] || (_cache[21] = _createElementVNode$1("dt", null, "协调端规则版本：", -1)),
                         _createElementVNode$1("dd", null, _toDisplayString$1(state.value.probe?.policy?.revision?.slice(0, 12) || '-'), 1)
                       ]),
                       _createElementVNode$1("div", null, [
-                        _cache[21] || (_cache[21] = _createElementVNode$1("dt", null, "私网链路自检：", -1)),
+                        _cache[22] || (_cache[22] = _createElementVNode$1("dt", null, "私网链路自检：", -1)),
                         _createElementVNode$1("dd", null, _toDisplayString$1(!state.value.approval_health?.configured ? '待配置自检域名' :
             state.value.approval_health.state === 'down' ? `异常：${state.value.approval_health.error || '等待恢复'}` :
               state.value.approval_health.state === 'up' ? '正常' : '等待首次检查'), 1)
@@ -1943,15 +2005,15 @@ return (_ctx, _cache) => {
                 ]),
                 _createElementVNode$1("dl", _hoisted_11$1, [
                   _createElementVNode$1("div", null, [
-                    _cache[22] || (_cache[22] = _createElementVNode$1("dt", null, "协调端：", -1)),
+                    _cache[23] || (_cache[23] = _createElementVNode$1("dt", null, "协调端：", -1)),
                     _createElementVNode$1("dd", null, _toDisplayString$1(state.value.host_coordinator ? state.value.coordinator_running ? '本机运行中' : '本机未运行' : '远端'), 1)
                   ]),
                   _createElementVNode$1("div", null, [
-                    _cache[23] || (_cache[23] = _createElementVNode$1("dt", null, "最近审批确认：", -1)),
+                    _cache[24] || (_cache[24] = _createElementVNode$1("dt", null, "最近审批确认：", -1)),
                     _createElementVNode$1("dd", null, _toDisplayString$1(timestamp(state.value.last_ok)), 1)
                   ]),
                   _createElementVNode$1("div", null, [
-                    _cache[24] || (_cache[24] = _createElementVNode$1("dt", null, "协调端规则版本：", -1)),
+                    _cache[25] || (_cache[25] = _createElementVNode$1("dt", null, "协调端规则版本：", -1)),
                     _createElementVNode$1("dd", null, _toDisplayString$1(state.value.probe?.policy?.revision?.slice(0, 12) || '-'), 1)
                   ])
                 ])
@@ -1983,18 +2045,28 @@ return (_ctx, _cache) => {
                   "hide-details": ""
                 }, null, 8, ["modelValue", "items"]),
                 _createVNode$1(_component_VSelect, {
-                  modelValue: activeFilter.value.media_type,
-                  "onUpdate:modelValue": _cache[15] || (_cache[15] = $event => ((activeFilter.value.media_type) = $event)),
-                  label: "类型筛选",
-                  items: mediaTypeOptions,
+                  modelValue: activeFilter.value.media_category,
+                  "onUpdate:modelValue": _cache[15] || (_cache[15] = $event => ((activeFilter.value.media_category) = $event)),
+                  label: "类别筛选",
+                  items: categoryOptions.value,
                   "item-title": "title",
                   "item-value": "value",
                   density: "comfortable",
                   "hide-details": ""
-                }, null, 8, ["modelValue"]),
+                }, null, 8, ["modelValue", "items"]),
+                _createVNode$1(_component_VSelect, {
+                  modelValue: activeFilter.value.site_name,
+                  "onUpdate:modelValue": _cache[16] || (_cache[16] = $event => ((activeFilter.value.site_name) = $event)),
+                  label: "站点筛选",
+                  items: siteOptions.value,
+                  "item-title": "title",
+                  "item-value": "value",
+                  density: "comfortable",
+                  "hide-details": ""
+                }, null, 8, ["modelValue", "items"]),
                 _createVNode$1(_component_VSelect, {
                   modelValue: activeFilter.value.status,
-                  "onUpdate:modelValue": _cache[16] || (_cache[16] = $event => ((activeFilter.value.status) = $event)),
+                  "onUpdate:modelValue": _cache[17] || (_cache[17] = $event => ((activeFilter.value.status) = $event)),
                   label: "状态筛选",
                   items: statusOptions.value,
                   density: "comfortable",
@@ -2005,7 +2077,7 @@ return (_ctx, _cache) => {
           (__props.recordTab === 'requests')
             ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_13$1, [
                 (!recordsLoading.value && !recordRows.value.items.length)
-                  ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_14$1, _toDisplayString$1(activeFilter.value.query || activeFilter.value.owner || activeFilter.value.media_type || activeFilter.value.status ? '无匹配记录' : '暂无共享申请'), 1))
+                  ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_14$1, _toDisplayString$1(activeFilter.value.query || activeFilter.value.owner || activeFilter.value.media_category || activeFilter.value.site_name || activeFilter.value.status ? '无匹配记录' : '暂无共享申请'), 1))
                   : _createCommentVNode$1("", true),
                 (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(requestRows.value, (row) => {
                   return (_openBlock$1(), _createElementBlock$1("article", {
@@ -2075,7 +2147,7 @@ return (_ctx, _cache) => {
                           disabled: Boolean(releaseBusyId.value),
                           onClick: $event => (confirmRelease(row))
                         }, {
-                          default: _withCtx$1(() => [...(_cache[25] || (_cache[25] = [
+                          default: _withCtx$1(() => [...(_cache[26] || (_cache[26] = [
                             _createTextVNode$1(" 确认任务已移除并释放占位 ", -1)
                           ]))]),
                           _: 1
@@ -2102,18 +2174,23 @@ return (_ctx, _cache) => {
             : (__props.recordTab === 'records' && (state.value.host_coordinator || state.value.enabled))
               ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_30$1, [
                   (!recordsLoading.value && !recordRows.value.items.length)
-                    ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_31$1, _toDisplayString$1(activeFilter.value.query || activeFilter.value.owner || activeFilter.value.media_type || activeFilter.value.status ? '无匹配记录' : '暂无共享占位'), 1))
+                    ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_31$1, _toDisplayString$1(activeFilter.value.query || activeFilter.value.owner || activeFilter.value.media_category || activeFilter.value.site_name || activeFilter.value.status ? '无匹配记录' : '暂无共享占位'), 1))
                     : _createCommentVNode$1("", true),
-                  (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(recordRows.value.items, (row) => {
+                  (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(sharedRecordRows.value, (row) => {
                     return (_openBlock$1(), _createElementBlock$1("article", {
                       key: row.id,
                       class: "shared-settings__record"
                     }, [
                       _createElementVNode$1("div", _hoisted_32$1, [
                         _createElementVNode$1("div", _hoisted_33$1, [
-                          _createElementVNode$1("div", _hoisted_34$1, [
-                            _createElementVNode$1("span", null, _toDisplayString$1(_unref$1(releaseDetails)(row, { order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'] })), 1)
-                          ])
+                          (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(row.mediaSummaries, (summary, index) => {
+                            return (_openBlock$1(), _createElementBlock$1("div", {
+                              key: index,
+                              class: "shared-settings__preview shared-settings__media-summary shared-settings__info text-body-2"
+                            }, [
+                              _createElementVNode$1("span", null, _toDisplayString$1(summary), 1)
+                            ]))
+                          }), 128))
                         ]),
                         _createElementVNode$1("span", {
                           class: "shared-settings__badge",
@@ -2123,26 +2200,26 @@ return (_ctx, _cache) => {
                             icon: phaseIcons[row.state] || 'mdi-clock-outline',
                             size: "16"
                           }, null, 8, ["icon"]),
-                          _createTextVNode$1(" " + _toDisplayString$1(phaseNames[row.state] || row.state), 1)
-                        ], 8, _hoisted_35$1)
+                          _createTextVNode$1(" " + _toDisplayString$1(sharedRecordStateLabel(row)), 1)
+                        ], 8, _hoisted_34$1)
                       ]),
-                      _createElementVNode$1("strong", _hoisted_36$1, _toDisplayString$1(row.title), 1),
-                      _createElementVNode$1("div", _hoisted_37$1, [
+                      _createElementVNode$1("strong", _hoisted_35$1, _toDisplayString$1(row.title), 1),
+                      _createElementVNode$1("div", _hoisted_36$1, [
                         _createElementVNode$1("span", null, "下载时间：" + _toDisplayString$1(timestamp(row.created)), 1),
                         _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                         _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
-                        (row.media_category)
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_38$1, "媒体类别：" + _toDisplayString$1(row.media_category), 1))
+                        (_unref$1(requestMediaCategory)(row))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_37$1, "媒体类别：" + _toDisplayString$1(_unref$1(requestMediaCategory)(row)), 1))
                           : _createCommentVNode$1("", true),
-                        (Number.isInteger(row.priority_level))
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_39$1, "命中档位：P" + _toDisplayString$1(row.priority_level), 1))
+                        (_unref$1(requestPriorityLevels)(row))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_38$1, "命中档位：" + _toDisplayString$1(_unref$1(requestPriorityLevels)(row)), 1))
                           : _createCommentVNode$1("", true),
-                        _createElementVNode$1("span", _hoisted_40$1, "下载方：" + _toDisplayString$1(row.label || '-'), 1)
+                        _createElementVNode$1("span", _hoisted_39$1, "下载方：" + _toDisplayString$1(sharedRecordOwner(row)), 1)
                       ]),
-                      _createElementVNode$1("div", _hoisted_41$1, [
-                        _createElementVNode$1("span", _hoisted_42$1, "占位编号：" + _toDisplayString$1(row.id), 1),
+                      _createElementVNode$1("div", _hoisted_40$1, [
+                        _createElementVNode$1("span", _hoisted_41$1, "占位编号：" + _toDisplayString$1(sharedRecordIds(row)), 1),
                         (row.request_id)
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_43$1, "关联申请：" + _toDisplayString$1(row.request_id), 1))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_42$1, "关联申请：" + _toDisplayString$1(row.request_id), 1))
                           : _createCommentVNode$1("", true)
                       ])
                     ]))
@@ -2154,7 +2231,7 @@ return (_ctx, _cache) => {
                 key: 3,
                 modelValue: recordPage.value,
                 "onUpdate:modelValue": [
-                  _cache[17] || (_cache[17] = $event => ((recordPage).value = $event)),
+                  _cache[18] || (_cache[18] = $event => ((recordPage).value = $event)),
                   loadRecords
                 ],
                 total: recordRows.value.total
@@ -2166,7 +2243,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-28dce1d8"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-15733699"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

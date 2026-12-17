@@ -22,8 +22,9 @@ from .active_dedup import download_files, paths_agree
 from .channel_dedup import candidate_file_specs, normalize_specs, parse_torrent_files
 from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ChannelDedupSettingsPayload, SharedReleaseConfirmPayload
 from .record_search import (
-    filename_display_title, matches_media_type, matches_owner, matches_record, record_display_title,
-    record_owners, record_page, record_title_key,
+    CATEGORY_FILTER_VERSION, filename_display_title, matches_media_category, matches_media_type,
+    matches_owner, matches_record, matches_site_name, media_categories,
+    record_display_title, record_owners, record_page, record_title_key,
 )
 from .shared_cache import (
     HIGH_RESOLUTION_PACK_WAIT, HIGH_RESOLUTION_WAIT, SYNC_VERSION,
@@ -1133,20 +1134,26 @@ class SharedResourceMixin:
 
     def get_shared_records(self, kind: str = "requests", query: str = "", status: str = "",
                            page: int = 1, page_size: int = 20, media_type: str = "",
-                           owner: str = "", hide_priority: bool = False) -> schemas.Response:
+                           owner: str = "", hide_priority: bool = False,
+                           media_category: str = "", site_name: str = "") -> schemas.Response:
         if kind not in {"requests", "records"}:
             return schemas.Response(success=False, message="无效的记录类别")
         if kind == "records":
             store = getattr(self, "_shared_store", None)
             if store:
-                data = store.search_records(query, status, page, page_size, media_type, owner)
+                data = store.search_records(
+                    query, status, page, page_size, media_type, owner,
+                    media_category=media_category, site_name=site_name, grouped=True,
+                )
             elif getattr(self, "_shared_settings", None) and self._shared_settings.enabled:
                 self._shared_cache_activity = time.time()
                 probe = self._shared_cache_probe()
                 if probe:
                     try:
                         data = self._shared_cache.search(self._shared_cache_scope(probe), query, status, page,
-                                                         page_size, media_type, owner)
+                                                         page_size, media_type, owner,
+                                                         media_category=media_category, site_name=site_name,
+                                                         grouped=True)
                     except (sqlite3.Error, KeyError, TypeError, ValueError):
                         data = None
                     if data is not None:
@@ -1156,38 +1163,50 @@ class SharedResourceMixin:
                         response = self._shared_exchange(uuid.uuid4().hex, {
                             "op": "records", "query": query[:200], "status": status,
                             "page": page, "page_size": min(page_size, 20), "media_type": media_type,
-                            "owner": owner[:80]})
+                            "owner": owner[:80], "media_category": media_category[:120],
+                            "site_name": site_name[:80], "grouped": True})
                     self._require_shared_authority(response)
                     data = response["records"]
-                    if owner and "owners" not in data:
-                        raise SharedError("协调端版本较旧，暂不支持下载方筛选；请先更新协调端")
+                    if data.get("filter_version", 0) < CATEGORY_FILTER_VERSION:
+                        raise SharedError("协调端版本较旧，暂不支持类别/站点筛选与种子记录聚合；请先更新协调端插件")
                 except SharedError as error:
                     return schemas.Response(success=False, message=str(error))
             else:
-                data = record_page([], page, page_size)
+                data = {**record_page([], page, page_size), "owners": [],
+                        "category_options": [], "site_options": [],
+                        "filter_version": CATEGORY_FILTER_VERSION}
         else:
             titles = self._resource_display_titles()
             sites = {}
-            with self._shared_lock:
-                rows = [self._shared_request_status(row, titles, sites) for row in self._shared_claims.values()]
-            owners = set()
-            filtered = []
             history_cutoff = time.time() - 5 * 24 * 60 * 60
+            with self._shared_lock:
+                recent_claims = [row for row in self._shared_claims.values()
+                                 if (row.get("created") or 0) >= history_cutoff]
+                rows = [self._shared_request_status(row, titles, sites) for row in recent_claims]
+            owners = {owner for row in rows for owner in record_owners(row)}
+            categories = {value for row in rows for value in media_categories(row)}
+            site_options = {row["site_name"] for row in rows if row.get("site_name")}
+            filtered = []
             for row in rows:
-                owners.update(record_owners(row))
-                if (row.get("created") or 0) < history_cutoff:
-                    continue
                 if kind == "requests" and hide_priority and row.get("priority_filtered"):
                     continue
                 phase = row.get("phase")
                 matches_status = (not status or phase == status
                                   or status == "queued" and phase == "awaiting_start")
                 if (matches_status and matches_media_type(row, media_type)
+                        and matches_media_category(row, media_category)
+                        and matches_site_name(row, site_name)
                         and matches_owner(row, owner) and matches_record(row, query)):
                     filtered.append(row)
             rows = filtered
             rows.sort(key=lambda row: (-(row.get("created") or 0), row["request_id"]))
-            data = {**record_page(rows, page, page_size), "owners": sorted(owners, key=str.casefold)}
+            data = {
+                **record_page(rows, page, page_size),
+                "owners": sorted(owners, key=str.casefold),
+                "category_options": sorted(categories, key=str.casefold),
+                "site_options": sorted(site_options, key=str.casefold),
+                "filter_version": CATEGORY_FILTER_VERSION,
+            }
         return schemas.Response(success=True, data=self._shared_record_display_page(data, kind))
 
     def _shared_record_display_page(self, data, kind):
@@ -1213,20 +1232,20 @@ class SharedResourceMixin:
                 file.get("id"): file for file in entry.get("files") or []
                 if isinstance(file, dict) and file.get("id")
             }
+            for file_id, source in files_by_id.items():
+                request_files[(request_id, file_id)] = source
             for file_id, claim_id in (entry.get("approved") or {}).items():
                 source = files_by_id.get(file_id)
                 if not isinstance(source, dict):
                     continue
-                request_files[(request_id, file_id)] = source
                 if isinstance(claim_id, str):
                     claim_files[claim_id] = source
-        items = []
-        for row in data["items"]:
+        def enrich_record(row):
             item = display_title(row, row.get("title"))
-            entry = claims.get(row.get("request_id"))
-            source = request_files.get((row.get("request_id"), row.get("file_id")))
+            entry = claims.get(item.get("request_id"))
+            source = request_files.get((item.get("request_id"), item.get("file_id")))
             if source is None:
-                source = claim_files.get(row.get("id"))
+                source = claim_files.get(item.get("id"))
             source_specs = source.get("specs") if isinstance(source, dict) else None
             specs = dict(item.get("specs") or {})
             if isinstance(source_specs, dict):
@@ -1235,13 +1254,43 @@ class SharedResourceMixin:
                         specs[key] = source_specs[key]
             if specs.get("effects") in (None, ""):
                 # Match the candidate parser's naming convention for legacy rows.
-                parsed = candidate_file_specs("", None, row.get("title") or "", "")
+                parsed = candidate_file_specs("", None, item.get("title") or "", "")
                 if parsed and parsed[0].get("effects"):
                     specs["effects"] = parsed[0]["effects"]
             if specs != (item.get("specs") or {}):
                 item = {**item, "specs": normalize_specs(specs)}
-            if not item.get("site_name") and entry and row["id"] in (entry.get("approved") or {}).values():
+            if not item.get("site_name") and entry and item.get("id") in (entry.get("approved") or {}).values():
                 item = {**item, "site_name": self._shared_request_site(entry, sites)}
+            return item
+
+        items = []
+        for row in data["items"]:
+            if row.get("files"):
+                constituents = [enrich_record(file) for file in row["files"]]
+                item = {**row, "files": constituents}
+                sizes, size_conflicts = {}, set()
+                for file in constituents:
+                    physical_id = file.get("file_id") or file.get("id")
+                    if not physical_id:
+                        continue
+                    size = (file.get("specs") or {}).get("size")
+                    valid = type(size) in {int, float} and math.isfinite(size) and size > 0
+                    sizes.setdefault(physical_id, None)
+                    if valid and physical_id not in size_conflicts:
+                        if sizes[physical_id] is None:
+                            sizes[physical_id] = size
+                        elif sizes[physical_id] != size:
+                            sizes[physical_id] = None
+                            size_conflicts.add(physical_id)
+                total_size = sum(sizes.values()) if sizes and all(value is not None for value in sizes.values()) else None
+                specs = dict(row.get("specs") or {})
+                if total_size is not None and math.isfinite(total_size) and total_size > 0:
+                    specs["size"] = total_size
+                else:
+                    specs.pop("size", None)
+                item["specs"] = normalize_specs(specs)
+            else:
+                item = enrich_record(row)
             items.append(item)
         return {**data, "items": items}
 

@@ -71,6 +71,12 @@ def completion_rows(records, attributes, *, allow_missing_linked=False):
             resolution = specs.get("resolution")
             if isinstance(resolution, str) and 0 < len(resolution) <= 80:
                 stored_specs["resolution"] = normalize_specs({"resolution": resolution})["resolution"]
+            effects = specs.get("effects")
+            if isinstance(effects, str) and 0 < len(effects) <= 80:
+                stored_specs["effects"] = normalize_specs({"effects": effects})["effects"]
+            size = specs.get("size")
+            if (type(size) in {int, float} and math.isfinite(size) and size > 0):
+                stored_specs["size"] = size
             row = {
                 "media_type": kind,
                 "tmdb_id": identity if media_source == "themoviedb" else None,

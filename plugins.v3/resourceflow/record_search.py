@@ -1,5 +1,6 @@
 """Search displayable approval records without inspecting private download payloads."""
 
+import math
 import re
 import unicodedata
 
@@ -20,6 +21,7 @@ TEXT_FIELDS = (
     "media_source", "media_id", "douban_id",
 )
 SPEC_FIELDS = ("resolution", "effects", "codec", "source", "fps", "size")
+CATEGORY_FILTER_VERSION = 2
 CHINESE_TITLE = re.compile(r"[\u3400-\u9fff]")
 CHINESE_TITLE_PREFIX = re.compile(r"^[\u3400-\u9fff][\u3400-\u9fff0-9 、，！：·？！《》「」“”',:!?—-]*")
 
@@ -161,6 +163,108 @@ def matches_media_type(row, media_type=""):
         return True
     return any(isinstance(item, dict) and item.get("media_type") == selected
                for item in row.get("files") or [])
+
+
+def media_categories(row):
+    values = set()
+    for item in row.get("files") or []:
+        if isinstance(item, dict) and isinstance(item.get("media_category"), str):
+            value = item["media_category"].strip()
+            if value:
+                values.add(value)
+    value = row.get("media_category")
+    if isinstance(value, str) and value.strip():
+        values.update(part.strip() for part in value.split("、") if part.strip())
+    return values
+
+
+def matches_media_category(row, category=""):
+    selected = _normalize(category or "")
+    return not selected or any(_normalize(value) == selected for value in media_categories(row))
+
+
+def matches_site_name(row, site_name=""):
+    selected = _normalize(site_name or "")
+    return not selected or _normalize(row.get("site_name") or "") == selected
+
+
+def _shared_record_group_key(row):
+    request_id = row.get("request_id")
+    if (not re.fullmatch(r"[a-f0-9]{32}", str(request_id or ""))
+            or not re.fullmatch(r"[a-f0-9]{24}", str(row.get("file_id") or ""))
+            or not row.get("title") or not record_title_key(row)):
+        return None
+    # Legacy import batches can reuse a request ID for unrelated torrents.
+    return (request_id, row.get("label"), row.get("title"), row.get("site_name"),
+            record_title_key(row), row.get("season"))
+
+
+def aggregate_shared_records(items):
+    """Group one torrent's file claims for display, retaining every constituent claim."""
+    groups, order = {}, []
+    for row in items:
+        key = _shared_record_group_key(row)
+        if key is None:
+            order.append([row])
+        elif key in groups:
+            groups[key].append(row)
+        else:
+            groups[key] = [row]
+            order.append(groups[key])
+
+    aggregated = []
+    for rows in order:
+        if len(rows) == 1:
+            aggregated.append(rows[0])
+            continue
+        result = dict(rows[0])
+        result["files"] = rows
+        result["episodes"] = sorted({
+            episode for row in rows for episode in row.get("episodes") or []
+            if type(episode) is int
+        })
+        sizes, size_conflicts, states = {}, set(), {}
+        for row in rows:
+            file_id = row["file_id"]
+            size = (row.get("specs") or {}).get("size")
+            valid = type(size) in {int, float} and math.isfinite(size) and size > 0
+            sizes.setdefault(file_id, None)
+            if valid and file_id not in size_conflicts:
+                if sizes[file_id] is None:
+                    sizes[file_id] = size
+                elif sizes[file_id] != size:
+                    sizes[file_id] = None
+                    size_conflicts.add(file_id)
+            state = row.get("state")
+            states[state] = states.get(state, 0) + 1
+        total = sum(sizes.values()) if sizes and all(value is not None for value in sizes.values()) else None
+        result["specs"] = dict(result.get("specs") or {})
+        if total is not None and math.isfinite(total) and total > 0:
+            result["specs"]["size"] = total
+        else:
+            result["specs"].pop("size", None)
+        result["state_counts"] = states
+        result["state"] = next((state for state in ("queued", "reserved", "completed", "released")
+                                if state in states), result.get("state"))
+        result["labels"] = sorted({
+            row.get("label") for row in rows if isinstance(row.get("label"), str) and row["label"]
+        }, key=str.casefold)
+        result["media_categories"] = sorted({
+            value for row in rows for value in media_categories(row)
+        }, key=str.casefold)
+        result["priority_levels"] = sorted({
+            row["priority_level"] for row in rows if type(row.get("priority_level")) is int
+        })
+        result["claim_ids"] = [row["id"] for row in rows if row.get("id")]
+        result["created"] = min(row.get("created") or 0 for row in rows)
+        result["updated"] = max(row.get("updated") or 0 for row in rows)
+        result["aggregated_count"] = len(rows)
+        aggregated.append(result)
+    return aggregated
+
+
+def matches_shared_status(row, status=""):
+    return not status or row.get("state") == status or status in (row.get("state_counts") or {})
 
 
 def record_page(items, page=1, page_size=20):

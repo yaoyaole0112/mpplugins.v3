@@ -15,7 +15,10 @@ from app.sdk.logging import logger
 
 from .channel_dedup import normalize_specs, specs_match
 from .record_search import (
-    localized_record_titles, matches_owner, matches_record, record_display_title, record_page,
+    CATEGORY_FILTER_VERSION, aggregate_shared_records, localized_record_titles,
+    matches_media_category, matches_media_type, matches_owner, matches_record, matches_shared_status,
+    matches_site_name, media_categories, record_owners,
+    record_display_title, record_page,
 )
 from .shared_cache import (
     HIGH_RESOLUTION_PACK_WAIT, HIGH_RESOLUTION_WAIT,
@@ -425,7 +428,9 @@ class CoordinatorStore:
             return {"ok": True, **self.authority(db=db), "records": self.search_records(
                 str(body.get("query", ""))[:200], str(body.get("status", "")),
                 body.get("page", 1), min(int(body.get("page_size", 20)), 20),
-                str(body.get("media_type", "")), str(body.get("owner", ""))[:80])}
+                str(body.get("media_type", "")), str(body.get("owner", ""))[:80],
+                str(body.get("media_category", ""))[:120], str(body.get("site_name", ""))[:80],
+                body.get("grouped") is True)}
         if op == "inspect":
             return self._inspect(db, sender, instance, body)
         if op == "update":
@@ -991,10 +996,11 @@ class CoordinatorStore:
                 raise SharedError("历史完成证据与原占位身份或归属不一致")
             if linked:
                 claim = linked["id"]
-                specs = canonical({**item["specs"], **{
-                    key: linked_specs[key] for key, value in item["specs"].items()
-                    if value is None and linked_specs.get(key) is not None
-                }})
+                specs = dict(linked_specs)
+                for key, value in item["specs"].items():
+                    if value not in (None, "") or key not in specs:
+                        specs[key] = value
+                specs = canonical(specs)
                 if linked["state"] != "completed" or linked["specs"] != specs:
                     db.execute("UPDATE claims SET state='completed',specs=?,updated=? WHERE id=?",
                                (specs, time.time(), claim))
@@ -1376,28 +1382,37 @@ class CoordinatorStore:
             return bool(db.execute("SELECT 1 FROM claims WHERE group_id=? AND state IN ('reserved','queued') LIMIT 1",
                                    (self.group,)).fetchone())
 
-    def search_records(self, query="", status="", page=1, page_size=20, media_type="", owner=""):
+    def search_records(self, query="", status="", page=1, page_size=20,
+                       media_type="", owner="", media_category="", site_name="", grouped=False):
         cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
         with self.connect() as db:
             db.execute("BEGIN")
             titles = self._media_titles(db)
-            owners = {row[0] for row in db.execute(
-                "SELECT DISTINCT label FROM claims WHERE group_id=? AND label<>'' AND created>=?",
-                (self.group, time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60))}
             rows = db.execute(
                 f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
-                "WHERE group_id=? AND (?='' OR state=?) "
-                "AND created>=? ORDER BY created DESC, id",
-                (self.group, status, status, cutoff))
+                "WHERE group_id=? AND created>=? ORDER BY created DESC, id",
+                (self.group, cutoff))
             items = []
             for row in rows:
-                if media_type and row["media_type"] != media_type:
-                    continue
                 item = display_record(row)
                 item["media_title"] = record_display_title(item, titles)
-                if matches_owner(item, owner) and matches_record(item, query):
-                    items.append(item)
-        return {**record_page(items, page, page_size), "owners": sorted(owners, key=str.casefold)}
+                items.append(item)
+        owners = {owner for item in items for owner in record_owners(item)}
+        categories = {value for item in items for value in media_categories(item)}
+        sites = {item["site_name"] for item in items if item.get("site_name")}
+        if grouped:
+            items = aggregate_shared_records(items)
+        items = [item for item in items
+                 if matches_shared_status(item, status) and matches_media_type(item, media_type)
+                 and matches_media_category(item, media_category) and matches_site_name(item, site_name)
+                 and matches_owner(item, owner) and matches_record(item, query)]
+        return {
+            **record_page(items, page, page_size),
+            "owners": sorted(owners, key=str.casefold),
+            "category_options": sorted(categories, key=str.casefold),
+            "site_options": sorted(sites, key=str.casefold),
+            "filter_version": CATEGORY_FILTER_VERSION,
+        }
 
     def media_titles(self):
         with self.connect() as db:

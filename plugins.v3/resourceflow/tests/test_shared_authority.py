@@ -202,7 +202,7 @@ class SharedAuthorityTests(unittest.TestCase):
             evidence(specs={"resolution": "4K", "effects": "HDR", "fps": 24, "size": 1000}),
         ], ["effects"])
         self.assertEqual(skipped, 0)
-        self.assertEqual(rows[0]["specs"], {"effects": "HDR", "resolution": "2160p"})
+        self.assertEqual(rows[0]["specs"], {"effects": "HDR", "resolution": "2160p", "size": 1000})
 
     def test_imported_2160p_history_blocks_lower_quality_peer_when_resolution_is_unselected(self):
         self.store = CoordinatorStore(self.path, "resources", ["effects"], 5, RULE_DEFAULTS)

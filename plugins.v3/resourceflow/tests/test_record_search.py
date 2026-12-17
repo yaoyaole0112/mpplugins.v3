@@ -9,7 +9,8 @@ from unittest.mock import Mock
 
 from resourceflow import ResourceFlow
 from resourceflow.record_search import (
-    matches_owner, matches_record, matches_media_type, record_display_title, record_page,
+    aggregate_shared_records, matches_media_category, matches_media_type, matches_owner,
+    matches_record, matches_shared_status, matches_site_name, record_display_title, record_page,
 )
 from resourceflow.shared_coordinator import CoordinatorStore
 
@@ -72,6 +73,67 @@ class RecordSearchTests(unittest.TestCase):
             self.assertTrue(matches_record({"title": "Legacy", **fields}, "legacy"))
         self.assertFalse(matches_record({}, "剧集"))
         self.assertTrue(matches_record({"rejected": [{"reason": "同规格已占位或已完成"}]}, "资源已完成/已下载"))
+
+    def test_shared_claims_for_one_torrent_aggregate_into_episode_range(self):
+        request_id = "a" * 32
+        rows = [{
+            "id": f"{index:032x}", "request_id": request_id, "file_id": f"{index:024x}",
+            "label": "希尔伯特", "title": "New.Chat.S01.1080p.WEB-DL",
+            "site_name": "蟹黄堡", "media_title": "新聊斋", "media_type": "tv",
+            "media_source": "themoviedb", "media_id": "999", "tmdb_id": 999,
+            "season": 1, "episodes": [episode],
+            "specs": {"resolution": "1080p", "effects": "SDR", "size": 100 * index},
+            "state": state, "media_category": "国产剧", "priority_level": 3,
+            "created": 100 + index, "updated": 200 + index,
+        } for index, episode, state in ((4, 4, "queued"), (5, 5, "completed"), (6, 6, "completed"))]
+
+        result, = aggregate_shared_records(rows)
+
+        self.assertEqual(result["episodes"], [4, 5, 6])
+        self.assertEqual(result["specs"]["size"], 1500)
+        self.assertEqual(result["state"], "queued")
+        self.assertEqual(result["state_counts"], {"queued": 1, "completed": 2})
+        self.assertEqual(result["aggregated_count"], 3)
+        self.assertTrue(matches_record(result, "新聊斋 S01E06"))
+        self.assertTrue(matches_shared_status(result, "completed"))
+        self.assertTrue(matches_media_category(result, "国产剧"))
+        self.assertTrue(matches_site_name(result, "蟹黄堡"))
+        self.assertFalse(matches_site_name(result, "其他站"))
+
+    def test_shared_aggregation_does_not_merge_different_requests_or_media(self):
+        base = {
+            "id": "a" * 32, "request_id": "b" * 32, "file_id": "c" * 24,
+            "label": "设备A", "title": "Show S01 1080p", "site_name": "站点",
+            "media_type": "tv", "media_source": "themoviedb", "media_id": "123",
+            "tmdb_id": 123, "season": 1, "episodes": [1], "specs": {},
+            "state": "completed",
+        }
+        rows = [
+            base,
+            {**base, "id": "d" * 32, "file_id": "e" * 24, "request_id": "f" * 32},
+            {**base, "id": "1" * 32, "file_id": "2" * 24, "media_id": "124", "tmdb_id": 124},
+        ]
+
+        self.assertEqual(len(aggregate_shared_records(rows)), 3)
+
+    def test_shared_aggregation_uses_known_size_when_duplicate_claim_lacks_size(self):
+        base = {
+            "request_id": "a" * 32, "label": "设备A", "title": "Show S01 1080p",
+            "site_name": "站点", "media_title": "剧名", "media_type": "tv",
+            "media_source": "themoviedb", "media_id": "123", "tmdb_id": 123,
+            "season": 1, "specs": {}, "state": "completed",
+        }
+        rows = [
+            {**base, "id": "b" * 32, "file_id": "c" * 24, "episodes": [1],
+             "specs": {"size": 1024}},
+            {**base, "id": "d" * 32, "file_id": "c" * 24, "episodes": [2],
+             "specs": {}},
+        ]
+
+        result, = aggregate_shared_records(rows)
+
+        self.assertEqual(result["episodes"], [1, 2])
+        self.assertEqual(result["specs"]["size"], 1024)
 
     def test_paging_bounds_and_empty_page(self):
         self.assertEqual(record_page([], 99)["page"], 1)
