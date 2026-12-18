@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Based on annanygy's plugin (v1.0.0); modified 2026-12-03 for multilingual subtitles."""
+"""Based on annanygy's plugin (v1.0.0); modified for multilingual subtitles."""
 
 import json
 import re
@@ -19,7 +19,7 @@ class MediaInfoRenameEnhancer(_PluginBase):
 
     plugin_name = "MediaInfo命名增强"
     plugin_desc = "为整理模板补充媒体参数和原语种、中英字幕信息"
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     plugin_author = "annanygy"
     plugin_config_prefix = "mediainforenameenhancer_"
     plugin_order = 20
@@ -27,6 +27,7 @@ class MediaInfoRenameEnhancer(_PluginBase):
 
     _enabled = False
     _mediainfo_path = ""
+    _PROBE_TIMEOUT_SECONDS = 60
     _SUBTITLE_PRIORITY = {"ZH": 0, "EN": 1, "JA": 2, "KO": 3, "ES": 4}
     _SUBTITLE_LABELS_ZH = {
         "ZH": "中文字幕",
@@ -161,17 +162,25 @@ class MediaInfoRenameEnhancer(_PluginBase):
     def _probe(self, media_path: Path, release_group: Optional[str]) -> Dict[str, str]:
         try:
             completed = subprocess.run(
-                [self._mediainfo_path, "--Output=JSON", "--Full", "--", str(media_path)],
+                [self._mediainfo_path, "--Output=JSON", "--", str(media_path)],
                 capture_output=True,
                 check=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=20,
+                timeout=self._PROBE_TIMEOUT_SECONDS,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             payload = json.loads(completed.stdout)
+        except subprocess.TimeoutExpired:
+            logger.warning(
+                f"MediaInfo读取超时（{self._PROBE_TIMEOUT_SECONDS}秒），跳过媒体字段：{media_path.name}"
+            )
+            return {}
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as err:
-            logger.warning(f"MediaInfo命名增强读取失败：{media_path.name} - {str(err)}")
+            logger.warning(
+                f"MediaInfo读取失败，跳过媒体字段：{media_path.name} - "
+                f"{type(err).__name__}: {err}"
+            )
             return {}
 
         return self._parse_mediainfo(payload, media_path, release_group)
@@ -331,7 +340,8 @@ class MediaInfoRenameEnhancer(_PluginBase):
         if not re.fullmatch(r"[a-z]{2,3}", code) or code in {"und", "mul", "zxx", "mis"}:
             return ""
         return {
-            "zh": "ZH", "zho": "ZH", "chi": "ZH", "en": "EN", "eng": "EN",
+            "zh": "ZH", "zho": "ZH", "chi": "ZH", "cmn": "ZH", "yue": "ZH",
+            "en": "EN", "eng": "EN",
             "ja": "JA", "jpn": "JA", "ko": "KO", "kor": "KO", "es": "ES", "spa": "ES",
             "fra": "FR", "fre": "FR", "hin": "HI", "ita": "IT",
             "deu": "DE", "ger": "DE", "por": "PT", "rus": "RU", "ara": "AR",

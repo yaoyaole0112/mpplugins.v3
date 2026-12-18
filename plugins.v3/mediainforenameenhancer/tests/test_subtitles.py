@@ -61,6 +61,14 @@ class SubtitleFieldsTest(unittest.TestCase):
         self.assertEqual(result["miSubtitle"], "ZH-EN")
         self.assertEqual(result["miSubtitleZh"], "中-英字幕")
 
+    def test_normalizes_mandarin_and_cantonese_language_tags(self):
+        result = parse(
+            "cmn-Hans", "cmn-Hant", "yue-Hant", "en",
+            original_language="en",
+        )
+        self.assertEqual(result["miSubtitle"], "ZH-EN")
+        self.assertEqual(result["miSubtitleZh"], "中-英字幕")
+
     def test_keeps_italian_original_language_with_chinese_and_english(self):
         result = parse(
             "it-IT", "zh-Hans", "en-US", "fr-FR", "es-ES",
@@ -143,7 +151,11 @@ class SubtitleFieldsTest(unittest.TestCase):
             completed = SimpleNamespace(stdout=json.dumps({"media": {"track": tracks}}))
             with patch("subprocess.run", return_value=completed) as run:
                 plugin.on_transfer_rename_build(event)
-            self.assertEqual(run.call_args.args[0][0], "/usr/bin/mediainfo")
+            command = run.call_args.args[0]
+            self.assertEqual(command[0], "/usr/bin/mediainfo")
+            self.assertEqual(command[1:3], ["--Output=JSON", "--"])
+            self.assertNotIn("--Full", command)
+            self.assertEqual(run.call_args.kwargs["timeout"], 60)
 
         self.assertEqual(fields["title"], "episode")
         self.assertEqual(fields["miVideoFormat"], "1080p")
