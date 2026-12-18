@@ -51,6 +51,31 @@ def needs_detail_frame_rate(selected_groups: dict[str, str], title: str, descrip
     return bool(_HIGH_FRAME_RATE.search(evidence) and not _EXPLICIT_FPS.search(evidence))
 
 
+def media_region(media) -> str:
+    """Use one region per file, preserving the source order of co-productions."""
+    for field in ("origin_country", "production_countries"):
+        values = getattr(media, field, None)
+        for value in values if isinstance(values, (list, tuple)) else (values,):
+            if isinstance(value, dict):
+                value = value.get("iso_3166_1")
+            elif not isinstance(value, str):
+                value = getattr(value, "iso_3166_1", None)
+            if isinstance(value, str) and re.fullmatch("[a-zA-Z]{2}", value.strip()):
+                code = value.strip().upper()
+                if code not in {"XX", "ZZ"}:
+                    return code
+    return "UNKNOWN"
+
+
+def _uses_region(groups, module):
+    return any(
+        "RF_REGION_" in str((module.rule_set.get(token) or {}).get(key, "")).upper()
+        for group in groups
+        for token in re.findall(r"[A-Za-z0-9]+", group.rule_string or "")
+        for key in ("include", "exclude")
+    )
+
+
 def priority_detail_fields(selected_groups: dict[str, str], *, groups=None, rule_set=None) -> list[str]:
     """Find quality fields referenced by selected MP rule groups for detail-page fallback."""
     if not isinstance(selected_groups, dict) or not selected_groups:
@@ -72,7 +97,11 @@ def priority_detail_fields(selected_groups: dict[str, str], *, groups=None, rule
             if not definition.get("include"):
                 continue
             token_upper = token.upper()
-            blob = " ".join(str(item) for item in definition["include"]).upper()
+            includes = definition["include"]
+            patterns = [includes] if isinstance(includes, str) else includes
+            blob = " ".join(str(item) for item in patterns if "RF_REGION_" not in str(item).upper()).upper()
+            if not blob:
+                continue
             matched = "fps" if token_upper.endswith("FPS") else next(
                 (field for field, markers in _QUALITY_TOKEN_MARKERS.items()
                  if token_upper in markers or any(
@@ -273,7 +302,7 @@ class PriorityRuleSnapshot:
             selected_groups, groups=groups, rule_set=module.rule_set,
         )
         self.cache = {
-            name: (None, module, fingerprint)
+            name: (_uses_region([g for g in groups if g.name == name], module), module, fingerprint)
             for name, fingerprint in self.fingerprints.items()
         }
 
@@ -286,6 +315,7 @@ def evaluate(
     group_cache: dict | None = None,
     preclassified: bool = False,
     rule_snapshot: PriorityRuleSnapshot | None = None,
+    region: str | None = None,
 ) -> dict | None:
     """Use MoviePilot's own filter engine and return its selected P-level and fingerprint."""
     if not isinstance(selected_groups, dict) or not selected_groups:
@@ -334,13 +364,20 @@ def evaluate(
                 continue
             active_group = selected_name
             if selected_name in cache:
-                _, filter_module, fingerprint = cache[selected_name]
+                uses_region, filter_module, fingerprint = cache[selected_name]
             else:
                 filter_module = FilterModule()
                 filter_module.init_module()
                 fingerprint = _named_group_fingerprint(groups_by_name[selected_name], filter_module)
-                cache[selected_name] = (None, filter_module, fingerprint)
-            torrent = TorrentInfo(**torrent_fields)
+                uses_region = _uses_region(groups_by_name[selected_name], filter_module)
+                cache[selected_name] = (uses_region, filter_module, fingerprint)
+            fields = torrent_fields
+            if uses_region:
+                labels = [label for label in torrent_fields.get("labels") or []
+                          if "RF_REGION_" not in str(label).upper()]
+                labels.append(f"RF_REGION_{region or media_region(media)}")
+                fields = {**torrent_fields, "labels": labels}
+            torrent = TorrentInfo(**fields)
             matched = filter_module.filter_torrents([selected_name], [torrent], classified_media)
             if not matched:
                 continue
@@ -400,6 +437,9 @@ def evaluate_context(*, selected_groups, media_context, torrent_fields, group_ca
         "type", "title", "en_title", "year", "tmdb_id", "media_id", "media_source",
         "category", "library_category", "metadata_category", "canonical_category",
     }
+    region = media_context.get("region", "UNKNOWN")
+    if not isinstance(region, str) or not re.fullmatch(r"[A-Z]{2}|UNKNOWN", region):
+        return {"matched": False, "reason": "媒体地区代码无效"}
     values = {key: value for key, value in media_context.items() if key in allowed}
     canonical_category = values.pop("canonical_category", None)
     if canonical_category is not None:
@@ -424,6 +464,7 @@ def evaluate_context(*, selected_groups, media_context, torrent_fields, group_ca
         torrent_fields=torrent_fields,
         group_cache=group_cache,
         preclassified=bool(canonical_category),
+        region=region,
         rule_snapshot=rule_snapshot,
     )
 

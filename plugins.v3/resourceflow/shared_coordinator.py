@@ -1166,10 +1166,13 @@ class CoordinatorStore:
         if priority_context is not None:
             allowed_context = {
                 "type", "title", "en_title", "year", "tmdb_id", "media_id", "media_source",
-                "category", "library_category", "metadata_category", "canonical_category",
+                "category", "library_category", "metadata_category", "canonical_category", "region",
             }
             if not isinstance(priority_context, dict) or set(priority_context) - allowed_context:
                 raise SharedError("优先级媒体上下文无效")
+            region = priority_context.get("region", "UNKNOWN")
+            if not isinstance(region, str) or not re.fullmatch(r"[A-Z]{2}|UNKNOWN", region):
+                raise SharedError("媒体地区代码无效")
             if any(value is not None and (not isinstance(value, (str, int)) or len(str(value)) > 300)
                    for value in priority_context.values()):
                 raise SharedError("优先级媒体上下文字段无效")

@@ -40,7 +40,7 @@ from .shared_http import (
 )
 from .shared_models import SharedSettingsPayload
 from .shared_protocol import RULE_DEFAULTS, SharedError, digest, policy
-from .priority_rules import PriorityRuleSnapshot, priority_detail_fields, selected_fingerprints
+from .priority_rules import PriorityRuleSnapshot, media_region, priority_detail_fields, selected_fingerprints
 
 
 QB_FILE_RETRY_INTERVAL = 3
@@ -1699,6 +1699,7 @@ class SharedResourceMixin:
                     category_label = canonical_category.rsplit("/", 1)[-1]
                     candidate["priority_context"] = {
                         "type": media_type_name,
+                        "region": media_region(media),
                         "title": str(getattr(media, "title", "") or "")[:200],
                         "en_title": str(getattr(media, "en_title", "") or "")[:200],
                         "year": str(getattr(media, "year", "") or "")[:20],

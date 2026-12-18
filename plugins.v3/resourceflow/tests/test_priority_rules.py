@@ -12,6 +12,38 @@ from resourceflow import priority_rules
 
 
 class PriorityRuleTests(unittest.TestCase):
+    def test_region_source_and_fallback(self):
+        media = SimpleNamespace(origin_country=[" jp ", "US"],
+                                production_countries=[{"iso_3166_1": "CN"}])
+        self.assertEqual(priority_rules.media_region(media), "JP")
+        media.origin_country = ["", "Japan"]
+        self.assertEqual(priority_rules.media_region(media), "CN")
+        media.production_countries = []
+        media.original_language = "ko"
+        self.assertEqual(priority_rules.media_region(media), "UNKNOWN")
+
+    def test_region_snapshot_matches_per_file_without_mutating_site_labels(self):
+        codes = ["CN", "JP", "KR", "US", "UNKNOWN"]
+        group = SimpleNamespace(name="Region", media_type="", category="",
+                                rule_string=" > ".join("Area" + code for code in codes))
+        rules = {"Area" + code: {"include": [rf"\bRF_REGION_{code}\b"], "match": ["labels"]}
+                 for code in codes}
+        with patch.object(priority_rules.RuleHelper, "get_rule_groups", return_value=[group]), \
+                patch.object(priority_rules.FilterModule, "init_module", lambda m: setattr(m, "rule_set", rules)):
+            snapshot = priority_rules.PriorityRuleSnapshot({"Region": "Region"})
+        self.assertEqual(snapshot.detail_fields, [])
+        fields = {"title": "RF_REGION_CN", "labels": ["CHS", "RF_REGION_CN"]}
+        for order, code in enumerate(codes, 1):
+            context = {"type": "电视剧", "canonical_category": "动漫"}
+            if code != "UNKNOWN":
+                context["region"] = code
+            result = priority_rules.evaluate_context(
+                selected_groups={"Region": "Region"}, media_context=context,
+                torrent_fields=fields, rule_snapshot=snapshot,
+            )
+            self.assertEqual(result.get("priority"), order, result)
+            self.assertEqual(fields["labels"], ["CHS", "RF_REGION_CN"])
+
     def test_detail_fps_lookup_is_limited_to_ambiguous_hfr_priority_candidates(self):
         selected = {"电视剧|国产剧": "China"}
         self.assertTrue(priority_rules.needs_detail_frame_rate(
