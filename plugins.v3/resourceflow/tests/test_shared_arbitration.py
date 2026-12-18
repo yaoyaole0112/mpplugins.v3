@@ -546,9 +546,28 @@ class StoreTests(unittest.TestCase):
         self.assertEqual({row["state"] for row in self.store.recent()}, {"reserved"})
         body["updates"] = body["updates"][:1]
         self.assertTrue(self.send(body)["ok"])
-        body["updates"][0]["state"] = "released"
-        body["confirmed_absent"] = True
+        body["updates"][0]["state"] = "queued"
         self.assertFalse(self.send(body)["ok"])
+
+    def test_release_is_idempotent_for_completed_and_released_claims(self):
+        completed_claim = self.send(self.request())["approved"][0]["claim"]
+        self.assertTrue(self.send(self.request(
+            op="update", updates=[{"claim": completed_claim, "state": "completed"}]
+        ))["ok"])
+
+        released_claim = self.send(self.request())["approved"][0]["claim"]
+        release_batch = self.request(op="update", updates=[
+            {"claim": completed_claim, "state": "released"},
+            {"claim": released_claim, "state": "released"},
+        ])
+        release_batch["confirmed_absent"] = True
+        self.assertTrue(self.send(release_batch)["ok"])
+        self.assertTrue(self.send(release_batch)["ok"])
+
+        rows = {row["claim"]: row for row in self.store.recent()}
+        self.assertEqual(rows[completed_claim]["state"], "completed")
+        released_row = rows[released_claim]
+        self.assertEqual(released_row["state"], "released")
 
     def test_fragment_replay_and_authorized_private_chat_only(self):
         message = encode(self.request(), "c" * 32)[0]

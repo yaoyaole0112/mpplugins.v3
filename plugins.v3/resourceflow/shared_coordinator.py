@@ -1193,6 +1193,7 @@ class CoordinatorStore:
         if not isinstance(updates, list) or not 1 <= len(updates) <= 500:
             raise SharedError("无效的状态回报")
         changes = []
+        accepted_updates = 0
         name = site_label(body.get("site_name"))
         for item in updates:
             if not isinstance(item, dict):
@@ -1205,6 +1206,12 @@ class CoordinatorStore:
             current = row["state"]
             if target == "released" and body.get("confirmed_absent") is not True:
                 raise SharedError("释放占位必须确认下载器不存在任务")
+            if target == "released" and current in {"completed", "released"}:
+                # Releasing an old lower-tier claim is an idempotent cleanup action.
+                # Preserve completed history and accept claims already released by
+                # another reconciliation pass so one stale claim cannot fail a batch.
+                accepted_updates += 1
+                continue
             if current == "completed" and target != "completed" or current == "released" and target != "released":
                 raise SharedError("不能回退已完成或已释放的占位")
             if target == "queued":
@@ -1218,9 +1225,10 @@ class CoordinatorStore:
                 if conflict:
                     raise SharedError("启动前核验发现同规格资源已完成，保持暂停，不重复下载")
             changes.append((target, time.time(), name, row["id"]))
+            accepted_updates += 1
         db.executemany("UPDATE claims SET state=?, updated=?, "
                        "site_name=CASE WHEN site_name='' THEN ? ELSE site_name END WHERE id=?", changes)
-        return {"ok": True, "updated": len(changes), **self.authority(db=db)}
+        return {"ok": True, "updated": accepted_updates, **self.authority(db=db)}
 
     def _upgrade_commands(self, db, sender, instance):
         """Return durable commands addressed to this instance.
