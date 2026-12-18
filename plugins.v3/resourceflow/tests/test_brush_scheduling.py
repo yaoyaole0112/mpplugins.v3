@@ -1,7 +1,8 @@
 import threading
+import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from resourceflow import BrushTaskConfig, ResourceFlow
 
@@ -18,11 +19,20 @@ class BrushSchedulingTests(unittest.TestCase):
         plugin._brush_pending = set()
         plugin._brush_pending_counts = {}
         plugin._brush_lock = threading.Lock()
+        plugin._brush_turn_condition = threading.Condition()
+        plugin._brush_next_turn = 0
+        plugin._brush_serving_turn = 0
+        plugin._site_search_slots = threading.BoundedSemaphore(value=2)
         plugin._runtime_lock = threading.Lock()
         plugin._runtime = {task.id: {"state": "idle", "operation": None, "last_error": None}}
         plugin.run_reports = []
         plugin._append_run = lambda _task_id, report: plugin.run_reports.append(dict(report))
         plugin._refresh_scheduler = lambda: None
+        plugin._prepare_brush_search = lambda _task, _report: {
+            "site": SimpleNamespace(name="Example", domain="example.org"),
+            "torrents": [],
+            "policy_synced": False,
+        }
         return plugin, task
 
     def test_busy_refresh_is_coalesced_and_run_after_current_refresh(self):
@@ -31,7 +41,7 @@ class BrushSchedulingTests(unittest.TestCase):
         continue_first = threading.Event()
         calls = []
 
-        def run_brush(_task, report):
+        def run_brush(_task, report, **_kwargs):
             calls.append(report)
             if len(calls) == 1:
                 started.set()
@@ -85,7 +95,7 @@ class BrushSchedulingTests(unittest.TestCase):
             self.assertTrue(continue_check.wait(2))
             report["result"] = "completed"
 
-        def run_brush(_task, report):
+        def run_brush(_task, report, **_kwargs):
             brush_calls.append(report)
             report["result"] = "completed"
 
@@ -104,6 +114,88 @@ class BrushSchedulingTests(unittest.TestCase):
         self.assertEqual(len(brush_calls), 1)
         self.assertEqual(plugin._brush_pending_counts, {})
         self.assertFalse(plugin._task_locks[task.id].locked())
+
+    def test_global_processing_turns_are_fifo_and_exclusive(self):
+        plugin, _ = self.make_plugin()
+        plugin._brush_lock.acquire()
+        entered = []
+
+        def take_turn(number):
+            with plugin._brush_processing_scope():
+                entered.append(number)
+                threading.Event().wait(0.02)
+
+        first = threading.Thread(target=take_turn, args=(1,))
+        second = threading.Thread(target=take_turn, args=(2,))
+        first.start()
+        with plugin._brush_turn_condition:
+            while plugin._brush_next_turn < 1:
+                plugin._brush_turn_condition.wait(0.01)
+        second.start()
+        with plugin._brush_turn_condition:
+            while plugin._brush_next_turn < 2:
+                plugin._brush_turn_condition.wait(0.01)
+        plugin._brush_lock.release()
+        first.join(2)
+        second.join(2)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertEqual(entered, [1, 2])
+        self.assertFalse(plugin._brush_lock.locked())
+
+    def test_site_searches_are_bounded_and_report_queue_time(self):
+        plugin, task = self.make_plugin()
+        del plugin._prepare_brush_search
+        plugin._shared_download_gate = lambda _task: True
+        plugin._validate_task_reference = lambda _task: True
+        plugin._is_current_time_in_range = lambda _task: True
+        plugin._shared_participates = lambda _task: False
+        active = 0
+        peak_active = 0
+        state_lock = threading.Lock()
+
+        def browse(**_kwargs):
+            nonlocal active, peak_active
+            with state_lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            time.sleep(0.04)
+            with state_lock:
+                active -= 1
+            return []
+
+        reports = [{} for _ in range(4)]
+        results = []
+        with (
+            patch("resourceflow.SiteOper") as site_oper,
+            patch("resourceflow.TorrentsChain") as chain,
+            patch.object(ResourceFlow, "downloader", new_callable=PropertyMock, return_value=object()),
+        ):
+            site_oper.return_value.get.return_value = SimpleNamespace(
+                name="Example", domain="example.org"
+            )
+            chain.return_value.browse.side_effect = browse
+
+            def search(report):
+                with plugin._task_scope(task.id):
+                    results.append(plugin._prepare_brush_search(task, report))
+
+            workers = [
+                threading.Thread(target=search, args=(report,))
+                for report in reports
+            ]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+
+        self.assertLessEqual(peak_active, 2)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(row["site_search_success"] for row in reports))
+        self.assertTrue(all("site_search_queue_seconds" in row for row in reports))
+        self.assertTrue(any(row["site_search_queue_seconds"] > 0 for row in reports))
 
 
 if __name__ == "__main__":

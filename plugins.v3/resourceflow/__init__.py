@@ -299,7 +299,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.24"
+    plugin_version = "1.1.25"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -344,6 +344,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._brush_pending: Set[str] = set()
         self._brush_pending_counts: Dict[str, int] = {}
         self._brush_lock = threading.Lock()
+        self._brush_turn_condition = threading.Condition()
+        self._brush_next_turn = 0
+        self._brush_serving_turn = 0
+        self._site_search_slots = threading.BoundedSemaphore(value=2)
         self._global_delete_lock = threading.Lock()
         self._runtime_lock = threading.Lock()
         self._runtime: Dict[str, dict] = {}
@@ -2026,7 +2030,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._run_brush_with_lock(task, task_lock)
 
     def _run_brush_with_lock(self, task: BrushTaskConfig, task_lock: threading.Lock) -> None:
-        """Run the acquired task and drain coalesced refresh requests without building a queue."""
+        """Search sites concurrently, then process candidates in a fair serialized turn."""
         rerun_count = 0
         try:
             while True:
@@ -2035,17 +2039,29 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 with self._brush_pending_lock:
                     report["coalesced_refresh_requests"] = self._brush_pending_counts.pop(task.id, 0)
                 self._set_runtime(task.id, state="running", operation="brush", last_error=None)
-                wait_started = time.perf_counter()
+                run_started = time.perf_counter()
                 try:
-                    with self._brush_lock:
-                        report["global_queue_seconds"] = round(time.perf_counter() - wait_started, 3)
-                        if report["global_queue_seconds"] >= 0.1:
-                            logger.info(
-                                f"刷流任务 [{task.name}] 全局刷流队列等待 "
-                                f"{report['global_queue_seconds']:.3f}s 后开始"
+                    with self._task_scope(task.id):
+                        search_context = self._prepare_brush_search(task, report)
+                    if search_context:
+                        queue_started = time.perf_counter()
+                        with self._brush_processing_scope():
+                            report["global_queue_seconds"] = round(
+                                time.perf_counter() - queue_started, 3
                             )
-                        with self._task_scope(task.id):
-                            self._run_brush(task, report)
+                            if report["global_queue_seconds"] >= 0.1:
+                                logger.info(
+                                    f"刷流任务 [{task.name}] 全局处理队列等待 "
+                                    f"{report['global_queue_seconds']:.3f}s 后开始"
+                                )
+                            with self._task_scope(task.id):
+                                self._run_brush(
+                                    task,
+                                    report,
+                                    site=search_context["site"],
+                                    torrents=search_context["torrents"],
+                                    policy_synced=search_context["policy_synced"],
+                                )
                     report["success"] = report.get("result") not in {
                         "downloader_unavailable", "site_missing", "shared_approval_disabled",
                     }
@@ -2056,7 +2072,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 finally:
                     report["finished_at"] = self._now_iso()
                     report["duration_seconds"] = round(
-                        time.perf_counter() - wait_started, 3
+                        time.perf_counter() - run_started, 3
                     )
                     self._append_run(task.id, report)
                     self._set_runtime(task.id, state="idle", operation=None)
@@ -2085,13 +2101,104 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 task_lock.release()
             raise
 
-    def _run_brush(self, task: BrushTaskConfig, report: dict) -> None:
+    @contextmanager
+    def _brush_processing_scope(self) -> Iterator[None]:
+        """Acquire the global mutation lock in FIFO order after site search finishes."""
+        with self._brush_turn_condition:
+            turn = self._brush_next_turn
+            self._brush_next_turn += 1
+            while turn != self._brush_serving_turn:
+                self._brush_turn_condition.wait()
+        try:
+            self._brush_lock.acquire()
+            try:
+                yield
+            finally:
+                self._brush_lock.release()
+        finally:
+            with self._brush_turn_condition:
+                self._brush_serving_turn += 1
+                self._brush_turn_condition.notify_all()
+
+    def _prepare_brush_search(self, task: BrushTaskConfig, report: dict) -> Optional[dict]:
+        """Do cheap run guards and fetch the site list before taking the global lock."""
+        if not self._shared_download_gate(task):
+            report["result"] = "shared_approval_disabled"
+            report["reason_counts"]["任务要求共享审批，但全局审批未启用"] += 1
+            return None
+        if not self._validate_task_reference(task) or not self.downloader:
+            report["result"] = "downloader_unavailable"
+            return None
+        if not self._is_current_time_in_range(task):
+            report["result"] = "outside_active_time"
+            report["reason_counts"]["不在开启时间段"] = 1
+            return None
+        site = SiteOper().get(task.site_id)
+        if not site:
+            report["result"] = "site_missing"
+            return None
+
+        policy_synced = False
+        if self._shared_participates(task):
+            self._sync_shared_policy()
+            policy_synced = True
+
+        logger.info(f"刷流任务 [{task.name}] 开始获取站点 {site.name} 的新种子")
+        wait_started = time.perf_counter()
+        self._site_search_slots.acquire()
+        queue_seconds = round(time.perf_counter() - wait_started, 3)
+        search_started = time.perf_counter()
+        search_method = "rss" if task.rss_support else "browse"
+        try:
+            torrents = (
+                TorrentsChain().rss(domain=site.domain)
+                if task.rss_support
+                else TorrentsChain().browse(domain=site.domain)
+            )
+        except Exception as err:
+            elapsed = round(time.perf_counter() - search_started, 3)
+            report.update({
+                "site_search_seconds": elapsed,
+                "site_search_queue_seconds": queue_seconds,
+                "site_search_method": search_method,
+                "site_search_success": False,
+            })
+            logger.warning(
+                f"刷流任务 [{task.name}] 站点查询失败：{site.name}，方式 {search_method}，"
+                f"查询队列 {queue_seconds:.3f}s，查询耗时 {elapsed:.3f}s，错误 {type(err).__name__}"
+            )
+            raise
+        finally:
+            self._site_search_slots.release()
+        elapsed = round(time.perf_counter() - search_started, 3)
+        report.update({
+            "site_search_seconds": elapsed,
+            "site_search_queue_seconds": queue_seconds,
+            "site_search_method": search_method,
+            "site_search_success": True,
+            "site_result_count": len(torrents or []),
+        })
+        logger.info(
+            f"刷流任务 [{task.name}] 站点查询完成：{site.name}，方式 {search_method}，"
+            f"查询队列 {queue_seconds:.3f}s，耗时 {elapsed:.3f}s，结果 {len(torrents or [])} 条"
+        )
+        return {"site": site, "torrents": torrents or [], "policy_synced": policy_synced}
+
+    def _run_brush(
+        self,
+        task: BrushTaskConfig,
+        report: dict,
+        *,
+        site: Any = None,
+        torrents: Optional[List[TorrentInfo]] = None,
+        policy_synced: bool = False,
+    ) -> None:
         """在已绑定任务上下文中执行刷流核心流程"""
         if not self._shared_download_gate(task):
             report["result"] = "shared_approval_disabled"
             report["reason_counts"]["任务要求共享审批，但全局审批未启用"] += 1
             return
-        if self._shared_participates(task):
+        if self._shared_participates(task) and not policy_synced:
             self._sync_shared_policy()
         if not self._validate_task_reference(task) or not self.downloader:
             report["result"] = "downloader_unavailable"
@@ -2100,7 +2207,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             report["result"] = "outside_active_time"
             report["reason_counts"]["不在开启时间段"] = 1
             return
-        site = SiteOper().get(task.site_id)
+        site = site or SiteOper().get(task.site_id)
         if not site:
             report["result"] = "site_missing"
             return
@@ -2136,6 +2243,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             subscribe_titles=subscribe_titles,
             report=report,
             global_seeding_size=global_seeding_size,
+            torrents=torrents,
         )
         self._save_current_task_data("torrents", torrent_tasks)
         self._recalculate_statistics(task.id)
@@ -2171,41 +2279,43 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         subscribe_titles: Set[str],
         report: dict,
         global_seeding_size: float,
+        torrents: Optional[List[TorrentInfo]] = None,
     ) -> None:
         """获取当前任务站点候选并逐项执行保留的选种规则"""
         task = self._get_task_config()
-        logger.info(f"刷流任务 [{task.name}] 开始获取站点 {site.name} 的新种子")
-        search_started = time.perf_counter()
-        search_method = "rss" if task.rss_support else "browse"
-        try:
-            torrents = (
-                TorrentsChain().rss(domain=site.domain)
-                if task.rss_support
-                else TorrentsChain().browse(domain=site.domain)
-            )
-        except Exception as err:
-            elapsed = round(time.perf_counter() - search_started, 3)
+        if torrents is None:
+            logger.info(f"刷流任务 [{task.name}] 开始获取站点 {site.name} 的新种子")
+            search_started = time.perf_counter()
+            search_method = "rss" if task.rss_support else "browse"
+            try:
+                torrents = (
+                    TorrentsChain().rss(domain=site.domain)
+                    if task.rss_support
+                    else TorrentsChain().browse(domain=site.domain)
+                )
+            except Exception as err:
+                elapsed = round(time.perf_counter() - search_started, 3)
+                report.update({
+                    "site_search_seconds": elapsed,
+                    "site_search_method": search_method,
+                    "site_search_success": False,
+                })
+                logger.warning(
+                    f"刷流任务 [{task.name}] 站点查询失败：{site.name}，方式 {search_method}，"
+                    f"耗时 {elapsed:.3f}s，错误 {type(err).__name__}"
+                )
+                raise
+            search_seconds = round(time.perf_counter() - search_started, 3)
             report.update({
-                "site_search_seconds": elapsed,
+                "site_search_seconds": search_seconds,
                 "site_search_method": search_method,
-                "site_search_success": False,
+                "site_search_success": True,
+                "site_result_count": len(torrents or []),
             })
-            logger.warning(
-                f"刷流任务 [{task.name}] 站点查询失败：{site.name}，方式 {search_method}，"
-                f"耗时 {elapsed:.3f}s，错误 {type(err).__name__}"
+            logger.info(
+                f"刷流任务 [{task.name}] 站点查询完成：{site.name}，方式 {search_method}，"
+                f"耗时 {search_seconds:.3f}s，结果 {len(torrents or [])} 条"
             )
-            raise
-        search_seconds = round(time.perf_counter() - search_started, 3)
-        report.update({
-            "site_search_seconds": search_seconds,
-            "site_search_method": search_method,
-            "site_search_success": True,
-            "site_result_count": len(torrents or []),
-        })
-        logger.info(
-            f"刷流任务 [{task.name}] 站点查询完成：{site.name}，方式 {search_method}，"
-            f"耗时 {search_seconds:.3f}s，结果 {len(torrents or [])} 条"
-        )
         if not torrents:
             report["result"] = "no_candidates"
             return
@@ -2227,6 +2337,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return
         blacklist_history_cache = {}
         type_cache = {}
+        duplicate_index = self._build_brush_duplicate_index(all_torrent_tasks)
         for torrent in torrents:
             passed, reason = self.__evaluate_pre_conditions_for_brush(include_network_conditions=False)
             if not passed:
@@ -2242,7 +2353,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 report["reason_counts"][reason] += 1
                 logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
                 continue
-            passed, reason = self.__evaluate_conditions_for_brush(torrent, all_torrent_tasks)
+            passed, reason = self.__evaluate_conditions_for_brush(
+                torrent,
+                all_torrent_tasks,
+                duplicate_index=duplicate_index,
+            )
             if not passed:
                 report["reason_counts"][reason] += 1
                 logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
@@ -2274,7 +2389,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 continue
             if category_reason:
                 logger.info(f"刷流任务 [{task.name}] {category_reason}：{torrent.title}")
-            download_options = {"transfer_patterns": transfer_patterns}
+            download_options = {
+                "transfer_patterns": transfer_patterns,
+                "title_already_screened": True,
+            }
             hash_string = self.__download(torrent, **download_options)
             if not hash_string:
                 report["reason_counts"]["下载预检未通过或下载器添加失败"] += 1
@@ -2286,6 +2404,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             torrent_task = self._torrent_to_task_record(torrent, site, task)
             torrent_tasks[hash_string] = torrent_task
             all_torrent_tasks[hash_string] = torrent_task
+            self._index_brush_duplicate_record(duplicate_index, torrent_task)
             seeding_size += torrent.size
             global_seeding_size += torrent.size
             report["added_count"] += 1
@@ -2653,28 +2772,29 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self,
         torrent: TorrentInfo,
         torrent_tasks: Dict[str, dict],
+        duplicate_index: Optional[dict] = None,
     ) -> Tuple[bool, Optional[str]]:
         """按原有促销、H&R、规则、体积、人数和发布时间筛选候选"""
         task = self._get_task_config()
         if not task:
             return False, "任务配置不存在"
-        task_key = f"{torrent.site_name}{torrent.title}"
-        if any(task_key == f"{item.get('site_name')}{item.get('title')}"
-               for item in torrent_tasks.values() if isinstance(item, dict) and not item.get('deleted')):
-            return False, "重复种子"
-        if torrent.page_url:
-            page_key = f"{torrent.site_name}{torrent.page_url}"
-            if any(page_key == f"{item.get('site_name')}{item.get('page_url')}"
-                   for item in torrent_tasks.values() if isinstance(item, dict) and not item.get('deleted')):
-                return False, "重复种子"
-        if torrent.title and any(
-            torrent.site_name != item.get("site_name")
-            and torrent.title == item.get("title")
-            and not item.get("deleted")
-            and not self._torrent_complete(item)
-            for item in torrent_tasks.values()
-        ):
-            return False, "其他站点存在尚未下载完成的相同种子"
+        if duplicate_index is None:
+            duplicate_reason = self._brush_candidate_duplicate_reason(torrent, torrent_tasks.values())
+        else:
+            title_key = (torrent.site_name or "", torrent.title or "")
+            page_key = (torrent.site_name or "", torrent.page_url or "")
+            unfinished_sites = duplicate_index["unfinished_sites_by_title"].get(torrent.title or "", set())
+            if (
+                (torrent.title and title_key in duplicate_index["active_titles"])
+                or (torrent.page_url and page_key in duplicate_index["active_pages"])
+            ):
+                duplicate_reason = "重复种子"
+            elif any(site_name != (torrent.site_name or "") for site_name in unfinished_sites):
+                duplicate_reason = "其他站点存在尚未下载完成的相同种子"
+            else:
+                duplicate_reason = None
+        if duplicate_reason:
+            return False, duplicate_reason
         if task.freeleech and torrent.downloadvolumefactor != 0:
             return False, "非免费种子"
         if task.freeleech == "2xfree" and torrent.uploadvolumefactor != 2:
@@ -2716,6 +2836,58 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if len(pubtime_range) > 1 and not pubtime_range[0] <= pubdate_minutes <= pubtime_range[1]:
                 return False, "发布时间不在范围内"
         return True, None
+
+    def _brush_candidate_duplicate_reason(self, torrent: TorrentInfo, records) -> Optional[str]:
+        """兼容单项调用的重复检查，批量筛选时使用预建索引。"""
+        title_key = f"{torrent.site_name}{torrent.title}"
+        if any(
+            title_key == f"{item.get('site_name')}{item.get('title')}"
+            for item in records
+            if isinstance(item, dict) and not item.get("deleted")
+        ):
+            return "重复种子"
+        if torrent.page_url:
+            page_key = f"{torrent.site_name}{torrent.page_url}"
+            if any(
+                page_key == f"{item.get('site_name')}{item.get('page_url')}"
+                for item in records
+                if isinstance(item, dict) and not item.get("deleted")
+            ):
+                return "重复种子"
+        if torrent.title and any(
+            torrent.site_name != item.get("site_name")
+            and torrent.title == item.get("title")
+            and not item.get("deleted")
+            and not self._torrent_complete(item)
+            for item in records
+            if isinstance(item, dict)
+        ):
+            return "其他站点存在尚未下载完成的相同种子"
+        return None
+
+    def _build_brush_duplicate_index(self, torrent_tasks: Dict[str, dict]) -> dict:
+        """为本轮候选建立重复标题、详情页和未完成跨站标题索引。"""
+        index = {
+            "active_titles": set(),
+            "active_pages": set(),
+            "unfinished_sites_by_title": {},
+        }
+        for item in torrent_tasks.values():
+            self._index_brush_duplicate_record(index, item)
+        return index
+
+    def _index_brush_duplicate_record(self, index: dict, item: dict) -> None:
+        if not isinstance(item, dict) or item.get("deleted"):
+            return
+        site_name = str(item.get("site_name") or "")
+        title = str(item.get("title") or "")
+        page_url = str(item.get("page_url") or "")
+        if title:
+            index["active_titles"].add((site_name, title))
+            if not self._torrent_complete(item):
+                index["unfinished_sites_by_title"].setdefault(title, set()).add(site_name)
+        if page_url:
+            index["active_pages"].add((site_name, page_url))
 
     def check(self, task_id: Optional[str] = None, wait_for_lock: bool = False) -> None:
         """执行状态同步、删种和归档，到期检查可等待同任务的当前操作"""
@@ -3634,6 +3806,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         manual_recent_screened: bool = False,
         torrent_content_override: Optional[Union[str, bytes]] = None,
         transfer_patterns: Optional[tuple[re.Pattern, ...]] = None,
+        title_already_screened: bool = False,
         category_cache: Optional[dict] = None,
     ) -> Optional[str]:
         """按当前任务配置向 qBittorrent 或 Transmission 添加种子"""
@@ -3647,7 +3820,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             transfer_patterns = self._mp_transfer_exclude_patterns()
             if transfer_patterns is None:
                 return None
-        if matched := self._match_mp_transfer_exclude(torrent.title, transfer_patterns):
+        if not title_already_screened and (
+            matched := self._match_mp_transfer_exclude(torrent.title, transfer_patterns)
+        ):
             logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}："
                         f"标题命中 MoviePilot 文件整理屏蔽词 {matched.pattern!r}")
             return None
@@ -4278,7 +4453,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 result = self.__download(
                     torrent, candidate_overrides={file_path: override}, manual_path=file_path,
                     manual_recent_screened=recent_screened, torrent_content_override=content,
-                    transfer_patterns=transfer_patterns,
+                    transfer_patterns=transfer_patterns, title_already_screened=True,
                 )
                 if not result:
                     raise ValueError("未获共享审批或下载器未确认添加，请查看插件日志")
@@ -6143,12 +6318,15 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         """Filter files whose MoviePilot recognition cannot establish a usable media identity."""
         videos = {item["path"] for item in files if self._video_file(item["path"])}
         accepted = set()
+        recognized_files = {}
         title_cache = {}
         for path in sorted(videos):
-            _meta, media, _season, _episodes, reason = self._mp_file_recognition(
+            recognition = self._mp_file_recognition(
                 path, standard_only=False, title_hint=title,
                 title_hint_description=description, title_cache=title_cache,
             )
+            _meta, media, _season, _episodes, reason = recognition
+            recognized_files[path.replace("\\", "/")] = recognition
             source, media_id, _tmdb_id = self._mp_media_identity(media)
             if reason or not self._mp_media_type(media) or not source or not media_id:
                 detail = reason or "MoviePilot 未返回可用媒体身份"
@@ -6169,7 +6347,16 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not accepted:
             logger.info(f"刷流任务 [{task.name}] 排除种子 {title}：没有文件通过 MoviePilot 身份核验")
             return None
-        return {"accepted": accepted, "videos": videos}
+        accepted_keys = {path.replace("\\", "/") for path in accepted}
+        return {
+            "accepted": accepted,
+            "videos": videos,
+            "mp_files": {
+                path: recognized_files[path]
+                for path in accepted_keys
+                if path in recognized_files
+            },
+        }
 
     def _priority_rule_file_selection(
         self,
@@ -6405,14 +6592,16 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                             raise ValueError("人工核验电影缺少 TMDB 上映日期，无法验证近期播出规则")
                         media.release_date = detail["release_date"]
                     episode_group = None
+                    recognized_files[path.replace("\\", "/")] = (
+                        meta, media, season, episodes, "",
+                    )
                 else:
                     recognition = self._mp_file_recognition(
                         path, standard_only=shared, title_hint=title,
                         title_hint_description=title_description, title_cache=title_cache,
                     )
                     meta, media, season, episodes, reason = recognition
-                    if shared:
-                        recognized_files[path] = recognition
+                    recognized_files[path.replace("\\", "/")] = recognition
                     if reason:
                         raise ValueError(reason)
                     media_source, _media_id, tmdb_id = self._mp_media_identity(media)
@@ -6651,9 +6840,17 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     "accepted": set(), "videos": set(video_paths), "rejections": rejected_paths,
                 }
             return None
-        selection = {"accepted": set(accepted), "videos": set(video_paths), "rejections": rejected_paths}
-        if shared:
-            selection["mp_files"] = {path: recognized_files[path] for path in accepted if path in recognized_files}
+        accepted_keys = {path.replace("\\", "/") for path in accepted}
+        selection = {
+            "accepted": set(accepted),
+            "videos": set(video_paths),
+            "rejections": rejected_paths,
+            "mp_files": {
+                path: recognized_files[path]
+                for path in accepted_keys
+                if path in recognized_files
+            },
+        }
         return selection
 
     @staticmethod

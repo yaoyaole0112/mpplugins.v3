@@ -58,6 +58,7 @@ class RecentEpisodeRuleTest(unittest.TestCase):
         plugin._douban_only_action = "download"
         selection = plugin._mp_identity_file_selection(files, "豆瓣独有剧", task)
         self.assertEqual(selection["accepted"], {files[0]["path"]})
+        self.assertEqual(selection["mp_files"][files[0]["path"]][1], media)
 
     def test_douban_only_download_bypasses_all_episode_date_lookups(self):
         plugin = ResourceFlow.__new__(ResourceFlow)

@@ -170,7 +170,9 @@ class DownloadTypeTest(unittest.TestCase):
             self.plugin._ResourceFlow__brush_site_torrents(
                 SimpleNamespace(name="site", domain="example.org"), {}, {}, set(), report, 0
             )
-        self.plugin._ResourceFlow__download.assert_called_once_with(torrents[0], transfer_patterns=patterns)
+        self.plugin._ResourceFlow__download.assert_called_once_with(
+            torrents[0], transfer_patterns=patterns, title_already_screened=True,
+        )
         self.assertEqual(self.plugin.chain.recognize_media.call_count, 3)
         self.assertEqual(report["reason_counts"]["命中 MoviePilot 文件整理屏蔽词"], 1)
         self.assertEqual(sum(count for reason, count in report["reason_counts"].items()

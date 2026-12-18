@@ -1674,11 +1674,12 @@ class SharedResourceMixin:
         for item in parse_torrent_files(content):
             if not self._video_file(item["path"]) or paths is not None and item["path"] not in paths:
                 continue
+            path_key = str(item["path"]).replace("\\", "/")
             candidate, media, reason = self._mp_resource_candidate(
                 item["path"], item.get("size"), title, spec_hint, candidate_overrides,
-                recognition=recognized_files.get(item["path"]), title_cache=title_cache,
+                recognition=recognized_files.get(path_key), title_cache=title_cache,
             )
-            priority = priority_by_path.get(item["path"])
+            priority = priority_by_path.get(path_key)
             if candidate and priority:
                 candidate.update({
                     "priority_group": priority["group"],

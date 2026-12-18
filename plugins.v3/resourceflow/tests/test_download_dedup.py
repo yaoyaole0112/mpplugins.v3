@@ -60,6 +60,19 @@ class DownloadDedupTest(unittest.TestCase):
     def download(self):
         return self.plugin._ResourceFlow__download(self.torrent)
 
+    def test_download_skips_title_matching_when_caller_already_screened_it(self):
+        matcher = Mock(return_value=None)
+        self.plugin._match_mp_transfer_exclude = matcher
+
+        result = self.plugin._ResourceFlow__download(
+            self.torrent,
+            transfer_patterns=(),
+            title_already_screened=True,
+        )
+
+        self.assertEqual(result, self.expected_hash)
+        matcher.assert_not_called()
+
     def test_released_torrent_record_does_not_block_same_title_or_page(self):
         self.task = BrushTaskConfig({
             "name": "test", "downloader": "QB", "tag": "resourceflow-test",
@@ -108,6 +121,80 @@ class DownloadDedupTest(unittest.TestCase):
         self.torrent.seeders = 5
         with patch.object(self.plugin, "_ResourceFlow__get_pubminutes", return_value=60):
             self.assertEqual(evaluate(self.torrent, released), (False, "发布时间超过上限"))
+
+    def test_static_candidate_rules_and_seeders_are_checked_each_time(self):
+        self.task = BrushTaskConfig({
+            "name": "test", "downloader": "QB", "freeleech": "", "seeder": "2-100",
+        })
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        self.torrent.seeders = 1
+        evaluate = self.plugin._ResourceFlow__evaluate_conditions_for_brush
+        self.assertEqual(evaluate(self.torrent, {}), (False, "做种人数不在范围内"))
+        self.torrent.seeders = 5
+        self.assertEqual(evaluate(self.torrent, {}), (True, None))
+
+    def test_static_candidate_rules_reflect_current_rules_and_candidate_data(self):
+        self.task = BrushTaskConfig({
+            "name": "test", "downloader": "QB", "freeleech": "",
+            "include": "S01E09",
+        })
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        evaluate = self.plugin._ResourceFlow__evaluate_conditions_for_brush
+
+        self.assertEqual(evaluate(self.torrent, {}), (True, None))
+        self.task.include = "missing"
+        self.assertEqual(evaluate(self.torrent, {}), (False, "不符合包含规则"))
+        self.torrent.title = "Site.Title.S01E10"
+        self.task.include = "S01E10"
+        self.assertEqual(evaluate(self.torrent, {}), (True, None))
+
+    def test_duplicate_check_sees_new_records(self):
+        self.task = BrushTaskConfig({"name": "test", "downloader": "QB", "freeleech": ""})
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        evaluate = self.plugin._ResourceFlow__evaluate_conditions_for_brush
+
+        self.assertEqual(evaluate(self.torrent, {}), (True, None))
+        records = {
+            "active": {
+                "site_name": "Fixture", "title": self.torrent.title, "deleted": False,
+            },
+        }
+        self.assertEqual(evaluate(self.torrent, records), (False, "重复种子"))
+
+    def test_batch_duplicate_index_matches_existing_duplicate_rules(self):
+        self.task = BrushTaskConfig({"name": "test", "downloader": "QB", "freeleech": ""})
+        self.plugin._get_task_config = Mock(return_value=self.task)
+        self.torrent.site_name = "Fixture"
+        self.torrent.title = "Same.Release.S01E01"
+        records = {
+            "same-site": {
+                "site_name": "Fixture", "title": "Same.Release.S01E01",
+                "page_url": "https://example.org/details/1", "deleted": False,
+            },
+            "completed-other-site": {
+                "site_name": "Other", "title": "Completed.Release.S01E01",
+                "progress": 1, "deleted": False,
+            },
+            "unfinished-other-site": {
+                "site_name": "Other", "title": "Unfinished.Release.S01E01",
+                "progress": 0.5, "deleted": False,
+            },
+        }
+        index = self.plugin._build_brush_duplicate_index(records)
+        evaluate = self.plugin._ResourceFlow__evaluate_conditions_for_brush
+
+        self.assertEqual(evaluate(self.torrent, records, duplicate_index=index), (False, "重复种子"))
+        self.torrent.page_url = "https://example.org/details/2"
+        self.torrent.title = "Completed.Release.S01E01"
+        self.assertEqual(evaluate(self.torrent, records, duplicate_index=index), (True, None))
+        self.torrent.title = "Unfinished.Release.S01E01"
+        self.assertEqual(
+            evaluate(self.torrent, records, duplicate_index=index),
+            (False, "其他站点存在尚未下载完成的相同种子"),
+        )
 
     def test_released_record_is_retired_and_immediate_brush_is_queued(self):
         task = self.task
@@ -491,6 +578,69 @@ class DownloadDedupTest(unittest.TestCase):
         self.plugin._mp_file_recognition.assert_called_once()
         self.assertEqual(self.plugin._mp_file_recognition.call_args.args[0], high)
         self.assertEqual(self.plugin._infer_missing_episode_dates.call_args.args[4], [1])
+
+    def test_priority_filter_reuses_previously_recognized_file(self):
+        path = "Show.S01E01.2160p.mkv"
+        media = SimpleNamespace(type="tv", tmdb_id=123)
+        recognition = (None, media, 1, [1], "")
+        self.plugin._channel_dedup_priority_groups = {"tv": "selected"}
+        self.plugin._mp_file_recognition = Mock(
+            side_effect=AssertionError("previously recognized file was recognized again")
+        )
+        expected = {
+            "matched": True, "group": "selected", "priority": 1, "fingerprint": "abc123",
+        }
+        with patch("resourceflow.evaluate_priority", return_value=expected) as evaluate_priority:
+            result = self.plugin._priority_rule_file_selection(
+                [{"path": path, "size": 1000}],
+                self.torrent,
+                self.task,
+                accepted_paths={path},
+                recognized_files={path: recognition},
+            )
+
+        self.assertEqual(result["accepted"], {path})
+        self.assertEqual(result["priority_by_path"][path], expected)
+        self.plugin._mp_file_recognition.assert_not_called()
+        self.assertEqual(evaluate_priority.call_count, 1)
+
+    def test_recent_episode_and_priority_filters_share_file_recognition(self):
+        path = "Show.S01E01.2160p.mkv"
+        media = SimpleNamespace(
+            type="movie",
+            tmdb_id=123,
+            release_date=f"{date.today().year}-01-01",
+        )
+        recognition = (SimpleNamespace(year=date.today().year), media, None, [], "")
+        self.plugin._channel_dedup_priority_groups = {"movie": "selected"}
+        self.plugin._mp_file_recognition = Mock(return_value=recognition)
+        expected = {
+            "matched": True, "group": "selected", "priority": 1, "fingerprint": "abc123",
+        }
+        with (
+            patch("resourceflow.TorrentHelper") as torrent_helper,
+            patch("resourceflow.evaluate_priority", return_value=expected),
+        ):
+            torrent_helper.return_value.get_fileinfo_from_torrent_content.return_value = (None, [path])
+            recent_selection = ResourceFlow._recent_episode_file_selection(
+                self.plugin, b"torrent", "Show", task=self.task,
+            )
+            priority_selection = self.plugin._priority_rule_file_selection(
+                [{"path": path, "size": 1000}],
+                self.torrent,
+                self.task,
+                accepted_paths=recent_selection["accepted"],
+                recognized_files=recent_selection["mp_files"],
+            )
+
+        self.assertEqual(priority_selection["accepted"], {path})
+        self.plugin._mp_file_recognition.assert_called_once_with(
+            path,
+            standard_only=False,
+            title_hint="Show",
+            title_hint_description="",
+            title_cache=unittest.mock.ANY,
+        )
 
     def test_magnet_is_held_if_transfer_screen_cannot_check_paths(self):
         self.torrent.enclosure = f"magnet:?xt=urn:btih:{self.expected_hash}"
