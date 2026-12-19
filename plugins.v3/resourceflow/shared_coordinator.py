@@ -36,6 +36,7 @@ from .priority_rules import evaluate_context as evaluate_priority_context
 RPC_RETENTION_SECONDS = 7 * 24 * 60 * 60
 RPC_CLEANUP_INTERVAL = 60
 RPC_CLEANUP_BATCH = 500
+STALE_TERMINAL_RELEASE_ERROR = "不能回退已完成或已释放的占位"
 HISTORY_DISPLAY_DAYS = 5
 HISTORY_CLEANUP_BATCH = 500
 PRIORITY_REFRESH_INTERVAL = 15
@@ -304,7 +305,24 @@ class CoordinatorStore:
                 if old["fingerprint"] != fingerprint:
                     raise SharedError("同一请求编号不能更换申请内容")
                 self._touch_peer(db, sender, body)
-                return json.loads(old["response"])
+                cached_response = json.loads(old["response"])
+                updates = body.get("updates")
+                retry_stale_release = (
+                    body.get("op") == "update"
+                    and body.get("confirmed_absent") is True
+                    and isinstance(updates, list)
+                    and bool(updates)
+                    and all(isinstance(item, dict) and item.get("state") == "released"
+                            for item in updates)
+                    and cached_response.get("ok") is False
+                    and cached_response.get("error") == STALE_TERMINAL_RELEASE_ERROR
+                )
+                if not retry_stale_release:
+                    return cached_response
+                # Older coordinators cached this terminal-state rejection under the
+                # client's stable action ID. Re-evaluate only confirmed release batches
+                # so the now-idempotent handler can acknowledge the existing action.
+                db.execute("DELETE FROM rpc WHERE sender=? AND request_id=?", (sender, request_id))
             db.execute("SAVEPOINT application")
             try:
                 if body.get("op") in {"policy", "reserve", "sync_records"}:

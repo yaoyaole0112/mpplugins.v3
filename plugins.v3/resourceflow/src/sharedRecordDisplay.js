@@ -52,7 +52,7 @@ export function requestPriorityLevels(row) {
   ].filter(Boolean))].join('、')
 }
 
-function mediaSummaries(row, { omit = ['codec', 'source'], order, showUnknownSize = false } = {}) {
+function mediaSummaries(row, { omit = [], order, showUnknownSize = false } = {}) {
   const groups = new Map()
   for (const [index, file] of (row.files || []).entries()) {
     const identity = file.tmdb_id || `${file.media_source || ''}:${file.media_id || `unknown-${index}`}`

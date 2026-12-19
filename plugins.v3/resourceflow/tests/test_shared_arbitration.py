@@ -4,6 +4,7 @@ import copy
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -25,7 +26,9 @@ from resourceflow.shared_coordinator import BotWorker, CoordinatorStore
 from resourceflow.channel_dedup import parse_candidate_file
 from resourceflow.shared_models import SharedSettingsPayload
 from resourceflow.shared_plugin import SharedResourceMixin
-from resourceflow.shared_protocol import MAX_BYTES, RULE_DEFAULTS, SharedError, decode, encode, parse_part, policy
+from resourceflow.shared_protocol import (
+    MAX_BYTES, RULE_DEFAULTS, SharedError, canonical, decode, digest, encode, parse_part, policy,
+)
 from resourceflow.telegram_rpc import TelegramRPC
 from resourceflow import ResourceFlow
 from test_channel_integration import make_torrent
@@ -529,6 +532,36 @@ class StoreTests(unittest.TestCase):
             self.send({**body, "label": "changed"}, rid=rid)
         self.assertEqual(len(self.store.recent()), 1)
 
+    def test_cached_terminal_release_rejection_is_replayed_with_current_idempotent_handler(self):
+        claim = self.send(self.request())["approved"][0]["claim"]
+        self.assertTrue(self.send(self.request(
+            op="update", updates=[{"claim": claim, "state": "completed"}]
+        ))["ok"])
+
+        body = self.request(op="update", updates=[{"claim": claim, "state": "released"}])
+        body["confirmed_absent"] = True
+        rid = uuid.uuid4().hex
+        with self.store.connect() as db:
+            db.execute(
+                "INSERT INTO rpc (sender,request_id,fingerprint,response,created) VALUES (?,?,?,?,?)",
+                (11, rid, digest(body), canonical({
+                    "ok": False, "error": "不能回退已完成或已释放的占位",
+                }), time.time()),
+            )
+
+        reply = self.store.handle(11, rid, body)
+
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(
+            next(row for row in self.store.recent() if row["id"] == claim)["state"],
+            "completed",
+        )
+        with self.store.connect() as db:
+            cached = db.execute(
+                "SELECT response FROM rpc WHERE sender=? AND request_id=?", (11, rid)
+            ).fetchone()
+        self.assertTrue(json.loads(cached["response"])["ok"])
+
     def test_owner_binding_and_release_confirmation(self):
         claim = self.send(self.request())["approved"][0]["claim"]
         body = self.request(op="update", updates=[{"claim": claim, "state": "released"}])
@@ -555,7 +588,7 @@ class StoreTests(unittest.TestCase):
             op="update", updates=[{"claim": completed_claim, "state": "completed"}]
         ))["ok"])
 
-        released_claim = self.send(self.request())["approved"][0]["claim"]
+        released_claim = self.send(self.request([file_row(2, 2)]))["approved"][0]["claim"]
         release_batch = self.request(op="update", updates=[
             {"claim": completed_claim, "state": "released"},
             {"claim": released_claim, "state": "released"},
@@ -564,7 +597,7 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.send(release_batch)["ok"])
         self.assertTrue(self.send(release_batch)["ok"])
 
-        rows = {row["claim"]: row for row in self.store.recent()}
+        rows = {row["id"]: row for row in self.store.recent()}
         self.assertEqual(rows[completed_claim]["state"], "completed")
         released_row = rows[released_claim]
         self.assertEqual(released_row["state"], "released")

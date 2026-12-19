@@ -21,14 +21,18 @@ test('single release puts episode before TMDB without a first-file label', () =>
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
 })
 
-test('request summary omits codec and source while shared-record summary puts effects and size after resolution', async () => {
+test('request and shared-record summaries include frame rate, codec, and source', async () => {
   const row = file()
   assert.equal(requestMediaSummaries({ files: [row] })[0],
-    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
   assert.equal(sharedRecordMediaSummaries({ files: [row] })[0],
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 大小 1.0 GB · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS')
   const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
   assert.match(source, /sharedRecordMediaSummaries\(row\)/)
+  assert.match(source, /recordTab === 'records'[\s\S]*下载方筛选/)
+  assert.match(source, /if \(props\.recordTab === 'records'\) params\.set\('owner'/)
+  assert.match(source, /approval-search--requests \{ grid-template-columns: minmax\(0, 1fr\) repeat\(3,/)
+  assert.match(source, /kind: props\.recordTab, query: activeFilter\.value\.query \|\| ''/)
 })
 
 test('shared torrent summary combines consecutive episodes and counts each physical file once', () => {
@@ -80,7 +84,7 @@ test('five-file request shows the range and total once even with repeated file r
     specs: { ...file().specs, fps: index % 2 ? '' : null, size: 3543348019 },
   }))
   assert.deepEqual(requestMediaSummaries({ files: [...files, ...files] }), [
-    '走马上任 · S01E36-40 · TMDB 275297 · 分辨率 2160p · 特效 HDR · 大小 16.5 GB',
+    '走马上任 · S01E36-40 · TMDB 275297 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 大小 16.5 GB',
   ])
 })
 
@@ -90,7 +94,7 @@ test('same visible quality stays grouped when hidden category or priority metada
     file(2, { media_category: '剧集/其他剧', priority_level: 5 }),
   ]
   assert.deepEqual(requestMediaSummaries({ files }), [
-    '凤起微月 · S01E01-02 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 2.0 GB',
+    '凤起微月 · S01E01-02 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 2.0 GB',
   ])
 })
 
@@ -135,6 +139,12 @@ test('priority-filter visibility setting is sent only for local request records'
   assert.match(source, /props\.recordTab === 'requests' && props\.hidePriorityFilterRecords/)
   assert.match(source, /params\.set\('hide_priority', 'true'\)/)
   assert.match(source, /props\.hidePriorityFilterRecords\],/)
+})
+
+test('downloader filter is only rendered for shared download records', async () => {
+  const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
+  assert.match(source, /<VSelect v-if="recordTab === 'records'" v-model="activeFilter\.owner" label="下载方筛选"/)
+  assert.match(source, /if \(props\.recordTab === 'records'\) params\.set\('owner', activeFilter\.value\.owner \|\| ''\)/)
 })
 
 test('shared approval record details include category and P tier but omit ignored-history alert', async () => {

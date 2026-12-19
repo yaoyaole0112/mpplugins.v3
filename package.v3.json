@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.27",
+    "version": "1.1.28",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.28": "修复重复回放旧的终态占位释放错误回执；本机申请页隐藏无意义的下载方筛选，并在申请与共享记录标题显示帧率、编码和来源。",
       "v1.1.27": "新增 RF_REGION_ 虚拟地区标签，支持在同一动漫或综艺类别内按原产国配置 MP 优先级规则。仅在评估时使用，不改变整理分类。共享审批请先升级协调端，再升级申请端。",
       "v1.1.26": "修复跨设备严格升级清理低档占位时，协调端因占位已完成或已释放而拒绝批量回报的问题。释放回报对终态占位按幂等成功处理，保留已完成记录。",
       "v1.1.25": "优化刷流任务调度与候选处理：站点查询并发受限、候选处理公平排队；重复记录索引避免逐候选扫描历史；复用同一文件的媒体识别结果；避免对同一标题重复匹配文件整理屏蔽词。",

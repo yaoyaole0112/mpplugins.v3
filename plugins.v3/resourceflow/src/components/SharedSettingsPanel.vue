@@ -111,11 +111,12 @@ async function loadRecords() {
   recordsLoading.value = true
   error.value = ''
   const params = new URLSearchParams({
-    kind: props.recordTab, query: activeFilter.value.query || '', owner: activeFilter.value.owner || '',
+    kind: props.recordTab, query: activeFilter.value.query || '',
     media_category: activeFilter.value.media_category || '', site_name: activeFilter.value.site_name || '',
     status: activeFilter.value.status || '',
     page: String(recordPage.value), page_size: '20',
   })
+  if (props.recordTab === 'records') params.set('owner', activeFilter.value.owner || '')
   if (props.recordTab === 'requests' && props.hidePriorityFilterRecords) {
     params.set('hide_priority', 'true')
   }
@@ -368,10 +369,11 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
     </div>
     </template>
     <template v-else>
-    <div v-if="activeFilter" class="shared-settings__search approval-search">
+    <div v-if="activeFilter" class="shared-settings__search approval-search"
+      :class="{ 'approval-search--requests': recordTab === 'requests' }">
       <VTextField v-model="activeFilter.query" label="搜索记录" prepend-inner-icon="mdi-magnify"
         clearable maxlength="200" density="comfortable" hide-details />
-      <VSelect v-model="activeFilter.owner" label="下载方筛选" :items="ownerOptions"
+      <VSelect v-if="recordTab === 'records'" v-model="activeFilter.owner" label="下载方筛选" :items="ownerOptions"
         item-title="title" item-value="value" clearable density="comfortable" hide-details />
       <VSelect v-model="activeFilter.media_category" label="类别筛选" :items="categoryOptions"
         item-title="title" item-value="value" density="comfortable" hide-details />
@@ -478,6 +480,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
 }
 .shared-settings--compact { gap: 12px; }
 .shared-settings__search { grid-template-columns: minmax(0, 1fr) repeat(4, minmax(135px, 180px)); }
+.approval-search--requests { grid-template-columns: minmax(0, 1fr) repeat(3, minmax(135px, 180px)); }
 .shared-settings__grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px 24px; min-inline-size: 0; }
 .shared-settings__grid > * { min-inline-size: 0; }
 .shared-settings__subsection { display: grid; gap: 16px; min-inline-size: 0; }
