@@ -1140,39 +1140,38 @@ class CoordinatorStore:
         priority_group = row.get("priority_group", "")
         if priority_group:
             allow_missing = True
-        # Unknown, unselected parser fields must not block an otherwise valid claim.
-        specs = {key: raw_specs.get(key) for key in self.policy["attributes"]}
+        # Keep unselected quality metadata for display only. Conflict checks still
+        # receive self.policy["attributes"], so these fields never affect dedup.
+        display_fields = {"resolution", "effects", "codec", "source", "fps", "size"}
+        selected_fields = set(self.policy["attributes"])
+        specs = {}
         if allow_missing is None:
             allow_missing = (
                 bool(self.policy.get("priority_groups"))
                 or self.policy.get("rules", {}).get("unknown_policy") == "allow"
             )
-        for key, value in specs.items():
+        for key in selected_fields | display_fields:
+            value = raw_specs.get(key)
             if value is None or value == "":
                 continue
+            valid = True
             if key in {"fps", "size"}:
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-                    raise SharedError("规格数值无效")
-            elif not isinstance(value, str) or not 0 < len(value) <= 80:
-                raise SharedError("规格文本无效")
-        specs = normalize_specs({key: value if value != "" else None for key, value in specs.items()})
-        if not allow_missing and any(value is None for value in specs.values()):
+                valid = (not isinstance(value, bool) and isinstance(value, (int, float))
+                         and math.isfinite(value) and value > 0)
+            else:
+                valid = isinstance(value, str) and 0 < len(value) <= 80
+            if not valid:
+                if key in selected_fields:
+                    raise SharedError("规格数值无效" if key in {"fps", "size"} else "规格文本无效")
+                continue
+            specs[key] = value
+        specs = normalize_specs(specs)
+        # Keep the selected schema stable for compatibility with older records;
+        # optional display-only fields remain absent when they were not parsed.
+        for key in selected_fields:
+            specs.setdefault(key, None)
+        if not allow_missing and any(specs.get(key) is None for key in selected_fields):
             raise SharedError("缺少共享规则勾选的规格")
-        resolution = raw_specs.get("resolution")
-        if resolution not in (None, ""):
-            if not isinstance(resolution, str) or not 0 < len(resolution) <= 80:
-                raise SharedError("分辨率规格无效")
-            specs["resolution"] = normalize_specs({"resolution": resolution})["resolution"]
-        effects = raw_specs.get("effects")
-        if effects not in (None, ""):
-            if not isinstance(effects, str) or not 0 < len(effects) <= 80:
-                raise SharedError("特效规格无效")
-            specs["effects"] = normalize_specs({"effects": effects})["effects"]
-        if specs.get("size") in (None, ""):
-            display_size = raw_specs.get("size")
-            if (isinstance(display_size, (int, float)) and not isinstance(display_size, bool)
-                    and math.isfinite(display_size) and display_size > 0):
-                specs["size"] = display_size
         media_title = row.get("media_title", "")
         if not isinstance(media_title, str):
             raise SharedError("媒体显示名称无效")

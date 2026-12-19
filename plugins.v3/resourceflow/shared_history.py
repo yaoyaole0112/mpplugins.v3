@@ -77,6 +77,13 @@ def completion_rows(records, attributes, *, allow_missing_linked=False):
             size = specs.get("size")
             if (type(size) in {int, float} and math.isfinite(size) and size > 0):
                 stored_specs["size"] = size
+            for field in ("codec", "source"):
+                value = specs.get(field)
+                if isinstance(value, str) and 0 < len(value) <= 80:
+                    stored_specs[field] = value
+            fps = specs.get("fps")
+            if type(fps) in {int, float} and math.isfinite(fps) and fps > 0:
+                stored_specs["fps"] = fps
             row = {
                 "media_type": kind,
                 "tmdb_id": identity if media_source == "themoviedb" else None,

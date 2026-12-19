@@ -197,12 +197,27 @@ class SharedAuthorityTests(unittest.TestCase):
         self.assertEqual([row["episodes"] for row in rows], [[21], [22]])
         self.assertEqual(rows[0]["specs"], {"resolution": "2160p"})
 
+    def test_completion_evidence_preserves_optional_display_specs(self):
+        rows, skipped = completion_rows([
+            evidence(specs={
+                "resolution": "2160p", "effects": "HDR", "codec": "H.265",
+                "source": "WEB-DL", "fps": 60,
+            }),
+        ], ["resolution"])
+        self.assertEqual(skipped, 0)
+        self.assertEqual(
+            {key: rows[0]["specs"][key] for key in ("codec", "source", "fps")},
+            {"codec": "H.265", "source": "WEB-DL", "fps": 60},
+        )
+
     def test_unselected_resolution_is_preserved_for_2160p_preference(self):
         rows, skipped = completion_rows([
             evidence(specs={"resolution": "4K", "effects": "HDR", "fps": 24, "size": 1000}),
         ], ["effects"])
         self.assertEqual(skipped, 0)
-        self.assertEqual(rows[0]["specs"], {"effects": "HDR", "resolution": "2160p", "size": 1000})
+        self.assertEqual(rows[0]["specs"], {
+            "effects": "HDR", "resolution": "2160p", "size": 1000, "fps": 24,
+        })
 
     def test_imported_2160p_history_blocks_lower_quality_peer_when_resolution_is_unselected(self):
         self.store = CoordinatorStore(self.path, "resources", ["effects"], 5, RULE_DEFAULTS)

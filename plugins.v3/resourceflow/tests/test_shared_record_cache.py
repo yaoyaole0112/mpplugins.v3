@@ -53,8 +53,27 @@ class SharedRecordCacheTests(unittest.TestCase):
         self.assertEqual(duplicate["rejected"][0]["claim"], first)
 
     def test_record_sync_version_is_bumped_for_display_spec_cache_refresh(self):
-        self.assertEqual(SYNC_VERSION, 7)
+        self.assertEqual(SYNC_VERSION, 8)
         self.assertEqual(self.store.authority()["record_sync_version"], SYNC_VERSION)
+
+    def test_unselected_display_specs_are_saved_but_do_not_change_dedup(self):
+        first = self.reserve(file_row(codec="H.265", source="WEB-DL", fps=60))["approved"][0]["claim"]
+        stored = next(row for row in self.store.recent() if row["id"] == first)
+        self.assertEqual(
+            {key: stored["specs"][key] for key in ("codec", "source", "fps")},
+            {"codec": "H.265", "source": "WEB-DL", "fps": 60},
+        )
+        self.sync()
+        mirrored = self.cache.search(self.scope, "", "", 1, 20, "")["items"][0]
+        self.assertEqual(
+            {key: mirrored["specs"][key] for key in ("codec", "source", "fps")},
+            {"codec": "H.265", "source": "WEB-DL", "fps": 60},
+        )
+
+        duplicate = self.reserve(file_row(2, codec="H.264", source="BluRay", fps=24),
+                                 instance="b" * 32, sender=22)
+        self.assertEqual(duplicate["approved"], [])
+        self.assertEqual(duplicate["rejected"][0]["claim"], first)
 
     def test_new_sync_scope_refreshes_legacy_friend_record_size(self):
         size = 2.3 * 1024 ** 3

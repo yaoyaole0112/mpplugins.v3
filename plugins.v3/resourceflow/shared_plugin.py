@@ -19,7 +19,7 @@ from app.modules.themoviedb.tmdbapi import TmdbApi
 from app.runtime.thread import ThreadHelper
 
 from .active_dedup import download_files, paths_agree
-from .channel_dedup import candidate_file_specs, normalize_specs, parse_torrent_files
+from .channel_dedup import candidate_file_specs, normalize_specs, parse_specs, parse_torrent_files
 from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ChannelDedupSettingsPayload, SharedReleaseConfirmPayload
 from .record_search import (
     CATEGORY_FILTER_VERSION, filename_display_title, matches_media_category, matches_media_type,
@@ -1279,7 +1279,7 @@ class SharedResourceMixin:
                     continue
                 if isinstance(claim_id, str):
                     claim_files[claim_id] = source
-        def enrich_record(row):
+        def enrich_record(row, *, allow_torrent_title=True):
             item = display_title(row, row.get("title"))
             entry = claims.get(item.get("request_id"))
             source = request_files.get((item.get("request_id"), item.get("file_id")))
@@ -1288,9 +1288,18 @@ class SharedResourceMixin:
             source_specs = source.get("specs") if isinstance(source, dict) else None
             specs = dict(item.get("specs") or {})
             if isinstance(source_specs, dict):
-                for key in ("resolution", "effects", "size"):
+                for key in ("resolution", "effects", "size", "codec", "source", "fps"):
                     if specs.get(key) in (None, "") and source_specs.get(key) not in (None, ""):
                         specs[key] = source_specs[key]
+            # Older coordinator rows retained the torrent title but discarded
+            # unselected display specs. Recover only explicit title/file evidence.
+            title_evidence = item.get("path") or ""
+            if allow_torrent_title:
+                title_evidence = f"{item.get('title') or ''} {title_evidence}"
+            title_specs = parse_specs(title_evidence)
+            for key in ("codec", "source", "fps"):
+                if specs.get(key) in (None, "") and title_specs.get(key) not in (None, ""):
+                    specs[key] = title_specs[key]
             if specs.get("effects") in (None, ""):
                 # Match the candidate parser's naming convention for legacy rows.
                 parsed = candidate_file_specs("", None, item.get("title") or "", "")
@@ -1305,7 +1314,10 @@ class SharedResourceMixin:
         items = []
         for row in data["items"]:
             if row.get("files"):
-                constituents = [enrich_record(file) for file in row["files"]]
+                constituents = [
+                    enrich_record(file, allow_torrent_title=len(row["files"]) == 1)
+                    for file in row["files"]
+                ]
                 item = {**row, "files": constituents}
                 sizes, size_conflicts = {}, set()
                 for file in constituents:
@@ -2021,6 +2033,9 @@ class SharedResourceMixin:
                                        "resolution": row["specs"].get("resolution"),
                                        "effects": row["specs"].get("effects"),
                                        "size": row["specs"].get("size"),
+                                       "codec": row["specs"].get("codec"),
+                                       "source": row["specs"].get("source"),
+                                       "fps": row["specs"].get("fps"),
                                    }}
                                   for row in candidates]}
                 if site_name:

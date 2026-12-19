@@ -314,6 +314,7 @@ class ApprovalSearchTests(unittest.TestCase):
             "files": [{
                 "id": "local-file", "specs": {
                     "resolution": "2160p", "effects": "HDR", "size": 2345678901,
+                    "codec": "H.265", "source": "WEB-DL", "fps": 60,
                 },
             }],
             "approved": {"local-file": "linked-claim"},
@@ -325,13 +326,22 @@ class ApprovalSearchTests(unittest.TestCase):
         item = self.plugin._shared_record_display_page(page, "records")["items"][0]
         self.assertEqual(item["specs"]["effects"], "HDR")
         self.assertEqual(item["specs"]["size"], 2345678901)
+        self.assertEqual(
+            {key: item["specs"][key] for key in ("codec", "source", "fps")},
+            {"codec": "H.265", "source": "WEB-DL", "fps": 60},
+        )
 
     def test_shared_record_display_infers_legacy_effect_from_torrent_title(self):
         page = {"items": [{
-            "id": "claim", "title": "Show S01E01 1080p WEB-DL H.264 AAC", "specs": {},
+            "id": "claim",
+            "title": "Fire Investigator 2026 S01E13 2160p WEB-DL 60Fps HQ HDR10 H265",
+            "specs": {},
         }]}
         item = self.plugin._shared_record_display_page(page, "records")["items"][0]
-        self.assertEqual(item["specs"]["effects"], "SDR")
+        self.assertEqual(
+            {key: item["specs"][key] for key in ("codec", "source", "fps", "effects")},
+            {"codec": "H.265", "source": "WEB-DL", "fps": 60, "effects": "HDR"},
+        )
 
     def test_shared_record_display_restores_missing_specs_from_local_request_snapshot(self):
         self.plugin._shared_claims["request"] = {
