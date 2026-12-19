@@ -1732,7 +1732,7 @@ class SharedResourceMixin:
             if not reason:
                 confirmed = (detail_specs or {}).get(item["path"], {})
                 for field, value in confirmed.items():
-                    if (field in {"codec", "fps"} and field in self._channel_dedup_attributes
+                    if (field in {"codec", "fps"}
                             and not candidate["specs"].get(field) and value not in (None, "")):
                         candidate["specs"][field] = value
                 missing_specs = [

@@ -8,6 +8,14 @@ from resourceflow.mediainfo import parse_mediainfo_video
 
 
 class MediaInfoParsingTests(unittest.TestCase):
+    def test_chinese_bdinfo_summary(self):
+        html = '''<table><tr><td>MediaInfo/BDInfo</td><td>
+        <b>分辨率:</b> 3 840 pixels x 1 606 pixels<br>HDR: Dolby Vision<br>
+        <b>帧率:</b> 25.000 FPS<br>档次: Main 10@L5@Main<br>
+        <b>格式:</b> HEVC<br>音轨 #1: Chinese E-AC-3<br>
+        帧率: 31.250 FPS</td></tr></table><aside>帧率: 60 FPS</aside>'''
+        self.assertEqual(parse_mediainfo_video(html), {'codec': 'H.265', 'fps': 25})
+
     def test_reads_named_video_track_and_ignores_other_tracks(self):
         html = r"""<pre>General
 Complete name : C:\Videos\Show.mkv
@@ -76,13 +84,14 @@ class LocalApprovalMediaInfoTests(unittest.TestCase):
         self.plugin._site_detail_quality.return_value = ("", {"filename": "sample.mkv", "fps": 25})
         self.assertFalse(self.plugin._shared_detail_specs(self.torrent, self.files, None, ""))
 
-    def test_rejected_file_and_unselected_quality_fields_do_not_fetch_detail(self):
+    def test_only_accepted_file_fetches_display_specs_without_dedup_fields(self):
         self.assertFalse(self.plugin._shared_detail_specs(
             self.torrent, self.files, {"accepted": set()}, "",
         ))
-        self.plugin._channel_dedup_attributes = ["resolution"]
-        self.assertFalse(self.plugin._shared_detail_specs(self.torrent, self.files, None, ""))
         self.plugin._site_detail_quality.assert_not_called()
+        self.plugin._channel_dedup_attributes = []
+        self.assertEqual(self.plugin._shared_detail_specs(self.torrent, self.files, None, ""),
+                         {self.path: {"fps": 25}})
 
     def test_applies_file_evidence_before_unknown_spec_policy(self):
         def candidate(*args, **kwargs):
@@ -94,6 +103,7 @@ class LocalApprovalMediaInfoTests(unittest.TestCase):
             }, None, ""
 
         self.plugin._mp_resource_candidate = Mock(side_effect=candidate)
+        self.plugin._channel_dedup_attributes = []
         self.plugin._channel_dedup_priority_groups = {"电视剧|国产剧": "rules"}
         with patch("resourceflow.shared_plugin.parse_torrent_files", return_value=self.files):
             accepted, rejected = self.plugin._shared_candidates(

@@ -11,7 +11,7 @@ _MEDIAINFO = re.compile(r"media\s*info|媒体信息|媒體資訊|媒体参数", 
 _TRACK = re.compile(
     r"(?P<video>video(?:\s*(?:track|stream))?|视频(?:轨道|轨)?|視訊(?:軌道|軌)?)|"
     r"general|audio(?:\s*(?:track|stream))?|text|menu|image|other|"
-    r"概要|常规|音频|音訊|字幕|菜单|選單",
+    r"概要|常规|音频|音訊|音轨|音軌|字幕|菜单|選單",
     re.I,
 )
 _FILENAME = re.compile(r"(?:complete\s*name|file\s*name|完整名称|完整名稱|文件名)\s*[:：]\s*(.+)", re.I)
@@ -20,7 +20,7 @@ _VIDEO_CODEC = re.compile(r"(?:视频编码|視訊編碼|video codec)\s*[:：]\s
 _FPS = re.compile(r"(?:frame\s*rate|帧率|幀率|帧频)\s*[:：]\s*(\d{1,3}(?:\.\d{1,3})?)(?![\d.])", re.I)
 _FIELD_NAME = re.compile(
     r"^(?:complete\s*name|file\s*name|format|codec\s*id|frame\s*rate|"
-    r"视频编码|視訊編碼|帧率|幀率|帧频)\s*[:：]?$",
+    r"视频编码|視訊編碼|格式|帧率|幀率|帧频)\s*[:：]?$",
     re.I,
 )
 
@@ -41,7 +41,7 @@ def _video_fields(text: str, labeled: bool) -> dict:
     )
     text = re.sub(
         r"(?i)\s+(?=(?:complete\s*name|file\s*name|format|codec\s*id|frame\s*rate|"
-        r"视频编码|視訊編碼|帧率|幀率|帧频)\s*[:：])",
+        r"视频编码|視訊編碼|格式|帧率|幀率|帧频)\s*[:：])",
         "\n",
         text,
     )
@@ -59,6 +59,9 @@ def _video_fields(text: str, labeled: bool) -> dict:
         lines.append(line)
         index += 1
     for line in lines:
+        if re.match(r'^(?:音轨|音軌|音频|音訊|audio)\s*(?:#?\d+)?\s*:', line, re.I):
+            track = 'other'
+            continue
         kind = _TRACK.fullmatch(re.sub(r"\s*#?\s*\d+$", "", line).rstrip(":：").strip())
         if kind:
             track = "video" if kind["video"] else "other"
@@ -99,6 +102,14 @@ def parse_mediainfo_video(html: str) -> dict:
     labeled = list(soup.select('[id*="mediainfo" i], [class*="mediainfo" i]'))
     for label in soup.find_all(string=_MEDIAINFO):
         node = label.parent
+        # NexusPHP puts the summary in the cell next to MediaInfo/BDInfo.
+        cell = label.find_parent(['td', 'th'])
+        if cell and _MEDIAINFO.match(cell.get_text(' ', strip=True)):
+            summary = cell.find_next_sibling(['td', 'th'])
+            if summary and re.search(r'帧率|幀率|帧频|frame\s*rate|视频编码|格式',
+                                     summary.get_text(' ', strip=True), re.I):
+                labeled.append((summary.get_text("\n", strip=True), True))
+                continue
         for _ in range(6):
             if not node:
                 break
@@ -108,14 +119,21 @@ def parse_mediainfo_video(html: str) -> dict:
             has_quality_field = re.search(
                 r"(?i)(?:codec|format|frame\s*rate|编码|幀率|帧率)", text
             )
-            if has_quality_field and (has_video_track or has_video_codec):
+            has_summary = (re.search(r'分辨率|位深|档次|解析度', text)
+                           and re.search(r'帧率|幀率|帧频|frame\s*rate', text, re.I))
+            if has_quality_field and (has_video_track or has_video_codec or has_summary):
                 labeled.append(node)
                 break
             node = node.parent
-    reports = [(node, True) for node in labeled]
-    reports.extend((node, False) for node in soup.select("pre, code, .codemain")
-                   if not any(node is block or any(parent is block for parent in node.parents)
-                              for block in labeled))
+    reports = [
+        item if isinstance(item, tuple) else (item.get_text("\n", strip=True), True)
+        for item in labeled
+    ]
+    reports.extend(
+        (node.get_text("\n", strip=True), False) for node in soup.select("pre, code, .codemain")
+        if not any(node is block or any(parent is block for parent in block.parents)
+                   for block in labeled if not isinstance(block, tuple))
+    )
     for tag in soup.select("br"):
         tag.replace_with("\n")
     for row in reversed(soup.select("tr")):
@@ -129,7 +147,14 @@ def parse_mediainfo_video(html: str) -> dict:
         tag.append("\n")
     matches = {
         tuple(sorted(values.items()))
-        for node, is_labeled in reports
-        if (values := _video_fields(node.get_text("\n", strip=True), is_labeled))
+        for text, is_labeled in reports
+        if (values := _video_fields(text, is_labeled))
     }
-    return dict(matches.pop()) if len(matches) == 1 else {}
+    # The visible summary and the hidden original can describe the same file.
+    result = {}
+    for report in matches:
+        for key, value in report:
+            if key in result and result[key] != value:
+                return {}
+            result[key] = value
+    return result

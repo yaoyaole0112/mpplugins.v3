@@ -299,7 +299,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.29"
+    plugin_version = "1.1.30"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -6436,9 +6436,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         return {"accepted": accepted, "priority_by_path": priorities}
 
     def _shared_detail_specs(self, torrent, files, selection, spec_hint, overrides=None):
-        fields = {"fps", "codec"}.intersection(self._channel_dedup_attributes)
-        if not fields:
-            return {}
+        # Both approval views need these even when priority groups replace spec dedup.
+        fields = {"fps", "codec"}
         videos = [item for item in files if self._video_file(item["path"])]
         # A pack-level report cannot establish the specs of every file in the pack.
         if len(videos) != 1:
@@ -6517,7 +6516,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 html = (getattr(response, "text", "") or "")[:1_000_000]
                 detail_text = parse_detail_quality_evidence(html)
                 video_specs = parse_mediainfo_video(html)
-                status = "读取到 MediaInfo 内容" if detail_text or video_specs else "未解析到 MediaInfo 内容"
+                if video_specs:
+                    status = f"视频帧率={video_specs.get('fps') or '未知'}，编码={video_specs.get('codec') or '未知'}"
+                else:
+                    status = "仅取得详情文本，未确认视频规格" if detail_text else "未解析到 MediaInfo 内容"
         except Exception as error:
             status = f"详情页读取失败（{type(error).__name__}）"
 
