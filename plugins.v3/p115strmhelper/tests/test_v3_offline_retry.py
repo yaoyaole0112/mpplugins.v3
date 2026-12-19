@@ -66,6 +66,7 @@ class TestV3OfflineRetry(TestCase):
             "get_pid_by_path": MagicMock(return_value=10),
             "StringUtils": SimpleNamespace(format_size=lambda size: str(size)),
             "OfflineTaskItem": lambda **kwargs: SimpleNamespace(**kwargs),
+            "clouddownload_iter": MagicMock(),
         }
         root = Path(__file__).resolve().parents[1]
         self.namespace["OfflineRetryManager"] = _compile(
@@ -104,6 +105,59 @@ class TestV3OfflineRetry(TestCase):
             "data": {"result": [{"info_hash": "abc"}]},
         }
         self.assertEqual(self.helper.add_urls_to_transfer(["magnet:test"]), (True, 1))
+
+    def test_dynamic_task_count_is_retried_without_failing_poll(self) -> None:
+        """
+        离线任务在分页期间变化时，重新读取列表而不是把轮询标记为失败
+        """
+        task = self._task(status=0)
+        calls = []
+
+        def read_tasks(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise OSError(16, "detected count changes: 248 != 249")
+            return iter([task])
+
+        self.namespace["clouddownload_iter"].side_effect = read_tasks
+        helper = self.helper_type(self.client, self.monitor)
+
+        self.assertEqual(list(helper.get_tasks()), [task])
+        self.assertTrue(helper._last_task_list_stable)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0]["raise_for_update"])
+        self.assertTrue(calls[1]["raise_for_update"])
+
+    def test_persistent_dynamic_task_count_uses_lenient_read_without_pruning(self) -> None:
+        """
+        任务列表持续变化时使用非严格读取，并保留本地待处理记录
+        """
+        task = self._task(status=0)
+        calls = []
+
+        def read_tasks(*args, **kwargs):
+            calls.append(kwargs)
+            if kwargs["raise_for_update"]:
+                raise OSError(16, "detected count changes: 248 != 249")
+            return iter([task])
+
+        self.namespace["clouddownload_iter"].side_effect = read_tasks
+        helper = self.helper_type(self.client, self.monitor)
+        helper.transfer_list = [{"hash": "missing", "path": "/incoming"}]
+        helper._load_state().records["missing"] = {
+            "attempts": 0,
+            "next_retry_at": 0,
+            "exhausted": False,
+        }
+
+        helper.pull_status_to_task()
+
+        self.assertFalse(helper._last_task_list_stable)
+        self.assertEqual(
+            [call["raise_for_update"] for call in calls],
+            [True, True, True, False],
+        )
+        self.assertEqual(helper.transfer_list[0]["hash"], "missing")
 
     def test_backlog_waits_for_interval_and_survives_restart(self) -> None:
         """

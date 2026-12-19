@@ -26,6 +26,8 @@ class OfflineDownloadHelper:
     离线下载
     """
 
+    _TASK_LIST_READ_RETRIES = 3
+
     def __init__(self, client: P115Client, monitorlife: MonitorLife) -> None:
         self.client = client
         self.monitorlife = monitorlife
@@ -34,6 +36,7 @@ class OfflineDownloadHelper:
         self._retry: Optional[OfflineRetryManager] = None
 
         self.offline_list_cache = {"data": None, "timestamp": 0}
+        self._last_task_list_stable = True
 
     def _load_state(self) -> OfflineRetryManager:
         if self._retry is None:
@@ -146,17 +149,69 @@ class OfflineDownloadHelper:
             payload, **configer.get_ios_ua_app(app=False)
         )
 
+    def _read_task_list(self, raise_for_update: bool) -> List[Dict[str, Any]]:
+        """
+        读取离线任务列表。
+
+        115 的离线任务列表会在分页过程中变化。严格模式用于优先获取完整且
+        一致的列表，非严格模式用于任务持续变化时完成一次可用的轮询。
+        """
+        tasks = list(
+            clouddownload_iter(
+                self.client,
+                cooldown=2,
+                type="web",
+                raise_for_update=raise_for_update,
+                **configer.get_ios_ua_app(app=False),
+            )
+        )
+        if raise_for_update:
+            return tasks
+
+        # 非严格分页可能返回重复任务，按 info_hash 去重，避免同一任务被重复处理。
+        deduplicated: List[Dict[str, Any]] = []
+        seen = set()
+        for task in tasks:
+            info_hash = task.get("info_hash")
+            if info_hash and info_hash in seen:
+                continue
+            if info_hash:
+                seen.add(info_hash)
+            deduplicated.append(task)
+        return deduplicated
+
+    @staticmethod
+    def _is_task_list_changed_error(error: Exception) -> bool:
+        """
+        判断是否为离线任务分页期间列表变化导致的 Errno 16。
+        """
+        message = str(error).lower()
+        return (
+            getattr(error, "errno", None) == 16
+            and "count changes" in message
+        ) or "detected count changes" in message
+
     def get_tasks(self) -> Iterator[Dict[str, Any]]:
         """
         获取当前所有任务
         """
-        return clouddownload_iter(
-            self.client,
-            cooldown=2,
-            type="web",
-            raise_for_update=True,
-            **configer.get_ios_ua_app(app=False),
-        )
+        self._last_task_list_stable = True
+        for attempt in range(self._TASK_LIST_READ_RETRIES):
+            try:
+                return iter(self._read_task_list(raise_for_update=True))
+            except Exception as error:
+                if not self._is_task_list_changed_error(error):
+                    raise
+                if attempt + 1 < self._TASK_LIST_READ_RETRIES:
+                    logger.debug(
+                        "【离线下载】任务列表在分页期间发生变化，第 %s 次重新读取",
+                        attempt + 1,
+                    )
+
+        # 任务持续变化时允许使用当前可读结果完成轮询，避免通知中心反复报错。
+        self._last_task_list_stable = False
+        logger.debug("【离线下载】任务列表持续变化，改用非严格分页读取")
+        return iter(self._read_task_list(raise_for_update=False))
 
     def get_tasks_status(self, info_hash: List) -> Iterator[List[Any]]:
         """
@@ -278,7 +333,12 @@ class OfflineDownloadHelper:
                 return
             # 完整读取后再重试，避免重启改变分页顺序而漏掉其他任务
             tasks = list(self.get_tasks())
-            retry.prune({str(task["info_hash"]) for task in tasks})
+            if self._last_task_list_stable:
+                retry.prune({str(task["info_hash"]) for task in tasks})
+            else:
+                logger.debug(
+                    "【离线下载】本轮任务列表不稳定，跳过待整理和重试记录清理"
+                )
             now = time.time()
             self.offline_list_cache["data"] = None
             for task in tasks:
