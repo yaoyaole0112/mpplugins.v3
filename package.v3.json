@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.30",
+    "version": "1.1.31",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.31": "修复本机申请增量存储将未提交记录误判为删除的问题；仅在明确指定申请 ID 时删除，避免不完整内存映射造成历史记录丢失。",
       "v1.1.30": "修复站点详情页 MediaInfo/BDInfo 中文摘要未识别的问题；申请记录缺少帧率或编码时补查详情页并保存展示，不将整包规格误用于多个视频文件。",
       "v1.1.29": "修复共享下载记录标题缺少帧率、编码和来源的问题；协调端保存并同步展示字段，兼容旧记录回填并刷新旧缓存，不改变未勾选规格的去重判断。",
       "v1.1.28": "修复重复回放旧的终态占位释放错误回执；本机申请页隐藏无意义的下载方筛选，并在申请与共享记录标题显示帧率、编码和来源。",

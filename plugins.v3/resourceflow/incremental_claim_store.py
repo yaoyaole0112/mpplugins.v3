@@ -119,18 +119,17 @@ class IncrementalClaimStore:
             rows = db.execute("SELECT request_id,value FROM claims ORDER BY request_id")
             return {row["request_id"]: json.loads(row["value"]) for row in rows}
 
-    def save(self, entries):
-        """Upsert changed entries and remove absent IDs in one local transaction."""
+    def save(self, entries, delete_ids=()):
+        """Upsert changed entries; deletion must be explicitly requested by ID."""
         rows = []
         for request_id, value in entries.items():
             key = str(request_id)
             payload = self._encode(value)
             rows.append((key, payload, self._digest(payload)))
-        keys = {row[0] for row in rows}
+        deletions = {str(request_id) for request_id in delete_ids}
         with self._lock:
             updates = [row for row in rows if self._known.get(row[0]) != row[2]]
-            missing = set(self._known) - keys
-            if not updates and not missing:
+            if not updates and not deletions:
                 return {"changed": 0, "deleted": 0}
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
@@ -150,11 +149,11 @@ class IncrementalClaimStore:
                     applicable,
                 )
                 removed = []
-                for key in missing:
+                for key in deletions:
                     found = db.execute(
                         "SELECT digest FROM claims WHERE request_id=?", (key,)
                     ).fetchone()
-                    if found and found["digest"] == self._known[key]:
+                    if found and found["digest"] == self._known.get(key):
                         db.execute("DELETE FROM claims WHERE request_id=?", (key,))
                         removed.append(key)
             for key, _payload, digest in applicable:

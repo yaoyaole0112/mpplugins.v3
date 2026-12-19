@@ -1532,11 +1532,11 @@ class SharedResourceMixin:
                 }
                 self._shared_claims.pop(previous, None)
                 self._shared_claims[entry["request_id"]] = entry
-                self._save_shared()
+                self._save_shared(delete_ids=(previous,))
                 logger.info(f"共享审批自动同步新规则后重试 {entry['title']}：{updated['revision'][:12]}")
 
-    def _save_shared(self):
-        self._shared_claim_store.save(self._shared_claims)
+    def _save_shared(self, delete_ids=()):
+        self._shared_claim_store.save(self._shared_claims, delete_ids=delete_ids)
 
     def _export_shared_claims_for_rollback(self):
         """Refresh the legacy snapshot before rolling back to a pre-SQLite version."""

@@ -38,8 +38,14 @@ class IncrementalClaimStoreTests(unittest.TestCase):
             updated["00000000000000000000000000000001"] = {
                 **legacy["00000000000000000000000000000001"], "phase": "completed",
             }
+            partial = {"00000000000000000000000000000001": updated["00000000000000000000000000000001"]}
+            self.assertEqual(store.save(partial), {"changed": 1, "deleted": 0})
+            self.assertEqual(len(store.load()), 21000)
             updated.pop("00000000000000000000000000000002")
-            self.assertEqual(store.save(updated), {"changed": 1, "deleted": 1})
+            self.assertEqual(
+                store.save(updated, delete_ids=("00000000000000000000000000000002",)),
+                {"changed": 0, "deleted": 1},
+            )
 
             reopened = IncrementalClaimStore(path, {"stale": {"phase": "legacy"}})
             self.assertEqual(reopened.load(), updated)
