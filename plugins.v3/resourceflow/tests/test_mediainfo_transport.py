@@ -236,6 +236,25 @@ class PipelineTests(unittest.TestCase):
         )
         client.return_value.get_res.assert_not_called()
 
+    def test_audiences_bdinfo_fps_is_forwarded_to_priority_rules(self):
+        fixture = ROOT / "tests" / "fixtures" / "mediainfo" / "audiences.html"
+        self.torrent.site = 6
+        self.torrent.site_name = "观众"
+        self.torrent.page_url = "https://audiences.me/details.php?id=123"
+        self.env["SitesHelper"].return_value.get_indexers.return_value = [
+            {"id": 6, "domain": "audiences.me", "cookie": "pass=private"},
+        ]
+        self.env["RequestUtils"].return_value.get_res.return_value = SimpleNamespace(
+            ok=True, status_code=200, text=fixture.read_text(),
+        )
+        text = self.plugin._priority_detail_quality_evidence(self.torrent)
+        self.assertIn("23.976 FPS", text)
+        self.assertIn("H.264", text)
+        self.assertEqual(self.plugin._site_detail_quality(self.torrent)[1], {
+            "codec": "H.264", "fps": 23.976,
+        })
+        self.assertIn("[观众]", self.env["logger"].info.call_args.args[0])
+
     def test_other_sites_keep_cookie_get_and_failure_cache(self):
         self.torrent.page_url = "https://pt.example/details.php?id=1"
         self.torrent.site_cookie = "session=test"

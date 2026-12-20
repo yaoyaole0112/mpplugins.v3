@@ -300,7 +300,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.34"
+    plugin_version = "1.1.35"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -6540,6 +6540,20 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         (getattr(response, "text", "") or "")[:1_000_000])
                 detail_text = parse_detail_quality_evidence(html)
                 video_specs = parse_mediainfo_evidence(html)
+                structured_reports = video_specs.get("files") or [video_specs]
+                structured_fields = []
+                for field, label in (("fps", "Frame rate"), ("codec", "Video codec")):
+                    values = {
+                        str(report[field]) for report in structured_reports
+                        if isinstance(report, dict) and report.get(field) not in (None, "")
+                    }
+                    if len(values) == 1:
+                        value = values.pop()
+                        structured_fields.append(
+                            f"{label}: {value}{' FPS' if field == 'fps' else ''}"
+                        )
+                if structured_fields:
+                    detail_text = "\n".join(filter(None, [detail_text, *structured_fields]))[:5000]
                 if video_specs:
                     status = (f"取得 {len(video_specs['files'])} 个具名文件的视频规格"
                               if video_specs.get("files") else
@@ -6567,7 +6581,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         key=lambda key: self._priority_detail_quality_cache[key][0],
                     )
                     self._priority_detail_quality_cache.pop(oldest, None)
-        logger.info(f"种子详情页 MediaInfo 核验 {torrent.title}：{status}")
+        site_name = str(getattr(torrent, "site_name", None) or site_id)
+        logger.info(f"种子详情页 MediaInfo 核验 [{site_name}] {torrent.title}：{status}")
         return evidence
 
     def _recent_episode_file_selection(
