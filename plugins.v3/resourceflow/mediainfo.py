@@ -130,7 +130,10 @@ def _video_reports(html: str) -> list[dict]:
             cells[0].string = f"{key}: {cells[1].get_text(' ', strip=True)}"
             cells[1].decompose()
 
-    labeled = list(soup.select('[id*="mediainfo" i], [class*="mediainfo" i]'))
+    labeled = list(soup.select(
+        '[id*="mediainfo" i], [class*="mediainfo" i], '
+        '[id*="media-info" i], [class*="media-info" i], [data-mediainfo]'
+    ))
     # HDFans and similar NexusPHP sites put the visible MediaInfo summary in
     # the cell following a label cell. The label can be wrapped in a heading
     # element, and some layouts use more than two cells in the same row.
@@ -184,9 +187,10 @@ def _video_reports(html: str) -> list[dict]:
     reports.extend(
         (node.get_text("\n", strip=True), False)
         for node in soup.select(
-            "pre, code, .codemain, fieldset, blockquote, .mi-card__raw, "
-            ".quote, .quotecontent, .quote-content, .quote-body, "
-            ".bbcode_quote, .bbcode_quote_body"
+            "pre, code, textarea, fieldset, details, blockquote, .codemain, "
+            ".mi-card__raw, .quote, .quotecontent, .quote-content, .quote-body, "
+            ".bbcode_quote, .bbcode_quote_body, .bbcode-blockquote, "
+            ".spoiler, .spoiler-content"
         )
     )
     # A single <pre> may contain several complete per-file MediaInfo reports.

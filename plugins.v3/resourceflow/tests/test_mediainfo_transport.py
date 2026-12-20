@@ -142,6 +142,20 @@ class ParserTests(unittest.TestCase):
             "fps": 23.976,
         })
 
+    def test_collapsed_and_textarea_reports_used_by_other_sites(self):
+        html = """<details><summary>MediaInfo</summary><textarea>
+        General
+        Complete name : Other.Show.S01E01.mkv
+        Video
+        Format : AVC
+        Frame rate : 59.940 (60000/1001) FPS
+        Audio
+        Frame rate : 31.250 FPS
+        </textarea></details>"""
+        self.assertEqual(parser.parse_mediainfo_evidence(html), {
+            "filename": "other.show.s01e01.mkv", "codec": "H.264", "fps": 59.94,
+        })
+
     def test_raw_fieldset_without_mediainfo_heading(self):
         html = "<fieldset><legend>引用</legend>" + report().replace("\n", "<br>") + "</fieldset>"
         self.assertEqual(parser.parse_mediainfo_evidence(html)["fps"], 25)
@@ -231,6 +245,31 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.plugin._site_detail_quality(self.torrent), ("", {}))
         self.env["RequestUtils"].return_value.get_res.assert_called_once()
         self.assertEqual(self.env["RequestUtils"].call_args.kwargs["cookies"], "session=test")
+
+    def test_generic_configured_sites_use_each_indexer_cookie_and_host(self):
+        for site_id, host, cookie in (
+            (3, "rainbow.example", "sid=friend"),
+            (7, "another-pt.example", "pass=local"),
+        ):
+            with self.subTest(host=host):
+                self.plugin._priority_detail_quality_cache.clear()
+                self.torrent.site = site_id
+                self.torrent.page_url = f"https://{host}/details.php?id=9"
+                self.torrent.site_cookie = None
+                self.env["SitesHelper"].return_value.get_indexers.return_value = [
+                    {"id": site_id, "domain": host, "cookie": cookie},
+                ]
+                self.env["RequestUtils"].return_value.get_res.return_value = SimpleNamespace(
+                    ok=True, status_code=200,
+                    text="<div class='mediainfo'><pre>" + report() + "</pre></div>",
+                )
+                self.assertEqual(self.plugin._site_detail_quality(self.torrent)[1]["fps"], 25)
+                self.assertEqual(
+                    self.env["RequestUtils"].call_args.kwargs["cookies"], cookie,
+                )
+                self.env["RequestUtils"].return_value.get_res.assert_called_with(
+                    self.torrent.page_url, allow_redirects=False,
+                )
 
     def test_wrong_site_host_is_never_requested(self):
         self.env["SitesHelper"].return_value.get_indexers.return_value = [{"id": 2, "domain": "pt.example"}]
