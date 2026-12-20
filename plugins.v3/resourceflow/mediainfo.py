@@ -20,7 +20,7 @@ _VIDEO_CODEC = re.compile(r"(?:视频编码|視訊編碼|video codec)\s*[:：]\s
 _FPS = re.compile(r"(?:frame\s*rate|帧率|幀率|帧频)\s*[:：]\s*(\d{1,3}(?:\.\d{1,3})?)(?![\d.])", re.I)
 _FIELD_NAME = re.compile(
     r"^(?:complete\s*name|file\s*name|format|codec\s*id|frame\s*rate|"
-    r"视频编码|視訊編碼|格式|帧率|幀率|帧频)\s*[:：]?$",
+    r"完整名称|完整名稱|文件名|视频编码|視訊編碼|格式|帧率|幀率|帧频)\s*[:：]?$",
     re.I,
 )
 
@@ -33,6 +33,26 @@ def _video_fields(text: str, labeled: bool) -> dict:
     codecs, rates, names = set(), set(), set()
     track, video_count = None, 0
     text = normalize("NFKC", text).replace("\xa0", " ")
+    if re.search(r"DISC INFO:|PLAYLIST REPORT:", text, re.I):
+        section = re.search(r"(?ims)^\s*VIDEO:\s*\n(.*?)(?=^\s*(?:AUDIO|SUBTITLES|FILES):|\Z)", text)
+        if not section:
+            return {}
+        streams = [
+            line for line in section[1].splitlines()
+            if re.search(r"\d+(?:\.\d+)?\s*fps\b", line, re.I)
+        ]
+        if len(streams) != 1:
+            return {}
+        rate = float(re.search(r"(\d+(?:\.\d+)?)\s*fps\b", streams[0], re.I)[1])
+        if not 10 <= rate <= 240:
+            return {}
+        result = {"fps": rate}
+        if codec := parse_video_codec(streams[0]):
+            result["codec"] = codec
+        return result
+    # Some NexusPHP summaries insert spaces inside Chinese field names.
+    text = re.sub(r"(?m)(帧|幀)[ \t]+率(?=\s*[:：\n])", r"\1率", text)
+    text = re.sub(r"(?m)文[ \t]*件[ \t]*名(?=\s*[:：\n])", "文件名", text)
     text = re.sub(
         r"(?i)\s+(?=(?:general|video(?:\s*(?:track|stream))?|audio(?:\s*(?:track|stream))?|"
         r"text|menu|image|other|概要|常规|音频|音訊|字幕|菜单|選單)\b)",
@@ -91,13 +111,24 @@ def _video_fields(text: str, labeled: bool) -> dict:
     return result
 
 
-def parse_mediainfo_video(html: str) -> dict:
-    """Return only unambiguous video evidence from a MediaInfo block or named report."""
+def _video_reports(html: str) -> list[dict]:
+    """Read independent reports, retaining file identity for multi-file torrents."""
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup((html or "")[:1_000_000], "html.parser")
     for tag in soup.select("script, style, noscript"):
         tag.decompose()
+
+    # Normalize table fields before extracting reports. Otherwise key/value cells
+    # become separate lines and the original table structure is already lost.
+    for row in reversed(soup.select("tr")):
+        cells = row.find_all(["th", "td"], recursive=False)
+        key = cells[0].get_text(" ", strip=True).rstrip(":：") if len(cells) == 2 else ""
+        if (_FIELD_NAME.fullmatch(key) and cells[1].get_text(strip=True)
+                and not cells[0].find(["table", "tr"])
+                and not cells[1].find(["table", "tr"])):
+            cells[0].string = f"{key}: {cells[1].get_text(' ', strip=True)}"
+            cells[1].decompose()
 
     labeled = list(soup.select('[id*="mediainfo" i], [class*="mediainfo" i]'))
     for label in soup.find_all(string=_MEDIAINFO):
@@ -106,7 +137,7 @@ def parse_mediainfo_video(html: str) -> dict:
         cell = label.find_parent(['td', 'th'])
         if cell and _MEDIAINFO.match(cell.get_text(' ', strip=True)):
             summary = cell.find_next_sibling(['td', 'th'])
-            if summary and re.search(r'帧率|幀率|帧频|frame\s*rate|视频编码|格式',
+            if summary and re.search(r'帧\s*率|幀\s*率|帧频|frame\s*rate|视频编码|格式',
                                      summary.get_text(' ', strip=True), re.I):
                 labeled.append((summary.get_text("\n", strip=True), True))
                 continue
@@ -117,10 +148,10 @@ def parse_mediainfo_video(html: str) -> dict:
             has_video_track = re.search(r"(?i)(?:^|\n)(?:video|视频|視訊)\b", text)
             has_video_codec = re.search(r"(?i)(?:视频编码|視訊編碼|video codec)", text)
             has_quality_field = re.search(
-                r"(?i)(?:codec|format|frame\s*rate|编码|幀率|帧率)", text
+                r"(?i)(?:codec|format|frame\s*rate|编码|幀\s*率|帧\s*率)", text
             )
             has_summary = (re.search(r'分辨率|位深|档次|解析度', text)
-                           and re.search(r'帧率|幀率|帧频|frame\s*rate', text, re.I))
+                           and re.search(r'帧\s*率|幀\s*率|帧频|frame\s*rate', text, re.I))
             if has_quality_field and (has_video_track or has_video_codec or has_summary):
                 labeled.append(node)
                 break
@@ -130,31 +161,55 @@ def parse_mediainfo_video(html: str) -> dict:
         for item in labeled
     ]
     reports.extend(
-        (node.get_text("\n", strip=True), False) for node in soup.select("pre, code, .codemain")
-        if not any(node is block or any(parent is block for parent in block.parents)
-                   for block in labeled if not isinstance(block, tuple))
+        (node.get_text("\n", strip=True), False)
+        for node in soup.select("pre, code, .codemain, fieldset, blockquote, .mi-card__raw")
     )
-    for tag in soup.select("br"):
-        tag.replace_with("\n")
-    for row in reversed(soup.select("tr")):
-        cells = row.find_all(["th", "td"], recursive=False)
-        if (len(cells) == 2 and cells[1].get_text(strip=True)
-                and not cells[0].find(["table", "tr"])
-                and not cells[1].find(["table", "tr"])):
-            cells[0].string = f"{cells[0].get_text(' ', strip=True)}: {cells[1].get_text(' ', strip=True)}"
-            cells[1].decompose()
-    for tag in soup.select("div, p, h2, h3, h4"):
-        tag.append("\n")
+    # A single <pre> may contain several complete per-file MediaInfo reports.
+    reports = [
+        (part, labeled)
+        for text, labeled in reports
+        for part in re.split(r"(?im)(?=^(?:General|概要|常规)\s*\r?$)", text)
+        if part.strip()
+    ]
     matches = {
         tuple(sorted(values.items()))
         for text, is_labeled in reports
         if (values := _video_fields(text, is_labeled))
     }
+    return [dict(report) for report in sorted(matches, key=repr)]
+
+
+def parse_mediainfo_video(html: str) -> dict:
+    """Return video evidence only when the extracted reports agree."""
     # The visible summary and the hidden original can describe the same file.
     result = {}
-    for report in matches:
-        for key, value in report:
+    for report in _video_reports(html):
+        for key, value in report.items():
             if key in result and result[key] != value:
                 return {}
             result[key] = value
     return result
+
+
+def parse_mediainfo_evidence(html: str) -> dict:
+    """Keep separate named file reports when a page describes multiple videos."""
+    reports = _video_reports(html)
+    merged, conflicts, files = {}, set(), {}
+    for report in reports:
+        for key, value in report.items():
+            if key in merged and merged[key] != value:
+                conflicts.add(key)
+            merged[key] = value
+        if name := report.get("filename"):
+            previous = files.get(name)
+            if previous is None:
+                files[name] = dict(report)
+            elif previous:
+                if any(key in previous and previous[key] != value for key, value in report.items()):
+                    files[name] = {}
+                else:
+                    previous.update(report)
+    if not conflicts:
+        return merged
+    named = [value for value in files.values() if value]
+    return {"files": named} if named else {}

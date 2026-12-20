@@ -26,7 +26,7 @@ class ResourceFlowReleaseTests(unittest.TestCase):
         for name in ("models.py", "channel_dedup.py", "active_dedup.py", "resource_dedup.py",
                      "shared_protocol.py", "shared_coordinator.py", "shared_plugin.py", "shared_models.py",
                      "telegram_rpc.py", "record_search.py", "shared_history.py", "shared_cache.py", "shared_http.py",
-                     "recent_air_ai.py", "mediainfo.py", "incremental_claim_store.py"):
+                     "recent_air_ai.py", "mediainfo.py", "detail_mediainfo.py", "incremental_claim_store.py"):
             (self.plugin / name).touch()
         (self.plugin / "dist/assets").mkdir(parents=True)
         (self.plugin / "dist/assets/remoteEntry.js").write_text("// built")
@@ -52,6 +52,7 @@ class ResourceFlowReleaseTests(unittest.TestCase):
             self.assertIn("shared_cache.py", bundle.namelist())
             self.assertIn("shared_http.py", bundle.namelist())
             self.assertIn("mediainfo.py", bundle.namelist())
+            self.assertIn("detail_mediainfo.py", bundle.namelist())
             self.assertIn("incremental_claim_store.py", bundle.namelist())
             self.assertIn("dist/assets/remoteEntry.js", bundle.namelist())
             self.assertNotIn("tests/private.json", bundle.namelist())

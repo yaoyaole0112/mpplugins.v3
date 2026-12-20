@@ -72,11 +72,13 @@ class LocalApprovalMediaInfoTests(unittest.TestCase):
         self.assertEqual(result, {self.path: {"fps": 25}})
         self.plugin._site_detail_quality.assert_called_once_with(self.torrent)
 
-    def test_does_not_fetch_with_known_specs_or_for_a_pack_even_when_only_one_is_accepted(self):
+    def test_unnamed_pack_report_is_not_applied_and_known_specs_need_no_fetch(self):
         pack = self.files + [{"path": "Show.S01E02.mkv", "size": 124}]
         self.assertFalse(self.plugin._shared_detail_specs(
             self.torrent, pack, {"accepted": {self.path}}, "",
         ))
+        self.plugin._site_detail_quality.assert_called_once()
+        self.plugin._site_detail_quality.reset_mock()
         self.assertFalse(self.plugin._shared_detail_specs(self.torrent, self.files, None, "25FPS"))
         self.plugin._site_detail_quality.assert_not_called()
 

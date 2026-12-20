@@ -71,7 +71,8 @@ from .recent_air_search import (
 )
 from .recent_air_ai import OpenAICompatibleChatModel, RecentAirAIError
 from .active_dedup import download_complete, download_files, download_state, paths_agree
-from .mediainfo import media_filename, parse_mediainfo_video
+from .mediainfo import media_filename, parse_mediainfo_evidence
+from .detail_mediainfo import mteam_detail_request, mteam_mediainfo_html
 from .channel_dedup import (
     candidate_file_specs, filename_title_aliases, is_year_season, long_title_prefix_matches, normalize_title,
     normalize_specs, parse_candidate_file, parse_channel_messages, parse_episode, parse_specs, parse_torrent_files,
@@ -299,7 +300,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.31"
+    plugin_version = "1.1.32"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -6439,29 +6440,43 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         # Both approval views need these even when priority groups replace spec dedup.
         fields = {"fps", "codec"}
         videos = [item for item in files if self._video_file(item["path"])]
-        # A pack-level report cannot establish the specs of every file in the pack.
-        if len(videos) != 1:
+        if not videos:
             return {}
-        item = videos[0]
-        path = item["path"]
         accepted = (selection or {}).get("accepted")
-        if accepted is not None and path not in accepted:
-            return {}
-        specs, inferred = candidate_file_specs(Path(path.replace("\\", "/")).name, item.get("size"),
-                                               torrent.title, spec_hint)
-        candidate = self._apply_pending_candidate_override(
-            {"specs": specs, "inferred_attributes": inferred}, path, item.get("size"), overrides,
-        )
-        missing = {field for field in fields if not (candidate or {}).get("specs", {}).get(field)}
-        if not missing:
+        pending = {}
+        for item in videos:
+            path = item["path"]
+            if accepted is not None and path not in accepted:
+                continue
+            specs, inferred = candidate_file_specs(Path(path.replace("\\", "/")).name, item.get("size"),
+                                                   torrent.title, spec_hint)
+            candidate = self._apply_pending_candidate_override(
+                {"specs": specs, "inferred_attributes": inferred}, path, item.get("size"), overrides,
+            )
+            missing = {field for field in fields if not (candidate or {}).get("specs", {}).get(field)}
+            if missing:
+                pending[path] = missing
+        if not pending:
             return {}
         _, evidence = self._site_detail_quality(torrent)
-        if evidence.get("filename") and evidence["filename"] != media_filename(path):
-            return {}
-        confirmed = {field: evidence[field] for field in sorted(missing & evidence.keys())}
-        if confirmed:
-            logger.info(f"共享审批从种子详情页 MediaInfo 补齐 {path}：{confirmed}")
-        return {path: confirmed} if confirmed else {}
+        reports = evidence.get("files") or [evidence]
+        # Duplicate basenames in different directories cannot be safely matched.
+        names = Counter(media_filename(item["path"]) for item in videos)
+        result = {}
+        for path, missing in pending.items():
+            name = media_filename(path)
+            matches = [
+                report for report in reports
+                if (report.get("filename") == name and names[name] == 1)
+                or (not report.get("filename") and len(videos) == 1)
+            ]
+            for field in sorted(missing):
+                values = {report[field] for report in matches if field in report}
+                if len(values) == 1:
+                    result.setdefault(path, {})[field] = values.pop()
+            if path in result:
+                logger.info(f"共享审批从种子详情页 MediaInfo 补齐 {path}：{result[path]}")
+        return result
 
     def _priority_detail_quality_evidence(self, torrent: TorrentInfo) -> str:
         return self._site_detail_quality(torrent)[0]
@@ -6502,22 +6517,33 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if (not expected_host or
                     not (actual_host == expected_host or actual_host.endswith(f".{expected_host}"))):
                 raise ValueError("详情页域名与候选站点不一致")
-            response = RequestUtils(
-                cookies=getattr(torrent, "site_cookie", None),
+            api_request = mteam_detail_request(site or {}, page_url)
+            options = dict(
+                cookies=getattr(torrent, "site_cookie", None) or (site or {}).get("cookie"),
                 proxies=settings.PROXY if getattr(torrent, "site_proxy", False) else None,
-                ua=getattr(torrent, "site_ua", None),
+                ua=getattr(torrent, "site_ua", None) or (site or {}).get("ua"),
                 timeout=self.PRIORITY_DETAIL_QUALITY_TIMEOUT,
-            ).get_res(page_url, allow_redirects=False)
+            )
+            if api_request:
+                api_url, headers, payload = api_request
+                response = RequestUtils(**options, headers=headers).post_res(
+                    api_url, data=payload, allow_redirects=False,
+                )
+            else:
+                response = RequestUtils(**options).get_res(page_url, allow_redirects=False)
             if not response or not getattr(response, "ok", False):
                 status = f"详情页请求失败（HTTP {getattr(response, 'status_code', '无响应')}）"
             elif 300 <= response.status_code < 400:
                 status = "详情页重定向，未读取 MediaInfo"
             else:
-                html = (getattr(response, "text", "") or "")[:1_000_000]
+                html = (mteam_mediainfo_html(response.json()) if api_request else
+                        (getattr(response, "text", "") or "")[:1_000_000])
                 detail_text = parse_detail_quality_evidence(html)
-                video_specs = parse_mediainfo_video(html)
+                video_specs = parse_mediainfo_evidence(html)
                 if video_specs:
-                    status = f"视频帧率={video_specs.get('fps') or '未知'}，编码={video_specs.get('codec') or '未知'}"
+                    status = (f"取得 {len(video_specs['files'])} 个具名文件的视频规格"
+                              if video_specs.get("files") else
+                              f"视频帧率={video_specs.get('fps') or '未知'}，编码={video_specs.get('codec') or '未知'}")
                 else:
                     status = "仅取得详情文本，未确认视频规格" if detail_text else "未解析到 MediaInfo 内容"
         except Exception as error:

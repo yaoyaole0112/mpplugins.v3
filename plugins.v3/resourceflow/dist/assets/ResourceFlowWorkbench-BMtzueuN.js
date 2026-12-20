@@ -1229,8 +1229,9 @@ return (_ctx, _cache) => {
 };
 const SharedRecordPagination = /*#__PURE__*/_export_sfc(_sfc_main$2, [['__scopeId',"data-v-4485a688"]]);
 
-const specLabels = { resolution: '分辨率', effects: '特效', codec: '编码', source: '来源', fps: '帧率', size: '大小' };
-const qualityKeys = Object.keys(specLabels).filter(key => key !== 'size');
+const specLabels = { resolution: '分辨率', effects: '特效', fps: '帧率', size: '大小' };
+// Hidden specs still distinguish different versions when aggregating files.
+const qualityKeys = ['resolution', 'effects', 'codec', 'source', 'fps'];
 
 function episodeLabel(row) {
   if (row.media_type === 'movie') return '电影'
@@ -1319,12 +1320,12 @@ function mediaSummaries(row, { omit = [], order, showUnknownSize = false } = {})
 }
 
 function requestMediaSummaries(row) {
-  return mediaSummaries(row)
+  return mediaSummaries(row, { showUnknownSize: true })
 }
 
 function sharedRecordMediaSummaries(row) {
   return mediaSummaries({ files: row.files?.length ? row.files : [row] }, {
-    omit: [], order: ['resolution', 'effects', 'size', 'codec', 'source', 'fps'], showUnknownSize: true,
+    showUnknownSize: true,
   })
 }
 

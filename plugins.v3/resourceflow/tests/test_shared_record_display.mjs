@@ -18,15 +18,15 @@ function file(episode = 1, extra = {}) {
 
 test('single release puts episode before TMDB without a first-file label', () => {
   assert.equal(releaseDetails(file()),
-    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
 })
 
-test('request and shared-record summaries include frame rate, codec, and source', async () => {
+test('both summaries have the same quality order and hide codec and source', async () => {
   const row = file()
   assert.equal(requestMediaSummaries({ files: [row] })[0],
-    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 1.0 GB')
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
   assert.equal(sharedRecordMediaSummaries({ files: [row] })[0],
-    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 大小 1.0 GB · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS')
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
   const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
   assert.match(source, /sharedRecordMediaSummaries\(row\)/)
   assert.match(source, /recordTab === 'records'[\s\S]*下载方筛选/)
@@ -84,7 +84,7 @@ test('five-file request shows the range and total once even with repeated file r
     specs: { ...file().specs, fps: index % 2 ? '' : null, size: 3543348019 },
   }))
   assert.deepEqual(requestMediaSummaries({ files: [...files, ...files] }), [
-    '走马上任 · S01E36-40 · TMDB 275297 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 大小 16.5 GB',
+    '走马上任 · S01E36-40 · TMDB 275297 · 分辨率 2160p · 特效 HDR · 大小 16.5 GB',
   ])
 })
 
@@ -94,7 +94,7 @@ test('same visible quality stays grouped when hidden category or priority metada
     file(2, { media_category: '剧集/其他剧', priority_level: 5 }),
   ]
   assert.deepEqual(requestMediaSummaries({ files }), [
-    '凤起微月 · S01E01-02 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 编码 H.265 · 来源 WEB-DL · 帧率 60 FPS · 大小 2.0 GB',
+    '凤起微月 · S01E01-02 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 2.0 GB',
   ])
 })
 
@@ -187,13 +187,13 @@ test('known size survives a duplicate row with missing size', () => {
 
 test('conflicting sizes for the same path are not presented as a verified total', () => {
   const files = [file(1), file(2, { path: file(1).path, specs: { ...file().specs, size: 2 * 1024 ** 3 } })]
-  assert(!requestMediaSummaries({ files })[0].includes('大小'))
+  assert.match(requestMediaSummaries({ files })[0], /大小 未知/)
 })
 
 test('a missing file size never passes off the first file size as the total', () => {
   for (const size of [null, undefined, 0, -1, NaN, Infinity, '123']) {
     const files = [file(1), file(2, { specs: { ...file().specs, size } })]
-    assert(!requestMediaSummaries({ files })[0].includes('大小'))
+    assert.match(requestMediaSummaries({ files })[0], /大小 未知/)
   }
 })
 
