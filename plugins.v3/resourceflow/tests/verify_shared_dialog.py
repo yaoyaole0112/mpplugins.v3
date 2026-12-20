@@ -295,7 +295,7 @@ async def verify(base_url, output, executable_path, host_css=None):
                 const title = element.querySelector('.shared-settings__torrent-title').getBoundingClientRect()
                 return summary.bottom <= title.top
             }''')
-            assert '23.976 FPS' in await first.inner_text()
+            assert '24 FPS' in await first.inner_text()
             assert await first.locator('.shared-settings__meta').evaluate(
                 "element => getComputedStyle(element).color") == 'rgba(0, 0, 0, 0.72)'
             assert await dialog.locator('.shared-settings__badge[data-tone="success"]').count() >= 1
@@ -515,7 +515,7 @@ async def verify(base_url, output, executable_path, host_css=None):
             await verify_record_search(page, dialog, '共享下载记录', card_bounds['height'], output, width)
             assert await claim.locator('.shared-settings__claim-meta').evaluate(
                 "element => getComputedStyle(element).display") == 'flex'
-            assert '23.976 FPS' in await claim.inner_text()
+            assert '24 FPS' in await claim.inner_text()
             await claim.scroll_into_view_if_needed()
             await page.screenshot(path=str(output / f"shared-claims-{width}.png"), full_page=True)
             if host_css:

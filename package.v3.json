@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.32",
+    "version": "1.1.33",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.33": "适配红豆饭 MediaInfo 摘要表格和听听歌 Quote 引用区块，补齐视频帧率解析并忽略音频帧率；页面显示帧率按四舍五入取整数，内部规则和去重保留精确值。",
       "v1.1.32": "补齐馒头详情 API、MediaInfo 引用区块、中文空格字段和 BDInfo 视频表解析；多文件种子按具名文件报告补齐帧率，不将单文件规格套用整包。统一本机申请和共享记录标题顺序为分辨率、特效、帧率、大小，隐藏编码和来源。",
       "v1.1.31": "修复本机申请增量存储将未提交记录误判为删除的问题；仅在明确指定申请 ID 时删除，避免不完整内存映射造成历史记录丢失。",
       "v1.1.30": "修复站点详情页 MediaInfo/BDInfo 中文摘要未识别的问题；申请记录缺少帧率或编码时补查详情页并保存展示，不将整包规格误用于多个视频文件。",

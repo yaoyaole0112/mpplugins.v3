@@ -21,6 +21,15 @@ test('single release puts episode before TMDB without a first-file label', () =>
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
 })
 
+test('display rounds fractional frame rates without mutating the stored value', () => {
+  const row = file(1, { specs: { ...file().specs, fps: 23.976 } })
+  assert.equal(requestMediaSummaries({ files: [row] })[0],
+    '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 24 FPS · 大小 1.0 GB')
+  assert.equal(row.specs.fps, 23.976)
+  assert.match(requestMediaSummaries({ files: [file(1, { specs: { ...file().specs, fps: 59.94 } })] })[0],
+    /帧率 60 FPS/)
+})
+
 test('both summaries have the same quality order and hide codec and source', async () => {
   const row = file()
   assert.equal(requestMediaSummaries({ files: [row] })[0],

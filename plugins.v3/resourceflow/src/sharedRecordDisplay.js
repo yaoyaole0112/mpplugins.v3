@@ -4,6 +4,11 @@ const specLabels = { resolution: '分辨率', effects: '特效', fps: '帧率', 
 // Hidden specs still distinguish different versions when aggregating files.
 const qualityKeys = ['resolution', 'effects', 'codec', 'source', 'fps']
 
+function formatFrameRate(value) {
+  const numeric = typeof value === 'number' ? value : Number.parseFloat(String(value))
+  return Number.isFinite(numeric) ? `${Math.round(numeric)} FPS` : `${value} FPS`
+}
+
 export function episodeLabel(row) {
   if (row.media_type === 'movie') return '电影'
   if (!Number.isInteger(row.season)) return '季集待确认'
@@ -28,7 +33,7 @@ export function releaseDetails(row, { omit = [], order, showUnknownSize = false 
     if (value === undefined || value === null || value === '') {
       return key === 'size' && showUnknownSize ? ['大小 未知'] : []
     }
-    return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? `${value} FPS` : value}`]
+    return [`${label} ${key === 'size' ? formatBytes(value) : key === 'fps' ? formatFrameRate(value) : value}`]
   })
   return [...identity.filter(Boolean), ...specs].join(' · ')
 }

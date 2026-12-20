@@ -113,6 +113,35 @@ class ParserTests(unittest.TestCase):
             "filename": "宇宙闪烁请注意.wander.together.s02e05.mp4", "fps": 25,
         })
 
+    def test_hdfans_summary_in_following_table_cell(self):
+        html = """<table><tr>
+        <td><strong>MediaInfo</strong></td>
+        <td><div>Runtime: 1 h 41 min<br>
+        Resolution: 1 920 pixels x 1 080 pixels<br>
+        Frame rate: 23.976 (23976/1000) FPS<br>
+        Audio: English E-AC-3 6 channels @ 256 kb/s</div></td>
+        </tr></table>"""
+        self.assertEqual(parser.parse_mediainfo_evidence(html), {"fps": 23.976})
+
+    def test_ttg_quote_container_with_general_and_video_tracks(self):
+        html = """<div class="quotetitle">Quote:</div><div class="quote">
+        General<br>
+        Complete name : [疯了！我女友是女性主义者].My.Crazy.Feminist.Girlfriend.2026.2160p.NF.WEB-DL.H265.10bit.DDP5.1-UBWEB.mkv<br>
+        Format : Matroska<br>
+        Frame rate : 23.976 FPS<br>
+        Video<br>
+        Format : HEVC<br>
+        Frame rate : 23.976 (24000/1001) FPS<br>
+        Audio<br>
+        Format : E-AC-3<br>
+        Frame rate : 31.250 FPS
+        </div>"""
+        self.assertEqual(parser.parse_mediainfo_evidence(html), {
+            "filename": "[疯了!我女友是女性主义者].my.crazy.feminist.girlfriend.2026.2160p.nf.web-dl.h265.10bit.ddp5.1-ubweb.mkv",
+            "codec": "H.265",
+            "fps": 23.976,
+        })
+
     def test_raw_fieldset_without_mediainfo_heading(self):
         html = "<fieldset><legend>引用</legend>" + report().replace("\n", "<br>") + "</fieldset>"
         self.assertEqual(parser.parse_mediainfo_evidence(html)["fps"], 25)

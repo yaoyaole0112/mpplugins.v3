@@ -131,11 +131,32 @@ def _video_reports(html: str) -> list[dict]:
             cells[1].decompose()
 
     labeled = list(soup.select('[id*="mediainfo" i], [class*="mediainfo" i]'))
+    # HDFans and similar NexusPHP sites put the visible MediaInfo summary in
+    # the cell following a label cell. The label can be wrapped in a heading
+    # element, and some layouts use more than two cells in the same row.
+    for row in soup.select("tr"):
+        cells = row.find_all(["th", "td"], recursive=False)
+        for index, cell in enumerate(cells[:-1]):
+            if not _MEDIAINFO.search(cell.get_text(" ", strip=True)):
+                continue
+            summary = next(
+                (
+                    candidate for candidate in cells[index + 1:]
+                    if re.search(
+                        r"帧\s*率|幀\s*率|帧频|frame\s*rate|视频编码|格式",
+                        candidate.get_text(" ", strip=True),
+                        re.I,
+                    )
+                ),
+                None,
+            )
+            if summary is not None:
+                labeled.append((summary.get_text("\n", strip=True), True))
     for label in soup.find_all(string=_MEDIAINFO):
         node = label.parent
         # NexusPHP puts the summary in the cell next to MediaInfo/BDInfo.
         cell = label.find_parent(['td', 'th'])
-        if cell and _MEDIAINFO.match(cell.get_text(' ', strip=True)):
+        if cell and _MEDIAINFO.search(cell.get_text(' ', strip=True)):
             summary = cell.find_next_sibling(['td', 'th'])
             if summary and re.search(r'帧\s*率|幀\s*率|帧频|frame\s*rate|视频编码|格式',
                                      summary.get_text(' ', strip=True), re.I):
@@ -162,7 +183,11 @@ def _video_reports(html: str) -> list[dict]:
     ]
     reports.extend(
         (node.get_text("\n", strip=True), False)
-        for node in soup.select("pre, code, .codemain, fieldset, blockquote, .mi-card__raw")
+        for node in soup.select(
+            "pre, code, .codemain, fieldset, blockquote, .mi-card__raw, "
+            ".quote, .quotecontent, .quote-content, .quote-body, "
+            ".bbcode_quote, .bbcode_quote_body"
+        )
     )
     # A single <pre> may contain several complete per-file MediaInfo reports.
     reports = [
