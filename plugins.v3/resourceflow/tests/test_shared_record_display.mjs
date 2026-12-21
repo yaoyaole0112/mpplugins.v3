@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   claimLinkSummary, episodeLabel, releaseDetails, requestMediaCategory, requestMediaSummaries,
-  requestPriorityLevels, rejectionSummaries, sharedRecordMediaSummaries, uniqueRequestRows,
+  requestPriorityLevels, rejectionSummaries, rowsByMediaSummary, sharedRecordMediaSummaries, uniqueRequestRows,
 } from '../src/sharedRecordDisplay.js'
 import { normalizeSettings } from '../src/utils.js'
 
@@ -37,7 +37,7 @@ test('both summaries have the same quality order and hide codec and source', asy
   assert.equal(sharedRecordMediaSummaries({ files: [row] })[0],
     '凤起微月 · S01E01 · TMDB 342129 · 分辨率 2160p · 特效 HDR · 帧率 60 FPS · 大小 1.0 GB')
   const source = await readFile(new URL('../src/components/SharedSettingsPanel.vue', import.meta.url), 'utf8')
-  assert.match(source, /sharedRecordMediaSummaries\(row\)/)
+  assert.match(source, /rowsByMediaSummary\([\s\S]*sharedRecordMediaSummaries, 'id'/)
   assert.match(source, /recordTab === 'records'[\s\S]*下载方筛选/)
   assert.match(source, /if \(props\.recordTab === 'records'\) params\.set\('owner'/)
   assert.match(source, /approval-search--requests \{ grid-template-columns: minmax\(0, 1fr\) repeat\(3,/)
@@ -58,6 +58,27 @@ test('shared torrent summary combines consecutive episodes and counts each physi
     ...item, file_id: 'same-physical-file', path: 'OneTorrent.S01E04-06.mkv',
   }))
   assert.match(sharedRecordMediaSummaries({ files: repeatedPhysicalFile })[0], /大小 500 MB/)
+})
+
+test('missing frame rate is inherited within one seed and file sizes are summed', () => {
+  const files = [
+    file(15, {
+      media_title: '新聊斋', tmdb_id: 284200,
+      specs: { ...file().specs, effects: 'SDR', fps: 25, size: 1.2 * 1024 ** 3 },
+    }),
+    file(16, {
+      media_title: '新聊斋', tmdb_id: 284200,
+      specs: { ...file().specs, effects: 'SDR', fps: null, size: 1.2 * 1024 ** 3 },
+    }),
+  ]
+
+  const summaries = requestMediaSummaries({ files })
+  assert.deepEqual(summaries, [
+    '新聊斋 · S01E15-16 · TMDB 284200 · 分辨率 2160p · 特效 SDR · 帧率 25 FPS · 大小 2.4 GB',
+  ])
+  const rows = rowsByMediaSummary([{ request_id: 'request', files }], requestMediaSummaries, 'request_id')
+  assert.deepEqual(rows.map(row => row.mediaSummaries[0]), summaries)
+  assert.deepEqual(rows.map(row => row.displayKey), ['request'])
 })
 
 test('shared record summary explicitly marks an unavailable historical size', () => {

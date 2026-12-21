@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import SharedRecordPagination from './SharedRecordPagination.vue'
 import { unwrapResponse } from '../utils'
 import {
-  claimLinkSummary, requestMediaCategory, requestMediaSummaries,
+  claimLinkSummary, requestMediaCategory, requestMediaSummaries, rowsByMediaSummary,
   requestPriorityLevels, rejectionSummaries, sharedRecordMediaSummaries, uniqueRequestRows,
 } from '../sharedRecordDisplay'
 
@@ -27,13 +27,12 @@ const canTest = computed(() => Boolean(state.value.https_token_configured &&
   (state.value.host_coordinator ? state.value.https_running : state.value.https_host && state.value.https_authority_id)))
 const error = ref('')
 const recordRows = ref({ items: [], total: 0 })
-const requestRows = computed(() => uniqueRequestRows(recordRows.value.items).map(row => ({
-  ...row, mediaSummaries: requestMediaSummaries(row), rejectionSummaries: rejectionSummaries(row),
-  claimSummary: claimLinkSummary(row),
-})))
-const sharedRecordRows = computed(() => recordRows.value.items.map(row => ({
-  ...row, mediaSummaries: sharedRecordMediaSummaries(row),
-})))
+const requestRows = computed(() => rowsByMediaSummary(
+  uniqueRequestRows(recordRows.value.items), requestMediaSummaries, 'request_id',
+).map(row => ({ ...row, rejectionSummaries: rejectionSummaries(row), claimSummary: claimLinkSummary(row) })))
+const sharedRecordRows = computed(() => rowsByMediaSummary(
+  recordRows.value.items, sharedRecordMediaSummaries, 'id',
+))
 const recordPage = ref(1)
 const recordsLoading = ref(false)
 const releaseBusyId = ref('')
@@ -386,7 +385,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
       <div v-if="!recordsLoading && !recordRows.items.length" class="text-body-2 text-medium-emphasis">
         {{ activeFilter.query || activeFilter.owner || activeFilter.media_category || activeFilter.site_name || activeFilter.status ? '无匹配记录' : '暂无共享申请' }}
       </div>
-      <article v-for="row in requestRows" :key="row.request_id" class="shared-settings__record">
+      <article v-for="row in requestRows" :key="row.displayKey" class="shared-settings__record">
         <div class="shared-settings__record-head">
           <div v-if="row.mediaSummaries.length" class="shared-settings__heading">
             <div v-for="(summary, index) in row.mediaSummaries" :key="index"
@@ -437,7 +436,7 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
       <div v-if="!recordsLoading && !recordRows.items.length" class="text-body-2 text-medium-emphasis">
         {{ activeFilter.query || activeFilter.owner || activeFilter.media_category || activeFilter.site_name || activeFilter.status ? '无匹配记录' : '暂无共享占位' }}
       </div>
-      <article v-for="row in sharedRecordRows" :key="row.id" class="shared-settings__record">
+      <article v-for="row in sharedRecordRows" :key="row.displayKey" class="shared-settings__record">
         <div class="shared-settings__record-head">
           <div class="shared-settings__heading">
             <div v-for="(summary, index) in row.mediaSummaries" :key="index"

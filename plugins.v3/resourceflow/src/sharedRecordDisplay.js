@@ -62,14 +62,24 @@ function mediaSummaries(row, { omit = [], order, showUnknownSize = false } = {})
   const groups = new Map()
   for (const [index, file] of (row.files || []).entries()) {
     const identity = file.tmdb_id || `${file.media_source || ''}:${file.media_id || `unknown-${index}`}`
-    const key = JSON.stringify([
-      file.media_type, identity, file.season,
-      ...qualityKeys.map(field => file.specs?.[field] === '' ? null : file.specs?.[field] ?? null),
-    ])
-    if (!groups.has(key)) groups.set(key, { file, episodes: new Set(), sizes: new Map() })
-    const group = groups.get(key)
+    const key = JSON.stringify([file.media_type, identity, file.season])
+    if (!groups.has(key)) groups.set(key, [])
+    const matching = groups.get(key).find(group => qualityKeys.every(field => {
+      const current = file.specs?.[field]
+      const known = group.file.specs?.[field]
+      return current === undefined || current === null || current === ''
+        || known === undefined || known === null || known === '' || current === known
+    }))
+    const group = matching || { file: { ...file, specs: { ...file.specs } }, episodes: new Set(), sizes: new Map() }
+    if (!matching) groups.get(key).push(group)
+    for (const field of qualityKeys) {
+      const value = file.specs?.[field]
+      if (group.file.specs[field] === undefined || group.file.specs[field] === null || group.file.specs[field] === '') {
+        if (value !== undefined && value !== null && value !== '') group.file.specs[field] = value
+      }
+    }
     for (const episode of file.episodes || []) group.episodes.add(episode)
-    if (!group.file.media_title && file.media_title) group.file = file
+    if (!group.file.media_title && file.media_title) group.file.media_title = file.media_title
     // A physical multi-episode file contributes its size once, not once per episode.
     const physicalFile = file.path || file.file_id || file.id || index
     const size = file.specs?.size
@@ -84,7 +94,7 @@ function mediaSummaries(row, { omit = [], order, showUnknownSize = false } = {})
       }
     }
   }
-  const summaries = [...groups.values()].map(group => {
+  const summaries = [...groups.values()].flat().map(group => {
     const sizes = [...group.sizes.values()].map(item => item.size)
     const total = sizes.every(value => value !== null) ? sizes.reduce((sum, value) => sum + value, 0) : null
     const size = Number.isFinite(total) && total > 0 ? total : null
@@ -102,6 +112,19 @@ export function requestMediaSummaries(row) {
 export function sharedRecordMediaSummaries(row) {
   return mediaSummaries({ files: row.files?.length ? row.files : [row] }, {
     showUnknownSize: true,
+  })
+}
+
+export function rowsByMediaSummary(items, summarize, idField) {
+  return items.flatMap(row => {
+    const summaries = summarize(row)
+    const id = row[idField] || 'record'
+    if (summaries.length <= 1) {
+      return [{ ...row, displayKey: id, mediaSummaries: summaries }]
+    }
+    return summaries.map((summary, index) => ({
+      ...row, displayKey: `${id}:${index}`, mediaSummaries: [summary],
+    }))
   })
 }
 
