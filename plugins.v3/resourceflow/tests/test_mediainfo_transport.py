@@ -85,6 +85,7 @@ class ParserTests(unittest.TestCase):
         cases = {
             "mteam.json": (25, "H.265"), "hhan.html": (25, "H.265"),
             "soulvoice.html": (23.976, "H.264"), "audiences.html": (23.976, "H.264"),
+            "rainbow_island.html": (50, "H.265"),
         }
         for name, (fps, codec) in cases.items():
             with self.subTest(site=name):
@@ -93,6 +94,18 @@ class ParserTests(unittest.TestCase):
                     content = transport.mteam_mediainfo_html(json.loads(content))
                 specs = parser.parse_mediainfo_evidence(content)
                 self.assertEqual((specs.get("fps"), specs.get("codec")), (fps, codec))
+
+    def test_rainbow_island_padded_report_preserves_file_identity(self):
+        fixture = ROOT / "tests" / "fixtures" / "mediainfo" / "rainbow_island.html"
+        specs = parser.parse_mediainfo_evidence(fixture.read_text())
+        self.assertEqual(specs, {
+            "filename": (
+                "the.guangzhou.age.s01e01.2026.2160p.web-dl.h.265.hdr."
+                "50fps.ddp5.1-chdweb.mkv"
+            ),
+            "codec": "H.265",
+            "fps": 50,
+        })
 
     def test_mteam_actual_response_shape(self):
         html = transport.mteam_mediainfo_html({"code": "0", "data": {

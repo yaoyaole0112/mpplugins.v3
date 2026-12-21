@@ -14,12 +14,15 @@ _TRACK = re.compile(
     r"概要|常规|音频|音訊|音轨|音軌|字幕|菜单|選單",
     re.I,
 )
-_FILENAME = re.compile(r"(?:complete\s*name|file\s*name|完整名称|完整名稱|文件名)\s*[:：]\s*(.+)", re.I)
+_FILENAME = re.compile(
+    r"(?:complete\s*name|file\s*name|release\s*name|完整名称|完整名稱|文件名)\s*[:：]\s*(.+)",
+    re.I,
+)
 _CODEC = re.compile(r"(?:format|codec\s*id|格式|编码\s*ID|編碼\s*ID)\s*[:：]\s*(.+)", re.I)
-_VIDEO_CODEC = re.compile(r"(?:视频编码|視訊編碼|video codec)\s*[:：]\s*(.+)", re.I)
+_VIDEO_CODEC = re.compile(r"(?:视频编码|視訊編碼|video\s*codec)\s*[:：]\s*(.+)", re.I)
 _FPS = re.compile(r"(?:frame\s*rate|帧率|幀率|帧频)\s*[:：]\s*(\d{1,3}(?:\.\d{1,3})?)(?![\d.])", re.I)
 _FIELD_NAME = re.compile(
-    r"^(?:complete\s*name|file\s*name|format|codec\s*id|frame\s*rate|"
+    r"^(?:complete\s*name|file\s*name|release\s*name|format|codec\s*id|frame\s*rate|"
     r"完整名称|完整名稱|文件名|视频编码|視訊編碼|格式|帧率|幀率|帧频)\s*[:：]?$",
     re.I,
 )
@@ -79,6 +82,12 @@ def _video_fields(text: str, labeled: bool) -> dict:
         lines.append(line)
         index += 1
     for line in lines:
+        # Rainbow Island pads English field labels with dots, e.g.
+        # "Frame.Rate.....: 50.000 FPS".
+        padded = re.match(r"^([A-Za-z][A-Za-z .]*?)\.+\s*[:：]\s*(.*)$", line)
+        if padded:
+            label = re.sub(r"[.\s]+", " ", padded[1]).strip()
+            line = f"{label}: {padded[2]}"
         if re.match(r'^(?:音轨|音軌|音频|音訊|audio)\s*(?:#?\d+)?\s*:', line, re.I):
             track = 'other'
             continue
@@ -89,12 +98,14 @@ def _video_fields(text: str, labeled: bool) -> dict:
             continue
         if name := _FILENAME.search(line):
             names.add(media_filename(name[1]))
-        if track == "video" or (track is None and labeled):
-            codec = _VIDEO_CODEC.search(line)
-            if not codec:
+        video_codec = _VIDEO_CODEC.search(line)
+        if video_codec and (value := parse_video_codec(video_codec[1])):
+            codecs.add(value)
+        if track == "video" or (track is None and (labeled or names)):
+            if not video_codec:
                 codec = _CODEC.search(line)
-            if codec and (value := parse_video_codec(codec[1])):
-                codecs.add(value)
+                if codec and (value := parse_video_codec(codec[1])):
+                    codecs.add(value)
             if fps := _FPS.search(line):
                 rate = float(fps[1])
                 if 10 <= rate <= 240:
