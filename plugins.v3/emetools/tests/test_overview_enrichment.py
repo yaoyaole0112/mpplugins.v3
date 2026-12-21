@@ -232,6 +232,33 @@ class OverviewWorkflowTests(unittest.TestCase):
         self.assertTrue(asyncio.run(run()))
         self.assertEqual(methods, ['POST', 'GET', 'GET'])
 
+    def test_delayed_genres_and_people_consistency_retries_without_replaying_write(self):
+        people = [{'Name': '演员', 'Type': 'Actor', 'Role': '饰 主角'}]
+        update = {'Name': '剧集', 'Genres': ['剧情'], 'People': people}
+        methods = []
+
+        def handler(request):
+            methods.append(request.method)
+            if request.method == 'POST':
+                return httpx.Response(204)
+            # Emby returns the pre-normalized values for the first three reads.
+            if len([method for method in methods if method == 'GET']) < 4:
+                return httpx.Response(200, json={'Name': '剧集', 'Genres': ['Drama'], 'People': []})
+            return httpx.Response(200, json={
+                'Name': '剧集', 'Genres': ['剧情'],
+                'People': [{**people[0], 'Id': 'generated'}],
+            })
+
+        async def run():
+            async with httpx.AsyncClient(base_url='http://emby/',
+                                         transport=httpx.MockTransport(handler)) as client:
+                return await self.engine._save_item(
+                    client, '1', {'Name': '剧集'}, update, user='admin')
+
+        self.assertTrue(asyncio.run(run()))
+        self.assertEqual(methods.count('POST'), 1)
+        self.assertEqual(methods.count('GET'), 4)
+
     def test_emby_studio_ids_order_and_rating_precision_do_not_cause_false_failures(self):
         methods = []
         update = {'Name': '剧集', 'Studios': [{'Name': '制作方'}, {'Name': '电视台'}],

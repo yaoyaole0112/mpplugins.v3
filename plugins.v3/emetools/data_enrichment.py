@@ -2237,7 +2237,12 @@ class DataEnrichment:
         for field in ("Name", "IndexNumber", "ParentIndexNumber", "ProviderIds"):
             if field in original and field not in expected:
                 expected[field] = payload.get(field, original[field])
-        for attempt in range(2):
+        # Emby may finish metadata normalization asynchronously, especially
+        # when a thumbnail refresh follows a metadata write.  Give the
+        # server a bounded read-only settling window for the two fields most
+        # often normalized or indexed after the POST.  Never replay the write.
+        attempts = 5 if {"Genres", "People"} <= set(expected) else 2
+        for attempt in range(attempts):
             self._ensure_active()
             current = (await self._item(emby, user, identifier) if user else
                        await self._json(emby, f"Items/{identifier}"))
@@ -2246,8 +2251,8 @@ class DataEnrichment:
                           self._metadata_value(field, current.get(field)) != self._metadata_value(field, value)]
             if not mismatches:
                 return True
-            if attempt == 0:
-                await asyncio.sleep(0.5)
+            if attempt + 1 < attempts:
+                await asyncio.sleep(0.5 * (2 ** min(attempt, 2)))
         if mismatches == ["People"] and isinstance(current, dict):
             visible = self._metadata_value("People", current.get("People"))
             submitted = self._metadata_value("People", payload.get("People"))
