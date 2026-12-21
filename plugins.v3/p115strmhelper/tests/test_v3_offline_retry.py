@@ -159,6 +159,51 @@ class TestV3OfflineRetry(TestCase):
         )
         self.assertEqual(helper.transfer_list[0]["hash"], "missing")
 
+    def test_gateway_errors_are_retried(self) -> None:
+        """
+        115 返回 502 时有限重试，恢复后正常返回任务列表
+        """
+        task = self._task(status=0)
+        calls = []
+
+        def read_tasks(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) < 3:
+                raise OSError("HTTP Error 502: Bad Gateway")
+            return iter([task])
+
+        self.namespace["clouddownload_iter"].side_effect = read_tasks
+        helper = self.helper_type(self.client, self.monitor)
+
+        self.assertEqual(list(helper.get_tasks()), [task])
+        self.assertEqual(len(calls), 3)
+        self.clock.sleep.assert_any_call(2)
+        self.clock.sleep.assert_any_call(4)
+
+    def test_persistent_gateway_errors_skip_poll_and_keep_local_state(self) -> None:
+        """
+        网关持续故障时跳过本轮轮询，不清理持久待整理记录
+        """
+        self.namespace["clouddownload_iter"].side_effect = OSError(
+            "HTTP Error 502: Bad Gateway"
+        )
+        helper = self.helper_type(self.client, self.monitor)
+        helper.transfer_list = [{"hash": "abc", "path": "/incoming"}]
+        helper._load_state().records["abc"] = {
+            "attempts": 0,
+            "next_retry_at": 0,
+            "exhausted": False,
+        }
+        original_transfer = deepcopy(helper.transfer_list)
+        original_records = deepcopy(helper._retry.records)
+
+        helper.pull_status_to_task()
+
+        self.assertEqual(helper.transfer_list, original_transfer)
+        self.assertEqual(helper._retry.records, original_records)
+        self.assertEqual(self.namespace["clouddownload_iter"].call_count, 3)
+        self.client.clouddownload_task_restart.assert_not_called()
+
     def test_backlog_waits_for_interval_and_survives_restart(self) -> None:
         """
         历史失败任务无需整理关联也可重试，重启后继续原有计时和次数

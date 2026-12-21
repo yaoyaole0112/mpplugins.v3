@@ -27,6 +27,7 @@ class OfflineDownloadHelper:
     """
 
     _TASK_LIST_READ_RETRIES = 3
+    _TASK_LIST_RETRY_DELAY_SECONDS = 2
 
     def __init__(self, client: P115Client, monitorlife: MonitorLife) -> None:
         self.client = client
@@ -191,6 +192,31 @@ class OfflineDownloadHelper:
             and "count changes" in message
         ) or "detected count changes" in message
 
+    @staticmethod
+    def _is_retryable_gateway_error(error: Exception) -> bool:
+        """
+        判断是否为适合短暂重试的网关或服务端错误。
+        """
+        status_code = getattr(error, "status_code", None)
+        if status_code is None:
+            response = getattr(error, "response", None)
+            status_code = getattr(response, "status_code", None)
+        if status_code in (502, 503, 504):
+            return True
+
+        message = str(error).lower()
+        return any(
+            marker in message
+            for marker in (
+                "http error 502",
+                "http error 503",
+                "http error 504",
+                "bad gateway",
+                "service unavailable",
+                "gateway timeout",
+            )
+        )
+
     def get_tasks(self) -> Iterator[Dict[str, Any]]:
         """
         获取当前所有任务
@@ -200,15 +226,30 @@ class OfflineDownloadHelper:
             try:
                 return iter(self._read_task_list(raise_for_update=True))
             except Exception as error:
-                if not self._is_task_list_changed_error(error):
+                if self._is_task_list_changed_error(error):
+                    if attempt + 1 < self._TASK_LIST_READ_RETRIES:
+                        logger.debug(
+                            "【离线下载】任务列表在分页期间发生变化，第 %s 次重新读取",
+                            attempt + 1,
+                        )
+                        continue
+                    break
+                if self._is_retryable_gateway_error(error):
+                    if attempt + 1 < self._TASK_LIST_READ_RETRIES:
+                        delay = self._TASK_LIST_RETRY_DELAY_SECONDS * (attempt + 1)
+                        logger.warning(
+                            "【离线下载】115任务列表暂时返回网关错误，%s 秒后重试（%s/%s）: %s",
+                            delay,
+                            attempt + 1,
+                            self._TASK_LIST_READ_RETRIES,
+                            error,
+                        )
+                        time.sleep(delay)
+                        continue
                     raise
-                if attempt + 1 < self._TASK_LIST_READ_RETRIES:
-                    logger.debug(
-                        "【离线下载】任务列表在分页期间发生变化，第 %s 次重新读取",
-                        attempt + 1,
-                    )
+                raise
 
-        # 任务持续变化时允许使用当前可读结果完成轮询，避免通知中心反复报错。
+        # 任务持续变化时允许使用当前可读结果完成轮询。
         self._last_task_list_stable = False
         logger.debug("【离线下载】任务列表持续变化，改用非严格分页读取")
         return iter(self._read_task_list(raise_for_update=False))
@@ -332,7 +373,17 @@ class OfflineDownloadHelper:
             if not self.transfer_list and not configer.offline_retry_enabled:
                 return
             # 完整读取后再重试，避免重启改变分页顺序而漏掉其他任务
-            tasks = list(self.get_tasks())
+            try:
+                tasks = list(self.get_tasks())
+            except Exception as error:
+                if not self._is_retryable_gateway_error(error):
+                    raise
+                logger.warning(
+                    "【离线下载】本轮任务监控因115网关暂不可用而跳过；"
+                    "待整理和自动重试记录均已保留: %s",
+                    error,
+                )
+                return
             if self._last_task_list_stable:
                 retry.prune({str(task["info_hash"]) for task in tasks})
             else:
