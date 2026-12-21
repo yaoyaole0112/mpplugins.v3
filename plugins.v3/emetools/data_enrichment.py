@@ -2196,12 +2196,35 @@ class DataEnrichment:
     @staticmethod
     def _metadata_value(field, value):
         if field == "People":
-            return [{key: person.get(key) or "" for key in ("Name", "Type", "Role")}
-                    for person in value or []]
+            people = value if isinstance(value, (list, tuple)) else []
+            normalized = []
+            for person in people:
+                if not isinstance(person, dict):
+                    continue
+                normalized.append({
+                    key: re.sub(r"\s+", " ", str(person.get(key) or "").strip())
+                    for key in ("Name", "Type", "Role")
+                })
+            return normalized
         if field == "Studios":
             return sorted({entry.get("Name", "") if isinstance(entry, dict) else str(entry)
                            for entry in value or []})
-        if field in {"LockedFields", "Genres"}:
+        if field == "Genres":
+            if isinstance(value, str):
+                values = re.split(r"[,，、/|]\s*", value)
+            elif isinstance(value, (list, tuple, set)):
+                values = value
+            else:
+                values = []
+            normalized = []
+            for entry in values:
+                if isinstance(entry, dict):
+                    entry = entry.get("Name", "")
+                text = re.sub(r"\s+", " ", str(entry or "").strip())
+                if text:
+                    normalized.append(text)
+            return sorted(set(normalized))
+        if field == "LockedFields":
             return sorted(set(value or []))
         if field == "CommunityRating" and isinstance(value, (int, float)):
             return round(value, 1)

@@ -251,6 +251,35 @@ class OverviewWorkflowTests(unittest.TestCase):
         self.assertEqual(methods, ['POST', 'GET'])
         self.assertEqual(self.engine.status()['records'][0]['status'], 'updated')
 
+    def test_emby_genres_and_people_shape_normalization_do_not_cause_false_failures(self):
+        people = [{'Name': '演员甲', 'Type': 'Actor', 'Role': '饰 主角'},
+                  {'Name': '导演', 'Type': 'Director', 'Role': '导演'}]
+        update = {'Genres': ['剧情', '科幻'], 'People': people}
+        methods = []
+
+        def handler(request):
+            methods.append(request.method)
+            if request.method == 'POST':
+                return httpx.Response(204)
+            return httpx.Response(200, json={
+                'Genres': ' 科幻，剧情 ',
+                'People': [
+                    {'Name': ' 演员甲 ', 'Type': 'Actor', 'Role': '饰  主角',
+                     'Id': 'generated', 'PrimaryImageTag': 'tag'},
+                    {'Name': '导演', 'Type': 'Director', 'Role': '导演', 'Id': 'generated-2'},
+                ],
+            })
+
+        async def run():
+            async with httpx.AsyncClient(base_url='http://emby/',
+                                         transport=httpx.MockTransport(handler)) as client:
+                return await self.engine._save_item(
+                    client, '1', {'Name': '剧集'}, update, user='admin')
+
+        self.assertTrue(asyncio.run(run()))
+        self.assertEqual(methods, ['POST', 'GET'])
+        self.assertEqual(self.engine.status()['records'][0]['status'], 'updated')
+
     def test_equivalent_studio_objects_and_precision_skip_repeated_write(self):
         original = {'Studios': [{'Name': 'Youku', 'Id': 44500}], 'CommunityRating': 8.4}
         update = {'Studios': [{'Name': 'Youku'}], 'CommunityRating': 8.367}
@@ -298,6 +327,33 @@ class OverviewWorkflowTests(unittest.TestCase):
                     asyncio.run(run())
                 self.assertEqual(methods, ['POST', 'GET', 'GET'])
                 self.assertEqual(self.engine.status()['records'][0]['status'], 'failed')
+
+    def test_visible_people_subset_with_normalized_genres_is_partial_not_failure(self):
+        people = [{'Name': name, 'Type': 'Actor', 'Role': '饰 主角'}
+                  for name in ('甲', '乙', '丙')]
+        methods = []
+
+        def handler(request):
+            methods.append(request.method)
+            if request.method == 'POST':
+                return httpx.Response(204)
+            return httpx.Response(200, json={
+                'Genres': '剧情, 喜剧',
+                'People': [{'Name': '甲', 'Type': 'Actor', 'Role': '饰  主角'},
+                           {'Name': '丙', 'Type': 'Actor', 'Role': '饰 主角'}],
+            })
+
+        async def run():
+            async with httpx.AsyncClient(base_url='http://emby/',
+                                         transport=httpx.MockTransport(handler)) as client:
+                return await self.engine._save_item(
+                    client, '1', {'Name': '剧集'},
+                    {'Name': '剧集', 'Genres': ['喜剧', '剧情'], 'People': people},
+                    user='admin')
+
+        self.assertTrue(asyncio.run(run()))
+        self.assertEqual(methods, ['POST', 'GET'])
+        self.assertEqual(self.engine.status()['records'][0]['status'], 'partial')
 
     def test_read_failure_reports_safe_reason_not_credentials_or_response_body(self):
         def handler(request):
