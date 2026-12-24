@@ -132,6 +132,8 @@ def parse_detail_quality_evidence(html: str) -> str:
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup((html or "")[:1_000_000], "html.parser")
+    for tag in soup.select("script, style, noscript"):
+        tag.decompose()
     label = re.compile(r"media\s*info|媒体信息|媒體資訊|媒体参数", re.IGNORECASE)
     candidates = []
     for node in soup.find_all(string=label):
@@ -139,7 +141,7 @@ def parse_detail_quality_evidence(html: str) -> str:
         for _ in range(5):
             if not parent:
                 break
-            text = parent.get_text(" ", strip=True)
+            text = parent.get_text("\n", strip=True)
             has_quality_marker = any(
                 marker.search(text) for marker in _QUALITY_FIELD_MARKERS.values()
             )
@@ -153,6 +155,110 @@ def parse_detail_quality_evidence(html: str) -> str:
     # Prefer the smallest complete ancestor to avoid pulling in page navigation/comments.
     complete = [item for item in candidates if len(item) >= 250]
     return min(complete or candidates, key=len)[:5000]
+
+
+def selected_detail_quality_evidence(detail_text: str, fields: list[str]) -> str:
+    """Keep only explicitly labeled MediaInfo values for selected quality fields."""
+    selected = {str(field).strip().lower() for field in fields or []}
+    aliases = {
+        "fps": ("frame rate", "framerate", "帧率", "幀率", "帧频", "幀頻"),
+        "resolution": ("resolution", "解析度", "分辨率"),
+        "effects": (
+            "hdr format", "dolby vision", "hdr vivid", "color primaries",
+            "transfer characteristics", "dynamic range", "特效", "动态范围", "動態範圍",
+        ),
+        "codec": ("video codec", "video format", "视频编码", "視訊編碼"),
+        "source": ("source", "来源", "來源"),
+        "subtitles": ("subtitle", "subtitles", "字幕"),
+        "audio": ("audio codec", "audio format", "音频格式", "音訊格式", "音轨", "音軌"),
+        "3d": ("3d format", "3d", "立体", "立體"),
+    }
+    accepted = {
+        re.sub(r"[\W_]+", "", alias.casefold()): field
+        for field, values in aliases.items() if field in selected
+        for alias in values
+    }
+    if not accepted or not detail_text:
+        return ""
+
+    def normalize_label(value: str) -> str:
+        return re.sub(r"[\W_]+", "", value.casefold())
+
+    lines = []
+    in_video_section = False
+    raw_lines = [line.strip() for line in re.split(r"[\r\n;；]+", detail_text) if line.strip()]
+    index = 0
+    while index < len(raw_lines):
+        line = raw_lines[index]
+        index += 1
+        if not line:
+            continue
+        padded = re.match(r"^([A-Za-z][A-Za-z .]*?)\.+\s*[:：]\s*(.*)$", line)
+        if padded:
+            line = f"{re.sub(r'[.\\s]+', ' ', padded[1]).strip()}: {padded[2]}"
+        match = re.match(r"^\s*([^:：]{1,80})\s*[:：]\s*(.*?)\s*$", line)
+        if not match:
+            section = re.sub(r"\s+", " ", line).strip().casefold()
+            if section in {"video", "video track", "video stream", "视频", "视频轨道", "視訊", "視訊軌道"}:
+                in_video_section = True
+            elif section in {"audio", "audio track", "audio stream", "字幕", "text", "general", "概要", "常规"}:
+                in_video_section = False
+            normalized = normalize_label(line.rstrip(":："))
+            field = accepted.get(normalized)
+            if field and index < len(raw_lines):
+                value = raw_lines[index].strip()
+                if value and normalize_label(value) not in accepted:
+                    lines.append(f"{field}: {value[:180]}")
+                    index += 1
+            continue
+        label = normalize_label(match[1])
+        value = match[2].strip()
+        if not value:
+            continue
+        field = accepted.get(label)
+        # Generic Format/Codec ID labels are only trustworthy inside a video section.
+        if not field and in_video_section and label in {"format", "codecid", "codec"}:
+            field = "codec" if "codec" in selected else None
+        if field and value:
+            lines.append(f"{field}: {value[:180]}")
+    return "\n".join(dict.fromkeys(lines))[:1600]
+
+
+def strip_mediainfo_from_description(description: str) -> str:
+    """Remove embedded MediaInfo panels so arbitrary technical metadata is not rule evidence."""
+    text = str(description or "")
+    if not text:
+        return ""
+
+    if "<" in text and ">" in text:
+        try:
+            from bs4 import BeautifulSoup
+
+            soup = BeautifulSoup(text, "html.parser")
+            markers = re.compile(r"^\s*media\s*info(?:\s*/\s*bd\s*info)?\s*$", re.I)
+            for node in list(soup.find_all(string=markers)):
+                parent = node.parent
+                for _ in range(6):
+                    if not parent:
+                        break
+                    panel_text = parent.get_text("\n", strip=True)
+                    if any(marker.search(panel_text) for marker in _QUALITY_FIELD_MARKERS.values()):
+                        parent.decompose()
+                        break
+                    parent = parent.parent
+            text = str(soup)
+        except Exception:
+            pass
+
+    # Plain-text MediaInfo blocks are commonly appended after the synopsis. Strip from
+    # the heading to the end because the block has no reliable closing delimiter.
+    heading = re.search(
+        r"(?im)^\s*(?:站点详情页\s*)?media\s*info(?:\s*/\s*bd\s*info)?\s*[:：]?\s*$",
+        text,
+    )
+    if heading:
+        text = text[:heading.start()]
+    return text[:8000].strip()
 
 
 def parse_detail_frame_rate(html: str) -> int | float | None:
@@ -323,6 +429,13 @@ def evaluate(
 
     active_group = ""
     try:
+        # `description` can contain a whole PT-page MediaInfo panel. It is not a
+        # general-purpose keyword field: only explicitly selected quality evidence,
+        # appended by the caller, should be allowed to match from that panel.
+        torrent_fields = dict(torrent_fields or {})
+        torrent_fields["description"] = strip_mediainfo_from_description(
+            torrent_fields.get("description") or ""
+        )
         from app.sdk.classification import classify_media
 
         classified_media = media if preclassified else classify_media(media)

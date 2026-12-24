@@ -110,12 +110,47 @@ class PriorityRuleTests(unittest.TestCase):
           <tr><td>视频编码</td><td>HEVC H.265</td></tr>
           <tr><td>帧率</td><td>60.000 FPS</td></tr>
           <tr><td>字幕</td><td>简体中文</td></tr>
+          <tr><td>Writing library</td><td>x264 cr-i29.0a29.0</td></tr>
         </table></section>
         """
         text = priority_rules.parse_detail_quality_evidence(html)
         self.assertIn("60.000 FPS", text)
         self.assertIn("简体中文", text)
         self.assertNotIn("不应作为详情证据", text)
+        selected = priority_rules.selected_detail_quality_evidence(
+            text, ["fps", "codec", "effects"],
+        )
+        self.assertIn("fps: 60.000 FPS", selected)
+        self.assertIn("codec: HEVC H.265", selected)
+        self.assertNotIn("Writing library", selected)
+        self.assertNotIn("cr-i29", selected)
+        self.assertNotIn("简体中文", selected)
+
+    def test_priority_description_does_not_match_embedded_mediainfo_noise(self):
+        html = """
+        <div>
+          <p>Series synopsis: a story about a city.</p>
+          <section><h3>MediaInfo</h3><pre>
+            Video Codec: HEVC
+            Writing library: x264 cr-i29.0a29.0
+            Frame rate: 25.000 FPS
+          </pre></section>
+        </div>
+        """
+        cleaned = priority_rules.strip_mediainfo_from_description(html)
+        self.assertIn("Series synopsis", cleaned)
+        self.assertNotIn("Writing library", cleaned)
+        self.assertNotIn("cr-i29", cleaned)
+        self.assertNotIn("25.000 FPS", cleaned)
+
+        plain = (
+            "Series synopsis: a story about a city.\n\n"
+            "MediaInfo\nWriting library: x264 cr-i29.0a29.0\nFrame rate: 25 FPS"
+        )
+        cleaned_plain = priority_rules.strip_mediainfo_from_description(plain)
+        self.assertIn("Series synopsis", cleaned_plain)
+        self.assertNotIn("cr-i29", cleaned_plain)
+        self.assertNotIn("25 FPS", cleaned_plain)
 
     def test_cns_subtitle_rule_does_not_match_english_cht_substring(self):
         module = SimpleNamespace(

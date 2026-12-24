@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.37",
+    "version": "1.1.38",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.38": "优先级规则匹配时隔离站点 MediaInfo 原文，仅允许规则组选定的质量字段参与匹配，避免 Writing library 等无关字段造成误命中。",
       "v1.1.37": "适配彩虹岛 MediaInfo 点号填充字段，解析 Release.Name、Video.Codec 和 Frame.Rate，补齐文件身份、视频编码及帧率。",
       "v1.1.36": "修复同一种子多集文件因单文件规格缺失而被拆成多个标题的问题；合并连续集数并汇总文件大小，从同种子其他文件补齐一致的分辨率、特效和帧率；明确不同质量规格仍分开显示。",
       "v1.1.35": "修复 BDInfo（观众站常用格式）已解析的帧率和编码未传递到 MoviePilot 优先级规则的问题；详情核验日志标注站点名，便于分辨请求失败和解析失败。",

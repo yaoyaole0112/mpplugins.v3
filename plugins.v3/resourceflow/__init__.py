@@ -84,6 +84,8 @@ from .priority_rules import (
     needs_detail_quality_evidence,
     parse_detail_quality_evidence,
     priority_detail_fields as get_priority_detail_fields,
+    selected_detail_quality_evidence,
+    strip_mediainfo_from_description,
 )
 from .shared_cache import find_resource_conflict, same_media_file
 
@@ -300,7 +302,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.37"
+    plugin_version = "1.1.38"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -3972,6 +3974,19 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             Path(str(item.get("path") or "").replace("\\", "/")).name
             for item in files if self._video_file(str(item.get("path") or ""))
         )
+        base_description = strip_mediainfo_from_description(priority_description)
+        embedded_detail = (
+            parse_detail_quality_evidence(priority_description)
+            if re.search(r"media\s*info|媒体信息|媒體資訊|媒体参数", priority_description, re.I)
+            else ""
+        )
+        embedded_quality = selected_detail_quality_evidence(embedded_detail, detail_fields)
+        priority_description = base_description
+        if embedded_quality:
+            priority_description = (
+                f"{priority_description}\n站点详情页质量字段：{embedded_quality}"
+                if priority_description else f"站点详情页质量字段：{embedded_quality}"
+            )[:4200]
         priority_evidence = " ".join([
             torrent.title or "", filename_evidence, priority_description,
             *(str(label) for label in (torrent.labels or [])),
@@ -3979,12 +3994,14 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if needs_detail_quality_evidence(detail_fields, priority_evidence):
             detail_text = self._priority_detail_quality_evidence(torrent)
             if detail_text:
-                original_description = priority_description[:2500]
-                priority_description = (
-                    f"{original_description}\n站点详情页 MediaInfo：{detail_text}"
-                    if original_description else f"站点详情页 MediaInfo：{detail_text}"
-                )[:8000]
-                pending_source["torrent"]["description"] = priority_description
+                quality_evidence = selected_detail_quality_evidence(detail_text, detail_fields)
+                if quality_evidence:
+                    original_description = priority_description[:2500]
+                    priority_description = (
+                        f"{original_description}\n站点详情页质量字段：{quality_evidence}"
+                        if original_description else f"站点详情页质量字段：{quality_evidence}"
+                    )[:4200]
+                    pending_source["torrent"]["description"] = priority_description
         if (getattr(self, "_channel_dedup_priority_groups", {})
                 and not self._shared_participates(task)):
             eligible_paths = (
