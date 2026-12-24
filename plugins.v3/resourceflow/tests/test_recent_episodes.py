@@ -101,6 +101,77 @@ class RecentEpisodeRuleTest(unittest.TestCase):
                 {"accepted": set(paths), "mp_files_all": paths}, 1,
             ))
 
+    def test_completed_pack_requires_every_episode_before_finale(self):
+        plugin = ResourceFlow.__new__(ResourceFlow)
+        plugin._recent_air_timezone_grace_days = 0
+        plugin._mp_media_category = Mock(return_value="tv:国产剧")
+        media = SimpleNamespace(type="tv", tmdb_id=123, title="缺集剧", media_source="themoviedb")
+        paths = {
+            "Show.S01E02.mkv": (SimpleNamespace(episode_group=None), media, 1, [2], ""),
+            "Show.S01E03.mkv": (SimpleNamespace(episode_group=None), media, 1, [3], ""),
+        }
+        with patch("resourceflow.TmdbApi") as tmdb:
+            tmdb.return_value.get_info.return_value = {
+                "status": "Ended",
+                "last_episode_to_air": {
+                    "season_number": 1, "episode_number": 3,
+                    "air_date": datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
+                },
+            }
+            self.assertIsNone(plugin._completed_series_pack_selection(
+                SimpleNamespace(title="Show S01", description=""),
+                [{"path": path, "size": 100} for path in paths],
+                {"accepted": set(paths), "mp_files_all": paths},
+                1,
+            ))
+
+    def test_priority_rule_evaluates_uniform_pack_once(self):
+        plugin = ResourceFlow.__new__(ResourceFlow)
+        plugin._channel_dedup_priority_groups = {"tv": "selected"}
+        media = SimpleNamespace(type="tv", tmdb_id=123)
+        recognition = (None, media, 1, [1], "")
+        task = SimpleNamespace()
+        torrent = SimpleNamespace(title="Show S01", description="", labels=[])
+        files = [
+            {"path": "Show.S01E01.1080p.WEB-DL.H265.mkv", "size": 100},
+            {"path": "Show.S01E02.1080p.WEB-DL.H265.mkv", "size": 100},
+        ]
+        expected = {"matched": True, "group": "selected", "priority": 1, "fingerprint": "abc123"}
+        with patch("resourceflow.evaluate_priority", return_value=expected) as evaluate:
+            result = plugin._priority_rule_file_selection(
+                files,
+                torrent,
+                task,
+                accepted_paths={item["path"] for item in files},
+                recognized_files={item["path"]: recognition for item in files},
+                unified_paths={item["path"] for item in files},
+            )
+        self.assertEqual(result["accepted"], {item["path"] for item in files})
+        self.assertEqual(evaluate.call_count, 1)
+
+    def test_completed_pack_rejects_conflicting_quality_fields(self):
+        plugin = ResourceFlow.__new__(ResourceFlow)
+        plugin._recent_air_timezone_grace_days = 0
+        media = SimpleNamespace(type="tv", tmdb_id=123, title="规格不一致剧", media_source="themoviedb")
+        paths = {
+            "Show.S01E01.1080p.HDR.mkv": (SimpleNamespace(episode_group=None), media, 1, [1], ""),
+            "Show.S01E02.1080p.SDR.mkv": (SimpleNamespace(episode_group=None), media, 1, [2], ""),
+        }
+        with patch("resourceflow.TmdbApi") as tmdb:
+            tmdb.return_value.get_info.return_value = {
+                "status": "Ended",
+                "last_episode_to_air": {
+                    "season_number": 1, "episode_number": 2,
+                    "air_date": datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
+                },
+            }
+            self.assertIsNone(plugin._completed_series_pack_selection(
+                SimpleNamespace(title="Show S01", description=""),
+                [{"path": path, "size": 100} for path in paths],
+                {"accepted": set(paths), "mp_files_all": paths},
+                1,
+            ))
+
     def test_identity_gate_obeys_douban_only_action(self):
         plugin = ResourceFlow.__new__(ResourceFlow)
         media = SimpleNamespace(
