@@ -2044,8 +2044,7 @@ class SharedResourceMixin:
                          "task_id": task.id, "task_name": task.name, "site_name": site_name or "",
                          "downloader": task.downloader, "hash": expected_hash,
                          "files": candidates, "phase": "requesting", "updated": time.time(),
-                         "created": time.time(), "attempted_add": False,
-                         "pack_manifest": selection.get("pack_manifest")}
+                         "created": time.time(), "attempted_add": False}
                 self._shared_claims[request_id] = entry
                 self._save_shared()
                 reply = self._exchange_shared_reservation(entry)
@@ -2074,8 +2073,7 @@ class SharedResourceMixin:
                 result = self._add_local_prechecked_torrent(
                     content, cookies, task, downloader, service, expected_hash,
                     selection := {"accepted": paths, "hold_paused": True,
-                                  "shared_request_id": request_id,
-                                  "pack_manifest": entry.get("pack_manifest")}, title)
+                                  "shared_request_id": request_id}, title)
                 if not result:
                     self._shared_phase(entry, "uncertain", error="添加或选集未确认，保留占位等待核验")
                     return None
@@ -2542,17 +2540,6 @@ class SharedResourceMixin:
             f"共享审批启动确认 [{task.name}] {entry['title']}：申请 {entry['request_id']}；"
             f"下载器 {entry['downloader']}；Hash {entry['hash']}"
         )
-        if entry.get("pack_manifest"):
-            try:
-                self._notify_ed2k_pack(
-                    None, entry["hash"], task, entry["pack_manifest"],
-                    title=entry.get("title") or "",
-                )
-            except Exception as error:
-                logger.warning(
-                    f"完结整包 ED2K 信号发送失败 {entry.get('title', '')}："
-                    f"{type(error).__name__}"
-                )
 
     def retry_shared_qb_files(self):
         """Short, local retries for new paused QB torrents; regular reconciliation is the fallback."""
@@ -2737,8 +2724,7 @@ class SharedResourceMixin:
             if not task or not self._shared_task_ready(task, entry["hash"]):
                 raise SharedError("原任务不可运行，保留暂停任务等待核验")
             selection = {"accepted": {row["path"] for row in approved}, "hold_paused": True,
-                         "shared_request_id": entry["request_id"],
-                         "pack_manifest": entry.get("pack_manifest")}
+                         "shared_request_id": entry["request_id"]}
             if not self._select_recent_episode_files(downloader, entry["hash"], selection, kind, task.name):
                 waiting = bool(selection.get("qb_file_list_unavailable"))
                 message = QB_FILE_WAIT_MESSAGE if waiting else "选集未确认，保持暂停"

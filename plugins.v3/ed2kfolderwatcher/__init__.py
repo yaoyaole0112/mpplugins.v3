@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.35"
+    plugin_version = "1.22.36"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -301,8 +301,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     _reload_thread = None
     _reload_pending = None
     _telegram_delivery_store = None
-    _resourceflow_packs = None
-    _resourceflow_pack_lock = None
 
     def init_plugin(self, config: dict = None) -> None:
         self.stop_service()
@@ -315,10 +313,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         self._hash_deferred = False
         self._pending_batches = {}
         self._batches = {}
-        self._resourceflow_pack_lock = threading.RLock()
-        self._resourceflow_pack_state_valid = True
-        self._resourceflow_packs = self._load_resourceflow_packs()
-        self._resourceflow_pack_next_check = 0.0
         self._batch_sequence = 0
         self._batch_check_at = 0
         self._active_batch_id = None
@@ -573,296 +567,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     @eventmanager.register(EventType.TransferComplete)
     def on_local_upload_transfer(self, event):
         self._on_local_upload_transfer(event)
-
-    @eventmanager.register(EventType.PluginTriggered)
-    def on_resourceflow_pack_added(self, event):
-        """Persist a completed-series package manifest and wait for every ED2K link."""
-        data = getattr(event, "event_data", None) or {}
-        if (not self._enabled or not isinstance(data, dict)
-                or data.get("event_name") != "resourceflow_completed_pack_added"):
-            return
-        try:
-            manifest = self._validate_resourceflow_pack_event(data)
-            with self._resourceflow_pack_lock:
-                if not self._resourceflow_pack_state_valid:
-                    raise ValueError("整包转发状态不可用")
-                previous = self._resourceflow_packs.get(manifest["pack_id"])
-                if previous and previous.get("state") == "sent":
-                    logger.info(f"自动生成ED2K链接：完结整包已投递过，跳过重复信号：{manifest['title']}")
-                    return
-                self._resourceflow_packs[manifest["pack_id"]] = {
-                    **(previous or {}),
-                    **manifest,
-                    "state": "waiting",
-                    "received_at": (previous or {}).get("received_at") or time.time(),
-                    "updated_at": time.time(),
-                }
-                self._save_resourceflow_packs()
-            logger.info(
-                f"自动生成ED2K链接：收到资源刷流完结整包信号 {manifest['title']}，"
-                f"等待 {len(manifest['files'])} 个包内视频文件链接齐备后聚合转发"
-            )
-            if self._condition is not None:
-                with self._condition:
-                    self._condition.notify_all()
-        except (OSError, TypeError, ValueError) as error:
-            logger.warning(
-                f"自动生成ED2K链接：忽略无效资源刷流整包信号（{type(error).__name__}）"
-            )
-
-    def _resourceflow_pack_state_path(self) -> Path:
-        return Path(self.get_data_path()) / "resourceflow_packs.json"
-
-    def _load_resourceflow_packs(self) -> dict:
-        try:
-            value = json.loads(self._resourceflow_pack_state_path().read_text(encoding="utf-8"))
-            if not isinstance(value, dict):
-                raise ValueError("整包状态不是对象")
-            return {
-                str(key): row for key, row in value.items()
-                if isinstance(key, str) and isinstance(row, dict)
-                and row.get("state") in {"waiting", "sent"}
-            }
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, TypeError):
-            self._resourceflow_pack_state_valid = False
-            logger.error("自动生成ED2K链接：整包转发状态无法读取，停止整包聚合以避免不完整或重复投递")
-            return {}
-
-    def _save_resourceflow_packs(self) -> None:
-        self._atomic_write(
-            self._resourceflow_pack_state_path(),
-            json.dumps(self._resourceflow_packs, ensure_ascii=False, indent=2),
-        )
-
-    @staticmethod
-    def _validate_resourceflow_pack_event(data: dict) -> dict:
-        pack_id = str(data.get("pack_id") or "").strip()
-        title = str(data.get("title") or "").strip()[:160]
-        torrent_hash = str(data.get("torrent_hash") or "").strip().lower()
-        files = data.get("files")
-        if (not pack_id or len(pack_id) > 256 or not re.fullmatch(r"[a-f0-9]{40,64}", torrent_hash)
-                or not title or not isinstance(files, list) or not files or len(files) > 1000):
-            raise ValueError("整包信号缺少有效身份或文件清单")
-        normalized = []
-        seen = set()
-        for item in files:
-            if not isinstance(item, dict):
-                raise ValueError("文件清单格式无效")
-            path = str(item.get("path") or "").replace("\\", "/").strip()
-            while path.startswith("./"):
-                path = path[2:]
-            size = item.get("size")
-            if (not path or path.startswith("/") or ".." in Path(path).parts
-                    or type(size) is not int or size <= 0 or path.casefold() in seen):
-                raise ValueError("文件路径或大小无效")
-            seen.add(path.casefold())
-            normalized.append({"path": path[:1024], "size": size})
-        return {
-            "pack_id": pack_id, "title": title, "torrent_hash": torrent_hash,
-            "download_dir": str(data.get("download_dir") or "")[:1024],
-            "files": normalized,
-        }
-
-    def _scan_resourceflow_packs(self, force=False) -> None:
-        if not self._resourceflow_pack_lock or not self._resourceflow_packs:
-            return
-        if not getattr(self, "_resourceflow_pack_state_valid", False):
-            return
-        now = time.monotonic()
-        if not force and now < getattr(self, "_resourceflow_pack_next_check", 0):
-            return
-        self._resourceflow_pack_next_check = now + 5
-        folder, _output, cache_path = self._paths()
-        try:
-            records = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
-        except (OSError, ValueError, TypeError):
-            logger.warning("自动生成ED2K链接：暂不能核验完结整包的链接记录，保留待处理状态")
-            return
-        record_paths_by_name = {}
-        for record_path, record in records.items():
-            name = Path(str(record.get("name") or record_path)).name.casefold()
-            record_paths_by_name.setdefault(name, []).append(record_path)
-        completed = []
-        with self._resourceflow_pack_lock:
-            for pack_id, pack in list(self._resourceflow_packs.items()):
-                if pack.get("state") != "waiting":
-                    continue
-                if float(pack.get("delivery_lease_until") or 0) > time.time():
-                    continue
-                matched = []
-                all_ready = True
-                for manifest_item in pack.get("files") or []:
-                    path = self._resourceflow_pack_file_path(
-                        folder, pack.get("download_dir"), manifest_item["path"],
-                        expected_size=manifest_item["size"],
-                        record_paths_by_name=record_paths_by_name,
-                    )
-                    if path is None:
-                        all_ready = False
-                        break
-                    record = records.get(str(path.resolve()))
-                    try:
-                        stat = path.stat()
-                    except OSError:
-                        all_ready = False
-                        break
-                    if stat.st_size != manifest_item["size"]:
-                        all_ready = False
-                        break
-                    if (not record
-                            or int(record.get("size") or 0) != manifest_item["size"]
-                            or record_problem(record)
-                            or record.get("mtime_ns") != stat.st_mtime_ns
-                            or (record.get("inode") is not None
-                                and record.get("inode") != stat.st_ino)
-                            or (record.get("device") is not None
-                                and record.get("device") != stat.st_dev)
-                            or (record.get("ctime_ns") is not None
-                                and record.get("ctime_ns") != stat.st_ctime_ns)):
-                        all_ready = False
-                        self._queue_event(path, delay=0)
-                        break
-                    matched.append((path, record))
-                if all_ready and len(matched) == len(pack.get("files") or []):
-                    pack["delivery_lease_until"] = time.time() + 120
-                    pack["updated_at"] = time.time()
-                    self._save_resourceflow_packs()
-                    completed.append((pack_id, pack, matched))
-        for pack_id, pack, matched in completed:
-            if self._deliver_resourceflow_pack(pack, matched, records, cache_path):
-                with self._resourceflow_pack_lock:
-                    current = self._resourceflow_packs.get(pack_id)
-                    if current and current.get("state") == "waiting":
-                        current["state"] = "sent"
-                        current.pop("delivery_lease_until", None)
-                        current["sent_at"] = time.time()
-                        current["updated_at"] = time.time()
-                        self._save_resourceflow_packs()
-                logger.info(
-                    f"自动生成ED2K链接：完结整包聚合转发完成 {pack.get('title')}，"
-                    f"{len(matched)} 个文件"
-                )
-            else:
-                with self._resourceflow_pack_lock:
-                    current = self._resourceflow_packs.get(pack_id)
-                    if current and current.get("state") == "waiting":
-                        current.pop("delivery_lease_until", None)
-                        current["updated_at"] = time.time()
-                        self._save_resourceflow_packs()
-
-    def _resourceflow_pack_contains_path(self, path: Path) -> bool:
-        if not self._resourceflow_pack_lock or not self._resourceflow_packs:
-            return False
-        try:
-            resolved = path.resolve()
-        except OSError:
-            return False
-        with self._resourceflow_pack_lock:
-            packs = [row for row in self._resourceflow_packs.values() if row.get("state") == "waiting"]
-        for pack in packs:
-            for item in pack.get("files") or []:
-                candidate = self._resourceflow_pack_file_path(
-                    self._paths()[0], pack.get("download_dir"), item["path"],
-                    expected_size=item.get("size"),
-                )
-                if candidate == resolved:
-                    return True
-        return False
-
-    @staticmethod
-    def _resourceflow_pack_file_path(
-        folder: Path, download_dir: str, relative_path: str, *,
-        expected_size: Optional[int] = None, record_paths_by_name: Optional[dict] = None,
-    ) -> Optional[Path]:
-        candidates = []
-        roots = []
-        if download_dir:
-            roots.append(Path(download_dir))
-        roots.append(folder)
-        for root in roots:
-            try:
-                resolved_root = root.resolve()
-                candidate = (root / relative_path).resolve()
-                if candidate == resolved_root or resolved_root not in candidate.parents:
-                    continue
-                if candidate.is_file():
-                    candidates.append(candidate)
-            except (OSError, RuntimeError):
-                continue
-        unique = list(dict.fromkeys(candidates))
-        if len(unique) == 1:
-            return unique[0]
-        if unique:
-            return None
-        # A previously completed torrent may already have been organized into a
-        # different subdirectory. Reuse only a recorded, unique same-basename,
-        # same-size file. Avoid a recursive scan of a large media library.
-        basename = Path(relative_path).name.casefold()
-        if not basename or expected_size is None or not isinstance(record_paths_by_name, dict):
-            return None
-        relocated = []
-        for record_path in record_paths_by_name.get(basename, []):
-            candidate = Path(record_path)
-            try:
-                resolved = candidate.resolve()
-                if (candidate.is_symlink() or not candidate.is_file()
-                        or not any(root.resolve() in resolved.parents for root in roots)
-                        or candidate.name.casefold() != basename
-                        or candidate.stat().st_size != expected_size):
-                    continue
-                relocated.append(resolved)
-            except (OSError, RuntimeError):
-                continue
-        relocated = list(dict.fromkeys(relocated))
-        return relocated[0] if len(relocated) == 1 else None
-
-    def _deliver_resourceflow_pack(self, pack: dict, matched: list, records: dict, cache_path: Path) -> bool:
-        if not self._telegram_enabled:
-            logger.info(
-                f"自动生成ED2K链接：整包链接已齐备 {pack.get('title')}，"
-                "但 ED2K 链接 Telegram 转发未启用，保留待转发状态"
-            )
-            return False
-        output = self._paths()[1] if self._output_enabled else None
-        package_records = [record for _path, record in matched]
-        if any(not record.get("link") or record_problem(record) for record in package_records):
-            return False
-        links = list(dict.fromkeys(record["link"] for record in package_records))
-        chunks = telegram_message_chunks([{"link": link} for link in links])
-        deliveries = pack.setdefault("deliveries", {})
-        try:
-            for target in self._telegram_targets():
-                delivery_key = self._telegram_delivery_key(*target)
-                sent_chunks = set(deliveries.get(delivery_key) or [])
-                for index, chunk in enumerate(chunks):
-                    if index in sent_chunks:
-                        continue
-                    text = "\n".join(item["link"] for item in chunk)
-                    if not self._send_telegram_text(text, target=target):
-                        self._write_results(output, cache_path, records)
-                        return False
-                    sent_chunks.add(index)
-                    deliveries[delivery_key] = sorted(sent_chunks)
-                    with self._resourceflow_pack_lock:
-                        current = self._resourceflow_packs.get(pack["pack_id"])
-                        if current:
-                            current["deliveries"] = dict(deliveries)
-                            current["updated_at"] = time.time()
-                            self._save_resourceflow_packs()
-            self._write_results(output, cache_path, records)
-        except Exception as error:
-            logger.warning(
-                f"自动生成ED2K链接：完结整包聚合转发失败 {pack.get('title')}："
-                f"{type(error).__name__}，保留待重试"
-            )
-            return False
-        configured = self._telegram_targets()
-        return bool(configured) and all(
-            len(deliveries.get(self._telegram_delivery_key(*target), [])) >= len(chunks)
-            for target in configured
-        )
 
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
@@ -1816,7 +1520,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
 
     def _work(self) -> None:
         while not self._stopping.is_set():
-            self._scan_resourceflow_packs()
             flush = []
             seal = []
             expired = []
@@ -2936,11 +2639,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 records[key] = record
                 logger.info(f"自动生成ED2K链接：生成完成：{path}")
             self._write_results(output, cache_path, records)
-            if self._resourceflow_pack_contains_path(path):
-                # Package members are forwarded together by the durable manifest
-                # after every file link has been validated.
-                self._scan_resourceflow_packs(force=True)
-                return
             if self._local_active:
                 self._local_active["stage"] = "正在完成链接投递与后续处理"
             if self._needs_deferred_forward(record) and self._active_batch_id in self._batches:
@@ -2990,7 +2688,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             else:
                 self._notify_record(path, record, checkpoint=lambda: self._write_results(output, cache_path, records))
             self._write_results(output, cache_path, records)
-            self._scan_resourceflow_packs()
             delivered = not self._telegram_enabled or record.get("telegram_sent")
             if not delivered:
                 attempts, exhausted = self._retry_failure(

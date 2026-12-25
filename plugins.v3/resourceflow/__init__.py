@@ -302,7 +302,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.40"
+    plugin_version = "1.1.41"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -3884,20 +3884,12 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             logger.warning(f"刷流任务 [{task.name}] 跳过种子 {torrent.title}：下载器 Hash 查询失败")
             return None
         if existing_torrents:
-            if not task.recent_episodes_only:
-                logger.info(
-                    f"刷流任务 [{task.name}] 跳过重复种子 {torrent.title}："
-                    f"下载器 {task.downloader} 已存在相同 Hash {expected_hash}，保留原任务"
-                )
-                return None
-            existing_torrent = existing_torrents[0]
             logger.info(
-                f"刷流任务 [{task.name}] 发现重复种子 {torrent.title}："
-                f"下载器 {task.downloader} 已存在相同 Hash {expected_hash}；"
-                "先核验是否满足完结整包扩选条件"
+                f"刷流任务 [{task.name}] 跳过重复种子 {torrent.title}："
+                f"下载器 {task.downloader} 已存在相同 Hash {expected_hash}，保留原任务；"
+                "本轮未添加，原任务的添加来源未核实"
             )
-        else:
-            existing_torrent = None
+            return None
         deferred = self._resource_identity_deferred(task)
         files = parse_torrent_files(torrent_content, include_full_path=bool(transfer_patterns))
         if transfer_patterns:
@@ -3958,12 +3950,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 return None
             if self._shared_participates(task):
                 recent_selection = {**recent_selection, "recent_screened": True}
-        pack_selection = None
-        single_accepted_paths = set((recent_selection or {}).get("accepted") or [])
-        if task.recent_episodes_only and recent_selection and not manual_path:
-            pack_selection = self._completed_series_pack_selection(
-                torrent, files, recent_selection, task.recent_episodes_days,
-            )
         priority_description = torrent.description or ""
         selected_priority_groups = getattr(self, "_channel_dedup_priority_groups", {})
         detail_fields = []
@@ -4019,47 +4005,19 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if (getattr(self, "_channel_dedup_priority_groups", {})
                 and not self._shared_participates(task)):
             eligible_paths = (
-                pack_selection["accepted"] if pack_selection
-                else recent_selection.get("accepted") if recent_selection else None
+                recent_selection.get("accepted") if recent_selection else None
             )
             priority_selection = self._priority_rule_file_selection(
                 files, torrent, task,
                 accepted_paths=eligible_paths,
-                recognized_files=(
-                    (recent_selection or {}).get("mp_files_all")
-                    if pack_selection else (recent_selection or {}).get("mp_files")
-                ),
+                recognized_files=(recent_selection or {}).get("mp_files"),
                 title_description=priority_description,
-                unified_paths=(pack_selection or {}).get("accepted") if pack_selection else None,
             )
             if not priority_selection or not priority_selection["accepted"]:
-                if pack_selection:
-                    logger.info(
-                        f"完结整包暂不扩选 {torrent.title}：统一质量未命中优先级规则，"
-                        "恢复现有单集筛选"
-                    )
-                    pack_selection = None
-                    priority_selection = self._priority_rule_file_selection(
-                        files,
-                        torrent,
-                        task,
-                        accepted_paths=single_accepted_paths,
-                        recognized_files=(recent_selection or {}).get("mp_files"),
-                        title_description=priority_description,
-                    )
-                if not priority_selection or not priority_selection["accepted"]:
-                    return None
-            priority_accepted = set(priority_selection["accepted"])
-            if pack_selection and not set(pack_selection["accepted"]).issubset(priority_accepted):
-                logger.info(
-                    f"完结整包暂不扩选 {torrent.title}：部分包内视频未通过优先级规则；"
-                    "恢复现有单集筛选结果"
-                )
-                priority_accepted.intersection_update(single_accepted_paths)
-                pack_selection = None
+                return None
             recent_selection = {
                 **(recent_selection or {}),
-                "accepted": priority_accepted,
+                "accepted": priority_selection["accepted"],
                 "priority_by_path": priority_selection["priority_by_path"],
             }
         if manual_path:
@@ -4069,40 +4027,21 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             recent_selection = {**(recent_selection or {}), "accepted": {manual_path}}
         if (self._resource_mode(task) != "off" and not self._shared_participates(task)
                 and not getattr(self, "_channel_dedup_priority_groups", {})):
-            dedup_selection = None
-            if pack_selection:
-                logger.info(
-                    f"完结整包跳过历史单集同规格去重 {torrent.title}："
-                    "整包已通过完整季与统一质量核验，允许补齐之前下载过的单集"
-                )
-            else:
-                dedup_input_paths = recent_selection.get("accepted") if recent_selection else None
-                dedup_selection = self._channel_dedup_file_selection(
-                    torrent_content,
-                    torrent.title,
-                    accepted_paths=dedup_input_paths,
-                    spec_hint=" ".join([torrent.description or "", *(torrent.labels or [])]),
-                    task=task,
-                    pending_source=pending_source,
-                    candidate_overrides=candidate_overrides,
-                )
+            dedup_selection = self._channel_dedup_file_selection(
+                torrent_content,
+                torrent.title,
+                accepted_paths=recent_selection.get("accepted") if recent_selection else None,
+                spec_hint=" ".join([torrent.description or "", *(torrent.labels or [])]),
+                task=task,
+                pending_source=pending_source,
+                candidate_overrides=candidate_overrides,
+            )
             if dedup_selection and dedup_selection["excluded"]:
                 if dedup_selection["reject_torrent"]:
                     logger.info(f"规格去重排除整包 {torrent.title}：存在不合格文件，按整包排除策略处理")
                     return None
                 if recent_selection:
-                    base_paths = (
-                        pack_selection["accepted"] if pack_selection
-                        else set(recent_selection.get("accepted") or [])
-                    )
-                    remaining = base_paths - dedup_selection["excluded"]
-                    if pack_selection and not set(pack_selection["accepted"]).issubset(remaining):
-                        logger.info(
-                            f"完结整包暂不扩选 {torrent.title}：部分包内视频被规格去重排除；"
-                            "恢复现有单集筛选结果"
-                        )
-                        remaining = set(single_accepted_paths) - dedup_selection["excluded"]
-                        pack_selection = None
+                    remaining = set(recent_selection.get("accepted") or []) - dedup_selection["excluded"]
                     if not remaining:
                         logger.info(f"频道同规格去重排除种子 {torrent.title}：{self._dedup_exclusion_summary(dedup_selection)}")
                         return None
@@ -4112,42 +4051,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     return None
                 else:
                     recent_selection = {"accepted": dedup_selection["remaining_paths"]}
-        if pack_selection:
-            pack_paths = set(pack_selection["accepted"])
-            recent_selection = {**(recent_selection or {}), "accepted": pack_paths}
-            current_paths = set((recent_selection or {}).get("accepted") or [])
-            # Preserve all existing per-file gates. A package is expanded only when
-            # every video file survives the same priority/dedup path as current singles.
-            if current_paths == pack_paths:
-                recent_selection = {
-                    **(recent_selection or {}),
-                    "accepted": pack_paths,
-                    "pack_manifest": pack_selection["manifest"],
-                }
-            else:
-                logger.info(
-                    f"完结整包暂不扩选 {torrent.title}：整包视频文件未全部通过当前优先级/去重筛选；"
-                    "保留原单集下载选择"
-                )
-        if existing_torrent:
-            if not recent_selection or not recent_selection.get("pack_manifest"):
-                logger.info(
-                    f"刷流任务 [{task.name}] 跳过重复种子 {torrent.title}："
-                    f"下载器已存在 Hash {expected_hash}，未满足完结整包扩选条件，保留原任务"
-                )
-                return None
-            if self._shared_participates(task):
-                logger.info(
-                    f"完结整包扩选暂缓 {torrent.title}：同 Hash 已存在共享任务，"
-                    "当前共享审批未包含完整包文件；保留原申请及下载状态"
-                )
-                return None
-            upgraded = self._upgrade_existing_torrent_to_pack(
-                downloader, expected_hash, recent_selection, task, service,
-            )
-            if upgraded:
-                self._notify_ed2k_pack(torrent, expected_hash, task, pack_selection["manifest"])
-            return None
         with self._inflight_download_scope(
             torrent_content, torrent, task, expected_hash, recent_selection, candidate_overrides
         ) as reservation:
@@ -4171,213 +4074,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 approval = "已获批" if task.spec_dedup_enabled else "未启用"
                 logger.info(f"刷流任务 [{task.name}] 下载器已确认添加 {torrent.title}："
                             f"入口 {source}；下载器 {task.downloader}；Hash {result}；共享审批 {approval}")
-                if (recent_selection and recent_selection.get("pack_manifest")
-                        and not self._shared_participates(task)):
-                    self._notify_ed2k_pack(
-                        torrent, result, task, recent_selection["pack_manifest"],
-                    )
             return result
-
-    def _completed_series_pack_selection(
-        self, torrent: TorrentInfo, files: list, recent_selection: dict, days: int,
-    ) -> Optional[dict]:
-        """Return a complete, uniform-quality season pack whose finale is recent."""
-        recognized = recent_selection.get("mp_files_all") or {}
-        video_paths = {
-            str(item.get("path") or "").replace("\\", "/")
-            for item in files
-            if self._video_file(str(item.get("path") or ""))
-        }
-        if len(video_paths) < 2 or not video_paths.issubset(recognized):
-            return None
-        identities = set()
-        rows = []
-        for path in sorted(video_paths):
-            result = recognized.get(path)
-            if not result or len(result) < 5:
-                return None
-            meta, media, season, episodes, reason = result[:5]
-            if reason or not episodes or getattr(meta, "episode_group", None):
-                return None
-            tmdb_id = self._mp_tmdb_id(media)
-            if not tmdb_id or self._is_movie(media):
-                return None
-            identities.add(tmdb_id)
-            rows.append((path, int(season), {int(number) for number in episodes}, media))
-        if len(identities) != 1:
-            return None
-        tmdb_id = next(iter(identities))
-        try:
-            detail = TmdbApi(language="zh-CN").get_info(
-                mtype=schemas.MediaType.TV, tmdbid=tmdb_id,
-            )
-            if not isinstance(detail, dict) or str(detail.get("status") or "").strip().lower() != "ended":
-                return None
-            finale = detail.get("last_episode_to_air") or {}
-            final_season = int(finale.get("season_number") or 0)
-            final_episode = int(finale.get("episode_number") or 0)
-            air_date = release_date(finale.get("air_date"))
-            if final_season <= 0 or final_episode <= 0 or not air_date:
-                return None
-        except Exception as error:
-            logger.info(
-                f"完结整包核验暂不可用 {torrent.title}：TMDB 最终集信息读取失败"
-                f"（{type(error).__name__}）"
-            )
-            return None
-        if any(season != final_season for _, season, _, _ in rows):
-            logger.info(
-                f"完结整包排除 {torrent.title}：包内包含多个季，"
-                f"要求全部属于 S{final_season:02d}"
-            )
-            return None
-        covered_episodes = set().union(*(episodes for _, _, episodes, _ in rows))
-        required_episodes = set(range(1, final_episode + 1))
-        if not required_episodes.issubset(covered_episodes):
-            missing = ",".join(
-                f"E{number:02d}" for number in sorted(required_episodes - covered_episodes)[:30]
-            )
-            logger.info(
-                f"完结整包排除 {torrent.title}：包内未覆盖完整季 S{final_season:02d}"
-                f"E01-E{final_episode:02d}，缺少 {missing}"
-            )
-            return None
-        has_finale = any(
-            season == final_season and final_episode in episodes
-            for _, season, episodes, _ in rows
-        )
-        if not has_finale:
-            return None
-        media = rows[0][3]
-        category = self._mp_media_category(media, str(getattr(media, "title", "") or torrent.title))
-        effective_days = int(days) + self._recent_air_grace_days(
-            category, getattr(self, "_recent_air_timezone_grace_days", 2),
-        )
-        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
-        if not self._air_date_is_recent(air_date, today, effective_days):
-            return None
-        # A completed pack is evaluated as one release. If its explicit quality
-        # fields disagree across files, fall back to the existing per-file path.
-        quality_fields = ("resolution", "effects", "fps", "codec", "source")
-        quality_values = {field: set() for field in quality_fields}
-        for item in files:
-            path = str(item.get("path") or "").replace("\\", "/")
-            if path not in video_paths:
-                continue
-            specs, inferred_attributes = candidate_file_specs(
-                Path(path).name,
-                item.get("size"),
-                getattr(torrent, "title", "") or "",
-                getattr(torrent, "description", "") or "",
-            )
-            for field in quality_fields:
-                if field == "effects" and field in inferred_attributes:
-                    continue
-                value = specs.get(field)
-                if value not in (None, "", []):
-                    quality_values[field].add(str(value))
-        inconsistent = {
-            field: sorted(values)
-            for field, values in quality_values.items()
-            if len(values) > 1
-        }
-        if inconsistent:
-            details = "; ".join(
-                f"{field}={','.join(values) or '部分文件缺失'}"
-                for field, values in inconsistent.items()
-            )
-            logger.info(
-                f"完结整包暂不扩选 {torrent.title}：包内质量字段不一致（{details}），"
-                "恢复现有单集筛选"
-            )
-            return None
-        manifest_files = [
-            {"path": str(item.get("path") or "").replace("\\", "/"),
-             "size": int(item.get("size") or 0)}
-            for item in files
-            if str(item.get("path") or "").replace("\\", "/") in video_paths
-        ]
-        if len(manifest_files) != len(video_paths) or any(row["size"] <= 0 for row in manifest_files):
-            return None
-        return {
-            "accepted": video_paths,
-            "manifest": {
-                "tmdb_id": tmdb_id,
-                "media_title": str(getattr(media, "title", "") or torrent.title)[:160],
-                "season": final_season,
-                "final_episode": final_episode,
-                "files": manifest_files,
-            },
-            "quality": {
-                field: next(iter(values)) if len(values) == 1 else None
-                for field, values in quality_values.items()
-            },
-        }
-
-    @staticmethod
-    def _upgrade_existing_torrent_to_pack(
-        downloader: Any, torrent_hash: str, selection: dict, task: BrushTaskConfig,
-        service: ServiceInfo,
-    ) -> bool:
-        """Expand an existing local torrent only after a confirmed pause and file selection."""
-        kind = "qbittorrent" if DownloaderHelper().is_downloader("qbittorrent", service=service) else (
-            "transmission" if DownloaderHelper().is_downloader("transmission", service=service) else ""
-        )
-        if not kind:
-            logger.warning(f"完结整包扩选失败 {torrent_hash}：不支持当前下载器，保留原任务")
-            return False
-        try:
-            if not downloader.stop_torrents(torrent_hash):
-                logger.warning(f"完结整包扩选失败 {torrent_hash}：无法确认暂停，保留原任务")
-                return False
-            ok = ResourceFlow._select_recent_episode_files(
-                downloader, torrent_hash,
-                {**selection, "hold_paused": True},
-                kind, task.name,
-            )
-            if not ok:
-                logger.warning(f"完结整包扩选失败 {torrent_hash}：文件选择未确认，任务保持暂停")
-                return False
-            if not downloader.start_torrents(torrent_hash):
-                logger.warning(f"完结整包扩选失败 {torrent_hash}：已扩选但启动未确认，任务保持暂停")
-                return False
-            logger.info(f"完结整包扩选成功 {torrent_hash}：复用原 Hash，未重复添加种子")
-            return True
-        except Exception as error:
-            try:
-                downloader.stop_torrents(torrent_hash)
-            except Exception:
-                pass
-            logger.warning(
-                f"完结整包扩选异常 {torrent_hash}（{type(error).__name__}），"
-                "任务保持暂停并保留原记录"
-            )
-            return False
-
-    def _notify_ed2k_pack(
-        self, torrent: Optional[TorrentInfo], torrent_hash: str, task, manifest: dict,
-        *, title: str = "",
-    ) -> None:
-        if not manifest or not manifest.get("files"):
-            return
-        try:
-            self.eventmanager.send_event(
-                etype=EventType.PluginTriggered,
-                data={
-                    "plugin_id": self.__class__.__name__,
-                    "event_name": "resourceflow_completed_pack_added",
-                    "pack_id": f"{torrent_hash}:{manifest.get('tmdb_id')}:{manifest.get('season')}",
-                    "torrent_hash": str(torrent_hash).lower(),
-                    "title": str(manifest.get("media_title") or title
-                                 or getattr(torrent, "title", "") or "")[:160],
-                    "download_dir": str(task.save_path or ""),
-                    "files": manifest["files"],
-                },
-            )
-        except Exception as error:
-            logger.warning(
-                f"完结整包 ED2K 信号发送失败 {torrent.title}：{type(error).__name__}"
-            )
 
     def _add_local_prechecked_torrent(
         self, torrent_content: Union[str, bytes], cookies: Optional[str], task: BrushTaskConfig,
@@ -5699,21 +5396,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     self._prune_channel_dedup_records()
                     records += [{**row, "dedup_origin": "频道重复"}
                                 for row in self._channel_dedup_state.get("records") or []]
-            pack_selection = bool(selection and selection.get("pack_manifest"))
-            if pack_selection:
-                logger.info(
-                    f"已入队同规格去重跳过历史单集 {torrent.title}："
-                    "完结整包允许补齐之前下载过的单集"
-                )
             duplicate = (
-                None if pack_selection else (
-                    self._priority_duplicate_selection(candidates, records)
-                    if getattr(self, "_channel_dedup_priority_groups", {})
-                    else self._channel_dedup_file_selection(
-                        content, torrent.title, accepted_paths=accepted, spec_hint=spec_hint,
-                        records_override=records, match_source="已入队同规格去重",
-                        task=task, candidate_overrides=candidate_overrides,
-                    )
+                self._priority_duplicate_selection(candidates, records)
+                if getattr(self, "_channel_dedup_priority_groups", {})
+                else self._channel_dedup_file_selection(
+                    content, torrent.title, accepted_paths=accepted, spec_hint=spec_hint,
+                    records_override=records, match_source="已入队同规格去重",
+                    task=task, candidate_overrides=candidate_overrides,
                 )
             ) if not outcome["blocked"] else None
             if duplicate:
@@ -6696,9 +6385,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         accepted_paths: Optional[Set[str]] = None,
         recognized_files: Optional[dict] = None,
         title_description: str = "",
-        unified_paths: Optional[Set[str]] = None,
     ) -> Optional[dict]:
-        """Apply selected priority groups to files, or once to a uniform pack release."""
+        """Apply the user-selected MoviePilot priority group to each eligible video file."""
         selected = getattr(self, "_channel_dedup_priority_groups", {})
         if not selected:
             return None
@@ -6706,47 +6394,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         constrained = accepted_paths is not None
         accepted, priorities = set(), {}
         title_cache, group_cache = {}, {}
-        unified = {
-            str(path).replace("\\", "/") for path in (unified_paths or set())
-        }
-        evaluation_items = files
-        if unified:
-            representative = next(
-                (item for item in files
-                 if str(item.get("path") or "").replace("\\", "/") in unified),
-                None,
-            )
-            if representative is None:
-                return None
-            evaluation_items = [representative]
-        unified_quality = {}
-        if unified:
-            quality_fields = ("resolution", "effects", "fps", "codec", "source")
-            values = {field: set() for field in quality_fields}
-            for item in files:
-                item_path = str(item.get("path") or "").replace("\\", "/")
-                if item_path not in unified:
-                    continue
-                specs, inferred_attributes = candidate_file_specs(
-                    Path(item_path).name,
-                    item.get("size"),
-                    torrent.title or "",
-                    title_description,
-                )
-                for field in quality_fields:
-                    if field == "effects" and field in inferred_attributes:
-                        continue
-                    value = specs.get(field)
-                    if value not in (None, "", []):
-                        values[field].add(str(value))
-            unified_quality = {
-                field: next(iter(items))
-                for field, items in values.items()
-                if len(items) == 1
-            }
-        total_pack_size = sum(int(item.get("size") or 0) for item in files if
-                              str(item.get("path") or "").replace("\\", "/") in unified)
-        for item in evaluation_items:
+        for item in files:
             path = str(item.get("path") or "").replace("\\", "/")
             if not self._video_file(path) or constrained and path not in allowed:
                 continue
@@ -6765,16 +6413,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     f"{reason or '未能识别媒体类别'}"
                 )
                 continue
-            quality_suffix = " ".join(
-                f"{field} {value}" for field, value in unified_quality.items()
-            )
-            if unified_quality.get("fps"):
-                quality_suffix += f" {unified_quality['fps']} FPS"
-            file_title = f"{torrent.title or ''} {Path(path).name} {quality_suffix}".strip()
-            evaluated_size = (
-                getattr(torrent, "size", 0) or total_pack_size
-                if unified else item.get("size") or getattr(torrent, "size", 0)
-            )
+            file_title = f"{torrent.title or ''} {Path(path).name}".strip()
             result = evaluate_priority(
                 selected_groups=selected,
                 media=media,
@@ -6783,7 +6422,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     "site_name": getattr(torrent, "site_name", None),
                     "title": file_title[:500],
                     "description": title_description[:8000],
-                    "size": evaluated_size,
+                    "size": item.get("size") or getattr(torrent, "size", 0),
                     "seeders": getattr(torrent, "seeders", 0),
                     "peers": getattr(torrent, "peers", 0),
                     "grabs": getattr(torrent, "grabs", 0),
@@ -6812,17 +6451,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 "没有文件命中所选 MoviePilot 优先级规则组"
             )
             return None
-        if unified:
-            # The package has already passed complete-season and uniform-quality
-            # validation. Carry the single priority result to every video file.
-            result = priorities[next(iter(priorities))] if priorities else None
-            if not result:
-                return None
-            return {
-                "accepted": set(unified),
-                "priority_by_path": {path: result for path in unified},
-                "pack_evaluated_once": True,
-            }
         return {"accepted": accepted, "priority_by_path": priorities}
 
     def _shared_detail_specs(self, torrent, files, selection, spec_hint, overrides=None):
@@ -7277,7 +6905,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "accepted": set(accepted),
             "videos": set(video_paths),
             "rejections": rejected_paths,
-            "mp_files_all": recognized_files,
             "mp_files": {
                 path: recognized_files[path]
                 for path in accepted_keys
