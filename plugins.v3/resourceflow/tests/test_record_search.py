@@ -116,6 +116,23 @@ class RecordSearchTests(unittest.TestCase):
 
         self.assertEqual(len(aggregate_shared_records(rows)), 3)
 
+    def test_shared_aggregation_merges_files_with_different_display_titles_in_one_request(self):
+        base = {
+            "request_id": "a" * 32, "label": "设备A", "site_name": "站点",
+            "media_title": "剧名", "media_type": "tv", "media_source": "themoviedb",
+            "media_id": "123", "tmdb_id": 123, "season": 1, "specs": {},
+            "state": "completed",
+        }
+        rows = [
+            {**base, "id": "b" * 32, "file_id": "c" * 24, "title": "Show.E01", "episodes": [1]},
+            {**base, "id": "d" * 32, "file_id": "e" * 24, "title": "Show.E02", "episodes": [2]},
+        ]
+
+        result, = aggregate_shared_records(rows)
+
+        self.assertEqual(result["episodes"], [1, 2])
+        self.assertEqual(result["aggregated_count"], 2)
+
     def test_shared_aggregation_uses_known_size_when_duplicate_claim_lacks_size(self):
         base = {
             "request_id": "a" * 32, "label": "设备A", "title": "Show S01 1080p",
@@ -170,6 +187,40 @@ class ApprovalSearchTests(unittest.TestCase):
         self.assertEqual(response.data["total"], 1)
         self.assertEqual(response.data["items"][0]["request_id"], "0")
         self.assertNotIn("private-passkey", str(response.data))
+
+    def test_request_page_reuses_canonical_claim_specs_and_times(self):
+        request_id = "a" * 32
+        file_id = "b" * 24
+        claim_id = "c" * 32
+        entry = self.plugin._shared_claims["0"]
+        entry.update(
+            request_id=request_id,
+            created=time.time(),
+            updated=time.time(),
+            approved={file_id: claim_id},
+            files=[{
+                "id": file_id, "media_type": "tv", "media_title": "玫瑰战争",
+                "tmdb_id": 123, "season": 1, "episodes": [1],
+                "specs": {"resolution": "1080p"},
+            }],
+        )
+        self.plugin._shared_claims = {request_id: entry}
+        store = Mock()
+        store.search_records.return_value = {
+            "items": [{
+                "id": claim_id, "request_id": request_id, "file_id": file_id,
+                "media_type": "tv", "media_title": "玫瑰战争", "tmdb_id": 123,
+                "season": 1, "episodes": [1], "specs": {"resolution": "2160p", "size": 4},
+                "state": "queued", "created": 120, "updated": 130,
+                "title": "Rose S01E01", "site_name": "站点",
+            }], "total": 1,
+        }
+        self.plugin._shared_store = store
+
+        row = self.plugin.get_shared_records(kind="requests").data["items"][0]
+        self.assertEqual(row["files"][0]["specs"]["resolution"], "2160p")
+        self.assertEqual(row["created"], 120)
+        self.assertEqual(row["updated"], 130)
 
     def test_request_phase_filter_and_paging(self):
         self.plugin._shared_claims["0"]["phase"] = "rejected"

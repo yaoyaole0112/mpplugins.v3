@@ -194,8 +194,11 @@ def _shared_record_group_key(row):
             or not re.fullmatch(r"[a-f0-9]{24}", str(row.get("file_id") or ""))
             or not row.get("title") or not record_title_key(row)):
         return None
-    # Legacy import batches can reuse a request ID for unrelated torrents.
-    return (request_id, row.get("label"), row.get("title"), row.get("site_name"),
+    # A request ID represents one reservation. The same torrent can expose
+    # slightly different display titles for files inside it, so title text
+    # must not split a request back into duplicate rows. Quality differences
+    # remain visible through the constituent files and frontend summaries.
+    return (request_id, row.get("label"), row.get("site_name"),
             record_title_key(row), row.get("season"))
 
 

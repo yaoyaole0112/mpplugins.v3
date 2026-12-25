@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.41",
+    "version": "1.1.42",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.42": "统一本机下载申请与共享下载记录的本机下载方数据，已获批文件优先使用协调端权威规格和时间；同一申请内不同文件标题不再拆成重复记录；共享记录补充本机实际下载开始与完成时间，申请时间不再冒充下载时间。",
       "v1.1.41": "撤回 v1.1.39–v1.1.40 新增的完结整包自动下载与 ED2K 聚合信号；恢复此前单集筛选和下载行为，保留已有 MediaInfo 解析及优先级规则修复。",
       "v1.1.38": "优先级规则匹配时隔离站点 MediaInfo 原文，仅允许规则组选定的质量字段参与匹配，避免 Writing library 等无关字段造成误命中。",
       "v1.1.37": "适配彩虹岛 MediaInfo 点号填充字段，解析 Release.Name、Video.Codec 和 Frame.Rate，补齐文件身份、视频编码及帧率。",

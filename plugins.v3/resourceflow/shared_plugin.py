@@ -1062,6 +1062,104 @@ class SharedResourceMixin:
             sites[site_id] = site_label(self._get_site_name(site_id))
         return sites.get(site_id) or ""
 
+    def _shared_local_claim_records(self, claim_ids):
+        """Read the coordinator's canonical rows for claims owned by this instance.
+
+        The request page is backed by the local durable request state because it
+        must also show rejected and temporarily paused requests. Approved files,
+        however, are authoritative in the coordinator ledger. Reusing those rows
+        here keeps the two pages aligned without hiding a local request that has
+        not produced a claim yet.
+        """
+        wanted = {value for value in claim_ids if isinstance(value, str) and value}
+        if not wanted:
+            return {}
+        store = getattr(self, "_shared_store", None)
+        data = None
+        if store:
+            try:
+                data = store.search_records(page=1, page_size=100, grouped=False)
+            except (sqlite3.Error, KeyError, TypeError, ValueError):
+                data = None
+        else:
+            probe = self._shared_cache_probe()
+            if probe:
+                try:
+                    data = self._shared_cache.search(
+                        self._shared_cache_scope(probe), "", "", 1, 100, grouped=False,
+                    )
+                except (sqlite3.Error, KeyError, TypeError, ValueError):
+                    data = None
+        if not isinstance(data, dict):
+            return {}
+        items = list(data.get("items") or [])
+        total = data.get("total")
+        page = 1
+        while wanted - {item.get("id") for item in items if isinstance(item, dict)} and (
+                isinstance(total, int) and len(items) < total and page < 10):
+            page += 1
+            try:
+                next_page = (store.search_records(page=page, page_size=100, grouped=False)
+                             if store else self._shared_cache.search(
+                                 self._shared_cache_scope(probe), "", "", page, 100, grouped=False,
+                             ))
+            except (sqlite3.Error, KeyError, TypeError, ValueError):
+                break
+            if not isinstance(next_page, dict) or not next_page.get("items"):
+                break
+            items.extend(next_page["items"])
+        return {
+            item["id"]: item for item in items
+            if isinstance(item, dict) and item.get("id") in wanted
+        }
+
+    def _merge_shared_request_claim_records(self, rows):
+        claim_ids = {
+            file.get("claim_id")
+            for row in rows
+            for file in row.get("files") or []
+            if isinstance(file, dict) and file.get("claim_id")
+        }
+        canonical = self._shared_local_claim_records(claim_ids)
+        if not canonical:
+            return rows
+        merged_rows = []
+        for row in rows:
+            files = []
+            timestamps = []
+            for file in row.get("files") or []:
+                claim = canonical.get(file.get("claim_id"))
+                if not claim:
+                    files.append(file)
+                    continue
+                merged = {
+                    **file,
+                    "specs": normalize_specs({
+                        **(file.get("specs") or {}),
+                        **(claim.get("specs") or {}),
+                    }),
+                    "media_title": claim.get("media_title") or file.get("media_title"),
+                    "media_category": claim.get("media_category") or file.get("media_category"),
+                    "priority_group": claim.get("priority_group") or file.get("priority_group"),
+                    "priority_order": claim.get("priority_order", file.get("priority_order")),
+                    "priority_level": claim.get("priority_level", file.get("priority_level")),
+                }
+                files.append(merged)
+                for value in (claim.get("created"), claim.get("updated")):
+                    if type(value) in {int, float} and math.isfinite(value):
+                        timestamps.append(value)
+            merged_row = row
+            if files:
+                merged_row = {**row, "files": files}
+            if timestamps:
+                merged_row = {
+                    **merged_row,
+                    "created": min(timestamps),
+                    "updated": max(timestamps),
+                }
+            merged_rows.append(merged_row)
+        return merged_rows
+
     def _shared_request_status(self, row, titles=None, sites=None):
         files = row.get("files") or []
         approved = row.get("approved") or {}
@@ -1117,6 +1215,7 @@ class SharedResourceMixin:
                           "upgrade_parent_claim")},
                        "media_title": record_display_title(item, titles or {}, row["title"]),
                        "specs": normalize_specs(item.get("specs") or {}),
+                       "claim_id": approved.get(item.get("id")),
                        "decision": "approved" if item.get("id") in approved else
                        "rejected" if item.get("id") in decisions else
                        "not_approved" if row["phase"] == "rejected" else "pending",
@@ -1222,6 +1321,7 @@ class SharedResourceMixin:
                 recent_claims = [row for row in self._shared_claims.values()
                                  if (row.get("created") or 0) >= history_cutoff]
                 rows = [self._shared_request_status(row, titles, sites) for row in recent_claims]
+                rows = self._merge_shared_request_claim_records(rows)
             owners = {owner for row in rows for owner in record_owners(row)}
             categories = {value for row in rows for value in media_categories(row)}
             site_options = {row["site_name"] for row in rows if row.get("site_name")}
@@ -1309,6 +1409,18 @@ class SharedResourceMixin:
                 item = {**item, "specs": normalize_specs(specs)}
             if not item.get("site_name") and entry and item.get("id") in (entry.get("approved") or {}).values():
                 item = {**item, "site_name": self._shared_request_site(entry, sites)}
+            if entry and item.get("id") in (entry.get("approved") or {}).values():
+                # The coordinator stores claim lifecycle timestamps. The local
+                # request store additionally knows when the downloader actually
+                # acknowledged the start, so expose that timestamp when this is
+                # the same device instead of presenting claim creation as a
+                # download start.
+                local_start = entry.get("download_started_at")
+                if type(local_start) in {int, float} and math.isfinite(local_start):
+                    item = {**item, "download_started_at": local_start}
+                local_completed = entry.get("completed_at")
+                if type(local_completed) in {int, float} and math.isfinite(local_completed):
+                    item = {**item, "completed_at": local_completed}
             return item
 
         items = []
@@ -1340,6 +1452,20 @@ class SharedResourceMixin:
                 else:
                     specs.pop("size", None)
                 item["specs"] = normalize_specs(specs)
+                starts = [
+                    file.get("download_started_at") for file in constituents
+                    if type(file.get("download_started_at")) in {int, float}
+                    and math.isfinite(file["download_started_at"])
+                ]
+                completed = [
+                    file.get("completed_at") for file in constituents
+                    if type(file.get("completed_at")) in {int, float}
+                    and math.isfinite(file["completed_at"])
+                ]
+                if starts:
+                    item["download_started_at"] = min(starts)
+                if completed:
+                    item["completed_at"] = max(completed)
             else:
                 item = enrich_record(row)
             items.append(item)

@@ -2249,7 +2249,13 @@ return (_ctx, _cache) => {
                       ]),
                       _createElementVNode$1("strong", _hoisted_34$1, _toDisplayString$1(row.title), 1),
                       _createElementVNode$1("div", _hoisted_35$1, [
-                        _createElementVNode$1("span", null, "下载时间：" + _toDisplayString$1(timestamp(row.created)), 1),
+                        _createElementVNode$1("span", null, "申请时间：" + _toDisplayString$1(timestamp(row.created)), 1),
+                        (row.download_started_at)
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_36$1, "下载开始：" + _toDisplayString$1(timestamp(row.download_started_at)), 1))
+                          : _createCommentVNode$1("", true),
+                        (row.completed_at)
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_36$1, "完成时间：" + _toDisplayString$1(timestamp(row.completed_at)), 1))
+                          : _createCommentVNode$1("", true),
                         _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                         _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
                         (_unref$1(requestMediaCategory)(row))

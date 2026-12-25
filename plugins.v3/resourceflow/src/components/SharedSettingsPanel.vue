@@ -451,7 +451,10 @@ defineExpose({ save, test, ready, busy, canTest, refresh: () => perform(() => lo
         </div>
         <strong class="shared-settings__torrent-title">{{ row.title }}</strong>
         <div class="shared-settings__meta shared-settings__claim-meta text-caption">
-          <span>下载时间：{{ timestamp(row.created) }}</span><span>最近更新：{{ timestamp(row.updated) }}</span>
+          <span>申请时间：{{ timestamp(row.created) }}</span>
+          <span v-if="row.download_started_at">下载开始：{{ timestamp(row.download_started_at) }}</span>
+          <span v-if="row.completed_at">完成时间：{{ timestamp(row.completed_at) }}</span>
+          <span>最近更新：{{ timestamp(row.updated) }}</span>
           <span>站点：{{ row.site_name || '-' }}</span>
           <span v-if="requestMediaCategory(row)">媒体类别：{{ requestMediaCategory(row) }}</span>
           <span v-if="requestPriorityLevels(row)">命中档位：{{ requestPriorityLevels(row) }}</span>
