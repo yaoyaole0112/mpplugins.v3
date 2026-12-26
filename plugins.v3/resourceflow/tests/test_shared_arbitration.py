@@ -1273,6 +1273,38 @@ class AdmissionTests(unittest.TestCase):
         self.downloader.delete_torrents.assert_not_called()
         self.assertEqual(self.entry()["phase"], "completed")
 
+    def test_slow_download_releases_when_only_companion_subtitle_is_extra_selected_file(self):
+        self.plugin._shared_slow_download_minutes = 1
+        self.add()
+        snapshot = [
+            {"index": 0, "name": "Show.S01E01.mkv", "size": 10, "progress": 0.4, "priority": 1},
+            {"index": 1, "name": "Show.S01E01.ass", "size": 1, "progress": 0.4, "priority": 1},
+        ]
+        self.observe_speed(100, files=snapshot)
+        owned = [{"tags": self.plugin._shared_tag(self.entry()), "state": "stalledDL", "downloaded": 0}]
+        self.downloader.get_torrents.side_effect = [(owned, None), ([], None)]
+        self.downloader.stop_torrents.return_value = True
+        self.downloader.delete_torrents.return_value = True
+        self.observe_speed(160, files=snapshot)
+        self.assertEqual(self.entry()["phase"], "released")
+        self.downloader.delete_torrents.assert_called_once_with(ids="a" * 40, delete_file=False)
+
+    def test_low_speed_observation_runs_before_unapproved_video_selection_check(self):
+        self.plugin._shared_slow_download_minutes = 1
+        self.add()
+        snapshot = [
+            {"index": 0, "name": "Show.S01E01.mkv", "size": 10, "progress": 0.4, "priority": 1},
+            {"index": 1, "name": "Show.S01E02.mkv", "size": 10, "progress": 0.4, "priority": 1},
+        ]
+        with self.assertRaisesRegex(SharedError, "未经批准"):
+            self.observe_speed(100, files=snapshot)
+        self.downloader.stop_torrents.return_value = True
+        with self.assertRaisesRegex(SharedError, "未经批准"):
+            self.observe_speed(160, files=snapshot)
+        self.assertEqual(self.entry()["phase"], "slow_cancel_pending")
+        self.downloader.stop_torrents.assert_called_once_with("a" * 40)
+        self.downloader.delete_torrents.assert_not_called()
+
     def test_slow_download_keeps_claims_when_task_removal_is_not_confirmed(self):
         self.plugin._shared_slow_download_minutes = 1
         self.add()

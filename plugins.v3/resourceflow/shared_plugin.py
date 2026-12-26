@@ -50,6 +50,13 @@ QB_FILE_WAIT_MESSAGE = "QB 文件清单暂不可用，选集核验后自动启�
 QB_SPEED_OBSERVATION_MAX_GAP = 180
 QB_SPEED_ACTIVE_TIME_TOLERANCE = 2
 QB_SPEED_OBSERVATION_STATES = {"downloading", "stalleddl", "forceddl"}
+COMPANION_SUBTITLE_EXTENSIONS = {
+    ".ass", ".idx", ".scc", ".smi", ".srt", ".ssa", ".sub", ".sup", ".vtt",
+}
+VIDEO_FILE_EXTENSIONS = {
+    ".avi", ".flv", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg",
+    ".ts", ".webm", ".wmv",
+}
 SHARED_AUDIT_INTERVAL = 600
 SHARED_AUDIT_RETRY_DELAY = 60
 SHARED_AUDIT_BATCH_SIZE = 100
@@ -88,6 +95,27 @@ def is_priority_filter_reason(reason):
         or reason.startswith(PRIORITY_FILTER_REASON_PREFIXES)
         or (reason.startswith("同集已有 P") and reason.endswith("未达到更高优先级"))
     )
+
+
+def is_companion_subtitle(path, approved_paths):
+    subtitle = Path(str(path or "").replace("\\", "/"))
+    if subtitle.suffix.casefold() not in COMPANION_SUBTITLE_EXTENSIONS:
+        return False
+    subtitle_parent = str(subtitle.parent).casefold()
+    subtitle_stem = subtitle.stem.casefold()
+    for approved_path in approved_paths:
+        video = Path(str(approved_path or "").replace("\\", "/"))
+        if video.suffix.casefold() not in VIDEO_FILE_EXTENSIONS:
+            continue
+        video_stem = video.stem.casefold()
+        if subtitle_parent != str(video.parent).casefold():
+            continue
+        if subtitle_stem == video_stem:
+            return True
+        separator = subtitle_stem[len(video_stem):len(video_stem) + 1]
+        if subtitle_stem.startswith(video_stem) and separator in {".", "_", "-", " "}:
+            return True
+    return False
 
 
 class SharedResourceMixin:
@@ -2860,6 +2888,18 @@ class SharedResourceMixin:
                 raise SharedError(message)
             entry["selection_pending"] = False
             self._shared_phase(entry, "awaiting_start", qb_file_list_pending=False, error="")
+        if kind == "qbittorrent" and entry["phase"] == "queued":
+            reason = self._shared_slow_download_reason(entry, torrents[0])
+            if reason:
+                self._shared_phase(entry, "slow_cancel_pending", slow_cancel_at=time.time(),
+                                   slow_cancel_reason=reason, error=f"{reason}；等待确认任务移除")
+                self._cancel_slow_download(entry, downloader, approved)
+                return
+        if entry["phase"] == "slow_cancel_pending":
+            if kind != "qbittorrent":
+                raise SharedError("低速任务下载器类型已变更；继续保留占位")
+            self._cancel_slow_download(entry, downloader, approved)
+            return
         if self._shared_check_approved_files(entry, downloader, kind, approved):
             return
         if entry["phase"] == "awaiting_start":
@@ -2873,26 +2913,16 @@ class SharedResourceMixin:
             # Retry an idempotent start receipt if the coordinator was unavailable
             # just after the high-tier torrent started.
             self._notify_priority_upgrade(entry, "started")
-        if entry["phase"] == "slow_cancel_pending":
-            if kind != "qbittorrent":
-                raise SharedError("低速任务下载器类型已变更；继续保留占位")
-            self._cancel_slow_download(entry, downloader, approved)
-            return
-        if kind == "qbittorrent" and entry["phase"] == "queued":
-            reason = self._shared_slow_download_reason(entry, torrents[0])
-            if reason:
-                self._shared_phase(entry, "slow_cancel_pending", slow_cancel_at=time.time(),
-                                   slow_cancel_reason=reason, error=f"{reason}；等待确认任务移除")
-                self._cancel_slow_download(entry, downloader, approved)
-                return
         self._shared_phase(entry, "queued", error="")
 
     def _shared_check_approved_files(self, entry, downloader, kind, approved):
         snapshot = download_files(downloader.get_files(entry["hash"]), kind)
         if not snapshot:
             raise SharedError("无法核验实际文件选择，保留共享占位")
+        approved_paths = [row["path"] for row in approved]
         extra = [item for item in snapshot if item["wanted"]
-                 and not any(paths_agree(item["path"], row["path"]) for row in approved)]
+                 and not any(paths_agree(item["path"], path) for path in approved_paths)
+                 and not is_companion_subtitle(item["path"], approved_paths)]
         if extra:
             raise SharedError("存在未经批准的已选文件，保留占位等待核验")
         completed = []
