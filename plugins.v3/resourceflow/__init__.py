@@ -302,7 +302,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.43"
+    plugin_version = "1.1.44"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -2047,10 +2047,26 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     with self._task_scope(task.id):
                         search_context = self._prepare_brush_search(task, report)
                     if search_context:
-                        self._run_brush_fair(task, report, search_context)
+                        queue_started = time.perf_counter()
+                        with self._brush_processing_scope():
+                            report["global_queue_seconds"] = round(
+                                time.perf_counter() - queue_started, 3
+                            )
+                            if report["global_queue_seconds"] >= 0.1:
+                                logger.info(
+                                    f"刷流任务 [{task.name}] 全局处理队列等待 "
+                                    f"{report['global_queue_seconds']:.3f}s 后开始"
+                                )
+                            with self._task_scope(task.id):
+                                self._run_brush(
+                                    task,
+                                    report,
+                                    site=search_context["site"],
+                                    torrents=search_context["torrents"],
+                                    policy_synced=search_context["policy_synced"],
+                                )
                     report["success"] = report.get("result") not in {
                         "downloader_unavailable", "site_missing", "shared_approval_disabled",
-                        "task_changed",
                     }
                 except Exception as err:
                     report.update({"success": False, "error": str(err)})
@@ -2087,80 +2103,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if task_lock.locked():
                 task_lock.release()
             raise
-
-    def _run_brush_fair(self, task: BrushTaskConfig, report: dict, search_context: dict) -> None:
-        """Process newest candidates one at a time so sites share the global turn fairly."""
-        torrents = sorted(
-            search_context.get("torrents") or [],
-            key=lambda item: item.pubdate or "",
-            reverse=True,
-        )
-        report["source_count"] = len(torrents)
-        candidates = torrents or [None]
-        processed_turns = 0
-        aggregate_fields = (
-            "subscription_excluded",
-            "blacklist_excluded",
-            "candidate_count",
-            "filtered_count",
-            "added_count",
-        )
-        queue_wait_total = 0.0
-        queue_wait_max = 0.0
-
-        for torrent in candidates:
-            turn_report = self._new_run_report("brush")
-            queue_started = time.perf_counter()
-            with self._brush_processing_scope():
-                processed_turns += 1
-                queue_wait = round(time.perf_counter() - queue_started, 3)
-                queue_wait_total += queue_wait
-                queue_wait_max = max(queue_wait_max, queue_wait)
-                turn_report["global_queue_seconds"] = queue_wait
-                with self._task_scope(task.id):
-                    if (
-                        not self.get_state()
-                        or not task.enabled
-                        or self._task_configs.get(task.id) is not task
-                    ):
-                        turn_report["result"] = "task_changed"
-                    else:
-                        self._run_brush(
-                            task,
-                            turn_report,
-                            site=search_context["site"],
-                            torrents=[torrent] if torrent is not None else [],
-                            policy_synced=search_context["policy_synced"],
-                        )
-
-            for field in aggregate_fields:
-                report[field] += turn_report.get(field, 0) or 0
-            report["reason_counts"].update(turn_report.get("reason_counts") or {})
-            report["added_titles"].extend(turn_report.get("added_titles") or [])
-            report["result"] = turn_report.get("result") or report.get("result")
-            if turn_report.get("site_ratio"):
-                report["site_ratio"] = turn_report["site_ratio"]
-            if turn_report.get("error"):
-                report["error"] = turn_report["error"]
-            if turn_report.get("result") in {
-                "downloader_unavailable",
-                "site_missing",
-                "shared_approval_disabled",
-                "task_changed",
-                "site_ratio_blocked",
-                "precondition_blocked",
-                "outside_active_time",
-            }:
-                break
-
-        report["global_queue_seconds"] = round(queue_wait_total, 3)
-        report["global_queue_max_seconds"] = round(queue_wait_max, 3)
-        report["global_queue_turns"] = processed_turns
-        if queue_wait_total >= 0.1:
-            logger.info(
-                f"刷流任务 [{task.name}] 全局处理队列共等待 {queue_wait_total:.3f}s，"
-                f"单次最长 {queue_wait_max:.3f}s，处理回合 {processed_turns}"
-            )
 
     @contextmanager
     def _brush_processing_scope(self) -> Iterator[None]:

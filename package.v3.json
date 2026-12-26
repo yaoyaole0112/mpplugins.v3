@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.43",
+    "version": "1.1.44",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.44": "恢复站点候选批次级全局处理：每站查询完成后整批进入一次筛选和写入流程，避免逐候选重复加载任务记录、重建索引及重算统计；保留有界站点查询并发和忙时合并补跑。",
       "v1.1.43": "候选按发布时间从新到旧逐条取得全局处理回合，站点之间在候选边界公平轮转，避免单站整批占用处理通道；保持现有筛选、去重、共享审批及下载确认顺序，记录队列累计/最长等待和处理回合数。",
       "v1.1.42": "统一本机下载申请与共享下载记录的本机下载方数据，已获批文件优先使用协调端权威规格和时间；同一申请内不同文件标题不再拆成重复记录；共享记录补充本机实际下载开始与完成时间，申请时间不再冒充下载时间。",
       "v1.1.41": "撤回 v1.1.39–v1.1.40 新增的完结整包自动下载与 ED2K 聚合信号；恢复此前单集筛选和下载行为，保留已有 MediaInfo 解析及优先级规则修复。",

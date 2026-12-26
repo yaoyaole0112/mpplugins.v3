@@ -67,6 +67,21 @@ class BrushSchedulingTests(unittest.TestCase):
         self.assertTrue(all("duration_seconds" in row for row in plugin.run_reports))
         self.assertFalse(plugin._task_locks[task.id].locked())
 
+    def test_site_candidates_are_processed_as_one_batch(self):
+        plugin, task = self.make_plugin()
+        torrents = [SimpleNamespace(title=f"candidate-{index}") for index in range(3)]
+        plugin._prepare_brush_search = lambda _task, _report: {
+            "site": SimpleNamespace(name="Example", domain="example.org"),
+            "torrents": torrents,
+            "policy_synced": False,
+        }
+        calls = []
+        plugin._run_brush = lambda _task, _report, **kwargs: calls.append(kwargs["torrents"])
+
+        plugin.brush(task.id)
+
+        self.assertEqual(calls, [torrents])
+
     def test_site_query_records_method_duration_and_result_count(self):
         plugin, task = self.make_plugin()
         plugin._task_context.task_id = task.id
@@ -143,62 +158,6 @@ class BrushSchedulingTests(unittest.TestCase):
         self.assertFalse(second.is_alive())
         self.assertEqual(entered, [1, 2])
         self.assertFalse(plugin._brush_lock.locked())
-
-    def test_candidate_turns_allow_waiting_site_to_run_between_candidates(self):
-        plugin, first_task = self.make_plugin()
-        second_task = BrushTaskConfig({"id": "task-2", "name": "second", "enabled": True})
-        plugin._task_configs[second_task.id] = second_task
-        plugin._task_locks[second_task.id] = threading.Lock()
-        first_entered = threading.Event()
-        release_first = threading.Event()
-        trace = []
-        trace_lock = threading.Lock()
-
-        def run_brush(task, _report, *, torrents, **_kwargs):
-            title = torrents[0].title
-            with trace_lock:
-                trace.append((task.id, title))
-                is_first_turn = len(trace) == 1
-            if is_first_turn:
-                first_entered.set()
-                self.assertTrue(release_first.wait(2))
-
-        plugin._run_brush = run_brush
-        first_context = {
-            "site": SimpleNamespace(name="first"),
-            "torrents": [SimpleNamespace(title=f"first-{index}", pubdate=str(index)) for index in (3, 2, 1)],
-            "policy_synced": False,
-        }
-        second_context = {
-            "site": SimpleNamespace(name="second"),
-            "torrents": [SimpleNamespace(title=f"second-{index}", pubdate=str(index)) for index in (3, 2, 1)],
-            "policy_synced": False,
-        }
-        first = threading.Thread(
-            target=plugin._run_brush_fair,
-            args=(first_task, plugin._new_run_report("brush"), first_context),
-        )
-        second = threading.Thread(
-            target=plugin._run_brush_fair,
-            args=(second_task, plugin._new_run_report("brush"), second_context),
-        )
-        first.start()
-        self.assertTrue(first_entered.wait(2))
-        second.start()
-        with plugin._brush_turn_condition:
-            deadline = time.monotonic() + 2
-            while plugin._brush_next_turn < 2 and time.monotonic() < deadline:
-                plugin._brush_turn_condition.wait(0.01)
-        release_first.set()
-        first.join(3)
-        second.join(3)
-
-        self.assertFalse(first.is_alive())
-        self.assertFalse(second.is_alive())
-        self.assertEqual(
-            [title for _task_id, title in trace],
-            ["first-3", "second-3", "first-2", "second-2", "first-1", "second-1"],
-        )
 
     def test_site_searches_are_bounded_and_report_queue_time(self):
         plugin, task = self.make_plugin()
