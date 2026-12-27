@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.49",
+    "version": "1.1.50",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.50": "优化刷流调度：候选处理按 90 秒有界时间片占用全局通道，剩余候选进入站点待补队列；下一轮搜索与待处理候选合并去重并优先处理最新资源。增加全局队列、处理耗时、待补候选数量等诊断指标，避免单站点长时间占用通道拖延其他站点。",
       "v1.1.49": "修复发布索引与插件版本不同步：统一市场索引、插件后端和前端版本，并触发正式 MoviePilot 插件包构建与发布。",
       "v1.1.48": "手动释放已获批申请时等待正在进行的共享核验，并允许旧申请在获批/添加中状态直接发起释放复核；只有下载器确认 Hash 不存在才释放占位。",
       "v1.1.47": "已获批 Hash 经下载器确认不存在后，复用原申请和批准文件清单自动重新添加一次；暂存种子受控保留，失败后释放占位，不因查询异常或 Hash 存在而重加。",

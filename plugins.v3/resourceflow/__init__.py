@@ -302,7 +302,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.49"
+    plugin_version = "1.1.50"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -324,6 +324,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     PRIORITY_DETAIL_QUALITY_FAILURE_TTL = 5 * 60
     PRIORITY_DETAIL_QUALITY_CACHE_MAX = 512
     PRIORITY_DETAIL_QUALITY_TIMEOUT = 6
+    BRUSH_PROCESSING_BUDGET_SECONDS = 90
+    BRUSH_PENDING_CANDIDATE_MAX = 512
 
     def init_plugin(self, config: dict = None) -> None:
         """初始化全局开关、任务配置、运行锁和历史数据迁移"""
@@ -346,6 +348,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._brush_pending_lock = threading.Lock()
         self._brush_pending: Set[str] = set()
         self._brush_pending_counts: Dict[str, int] = {}
+        self._brush_candidate_queue_lock = threading.RLock()
+        self._brush_candidate_queues: Dict[str, List[TorrentInfo]] = {}
         self._brush_lock = threading.Lock()
         self._brush_turn_condition = threading.Condition()
         self._brush_next_turn = 0
@@ -1207,6 +1211,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         with self._brush_pending_lock:
             self._brush_pending.discard(task_id)
             self._brush_pending_counts.pop(task_id, None)
+        queue_lock = getattr(self, "_brush_candidate_queue_lock", None)
+        if queue_lock:
+            with queue_lock:
+                self._brush_candidate_queues.pop(task_id, None)
         for data_name in self.TASK_DATA_NAMES:
             self.del_data(self._task_data_key(task_id, data_name))
         self._save_config()
@@ -1839,6 +1847,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         history = self._get_task_data(task_id, "runs") or []
         runtime = dict(self._runtime.get(task_id, {}))
         site_ratio = self._build_site_ratio_status(task, site_user_data_by_domain)
+        latest_run = history[0] if history else {}
         if not self.get_state():
             display_state = "disabled"
         elif not task.enabled:
@@ -1874,6 +1883,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "last_error": runtime.get("last_error"),
             "next_run_at": self._next_run_at(task, history),
             "last_run": history[0] if history else None,
+            "pending_candidate_count": len(self._peek_brush_candidate_queue(task_id)),
+            "last_global_queue_seconds": latest_run.get("global_queue_seconds"),
+            "last_global_processing_seconds": latest_run.get("global_processing_seconds"),
+            "last_deferred_candidate_count": latest_run.get("deferred_candidate_count", 0),
             "statistic": statistic,
             "seeding_size": self.__calculate_seeding_torrents_size(torrents),
             "site_ratio": site_ratio,
@@ -2039,6 +2052,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             while True:
                 report = self._new_run_report("brush")
                 report["rerun_index"] = rerun_count
+                pending_candidates = self._peek_brush_candidate_queue(task.id)
+                if pending_candidates:
+                    report["deferred_candidate_count"] = len(pending_candidates)
                 with self._brush_pending_lock:
                     report["coalesced_refresh_requests"] = self._brush_pending_counts.pop(task.id, 0)
                 self._set_runtime(task.id, state="running", operation="brush", last_error=None)
@@ -2046,8 +2062,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 try:
                     with self._task_scope(task.id):
                         search_context = self._prepare_brush_search(task, report)
+                        if search_context and pending_candidates:
+                            search_context["torrents"] = self._merge_brush_candidates(
+                                pending_candidates, search_context.get("torrents") or []
+                            )
                     if search_context:
                         queue_started = time.perf_counter()
+                        processing_started = time.perf_counter()
                         with self._brush_processing_scope():
                             report["global_queue_seconds"] = round(
                                 time.perf_counter() - queue_started, 3
@@ -2065,6 +2086,12 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                                     torrents=search_context["torrents"],
                                     policy_synced=search_context["policy_synced"],
                                 )
+                        report["global_processing_seconds"] = round(
+                            time.perf_counter() - processing_started, 3
+                        )
+                        if report.get("processing_budget_exhausted"):
+                            with self._brush_pending_lock:
+                                self._brush_pending.add(task.id)
                     report["success"] = report.get("result") not in {
                         "downloader_unavailable", "site_missing", "shared_approval_disabled",
                     }
@@ -2094,10 +2121,16 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         task_lock.release()
                         break
                 rerun_count += 1
-                logger.info(
-                    f"刷流任务 [{task.name}] 执行期间收到新的刷新请求，"
-                    f"合并后立即补查（第 {rerun_count} 次）"
-                )
+                if report.get("processing_budget_exhausted"):
+                    logger.info(
+                        f"刷流任务 [{task.name}] 当前候选处理时间片结束，"
+                        f"继续处理待补候选（第 {rerun_count} 次）"
+                    )
+                else:
+                    logger.info(
+                        f"刷流任务 [{task.name}] 执行期间收到新的刷新请求，"
+                        f"合并后立即补查（第 {rerun_count} 次）"
+                    )
         except Exception:
             # Keep the task lock recoverable if unexpected bookkeeping fails.
             if task_lock.locked():
@@ -2122,6 +2155,57 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             with self._brush_turn_condition:
                 self._brush_serving_turn += 1
                 self._brush_turn_condition.notify_all()
+
+    @staticmethod
+    def _brush_candidate_key(torrent: TorrentInfo) -> tuple:
+        return (
+            str(getattr(torrent, "page_url", "") or ""),
+            str(getattr(torrent, "enclosure", "") or ""),
+            str(getattr(torrent, "title", "") or ""),
+            str(getattr(torrent, "size", "") or ""),
+            str(getattr(torrent, "pubdate", "") or ""),
+        )
+
+    def _peek_brush_candidate_queue(self, task_id: str) -> List[TorrentInfo]:
+        lock = getattr(self, "_brush_candidate_queue_lock", None)
+        queues = getattr(self, "_brush_candidate_queues", {})
+        if not lock:
+            return list(queues.get(task_id) or [])
+        with lock:
+            return list(queues.get(task_id) or [])
+
+    def _set_brush_candidate_queue(
+        self,
+        task_id: str,
+        candidates: Optional[List[TorrentInfo]],
+    ) -> None:
+        lock = getattr(self, "_brush_candidate_queue_lock", None)
+        if lock is None:
+            self._brush_candidate_queue_lock = threading.RLock()
+            lock = self._brush_candidate_queue_lock
+        queues = getattr(self, "_brush_candidate_queues", None)
+        if queues is None:
+            self._brush_candidate_queues = {}
+            queues = self._brush_candidate_queues
+        with lock:
+            rows = list(candidates or [])[: self.BRUSH_PENDING_CANDIDATE_MAX]
+            if rows:
+                queues[task_id] = rows
+            else:
+                queues.pop(task_id, None)
+
+    def _merge_brush_candidates(
+        self,
+        pending: List[TorrentInfo],
+        fresh: List[TorrentInfo],
+    ) -> List[TorrentInfo]:
+        """Merge deferred and fresh site results without losing new candidates."""
+        merged: Dict[tuple, TorrentInfo] = {}
+        for torrent in list(pending or []) + list(fresh or []):
+            if not isinstance(torrent, TorrentInfo):
+                continue
+            merged[self._brush_candidate_key(torrent)] = torrent
+        return list(merged.values())
 
     def _prepare_brush_search(self, task: BrushTaskConfig, report: dict) -> Optional[dict]:
         """Do cheap run guards and fetch the site list before taking the global lock."""
@@ -2239,7 +2323,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return
         all_torrent_tasks = self._load_all_torrent_tasks()
         subscribe_titles = self.__get_subscribe_titles()
-        self.__brush_site_torrents(
+        deferred_candidates = self.__brush_site_torrents(
             site=site,
             torrent_tasks=torrent_tasks,
             all_torrent_tasks=all_torrent_tasks,
@@ -2248,6 +2332,14 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             global_seeding_size=global_seeding_size,
             torrents=torrents,
         )
+        if not (
+            report.get("result") == "precondition_blocked"
+            and not deferred_candidates
+            and self._peek_brush_candidate_queue(task.id)
+        ):
+            self._set_brush_candidate_queue(task.id, deferred_candidates)
+        if deferred_candidates:
+            report["deferred_candidate_count"] = len(deferred_candidates)
         self._save_current_task_data("torrents", torrent_tasks)
         self._recalculate_statistics(task.id)
 
@@ -2283,7 +2375,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         report: dict,
         global_seeding_size: float,
         torrents: Optional[List[TorrentInfo]] = None,
-    ) -> None:
+    ) -> List[TorrentInfo]:
         """获取当前任务站点候选并逐项执行保留的选种规则"""
         task = self._get_task_config()
         if torrents is None:
@@ -2321,7 +2413,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             )
         if not torrents:
             report["result"] = "no_candidates"
-            return
+            return []
         report["source_count"] = len(torrents)
         if task.except_subscribe:
             before_count = len(torrents)
@@ -2337,15 +2429,36 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if transfer_patterns is None:
             report["reason_counts"]["MoviePilot 文件整理屏蔽词不可用"] += 1
             report["result"] = "precondition_blocked"
-            return
+            return []
         blacklist_history_cache = {}
         type_cache = {}
         duplicate_index = self._build_brush_duplicate_index(all_torrent_tasks)
-        for torrent in torrents:
+        processing_started = time.perf_counter()
+        deferred_candidates: List[TorrentInfo] = []
+        for index, torrent in enumerate(torrents):
+            if (
+                index > 0
+                and time.perf_counter() - processing_started >= self.BRUSH_PROCESSING_BUDGET_SECONDS
+            ):
+                deferred_candidates = list(torrents[index:])
+                report["processing_budget_exhausted"] = True
+                report["processing_budget_seconds"] = round(
+                    time.perf_counter() - processing_started, 3
+                )
+                report["deferred_candidate_count"] = len(deferred_candidates)
+                logger.info(
+                    f"刷流任务 [{task.name}] 候选处理达到单轮预算 "
+                    f"{self.BRUSH_PROCESSING_BUDGET_SECONDS}s，"
+                    f"剩余 {len(deferred_candidates)} 条转入待补队列"
+                )
+                break
+            report["processed_candidate_count"] = report.get("processed_candidate_count", 0) + 1
             passed, reason = self.__evaluate_pre_conditions_for_brush(include_network_conditions=False)
             if not passed:
                 report["reason_counts"][reason] += 1
                 report["result"] = "precondition_blocked"
+                deferred_candidates = list(torrents[index:])
+                report["deferred_candidate_count"] = len(deferred_candidates)
                 break
             passed, reason = self.__evaluate_size_condition_for_brush(
                 seeding_size,
@@ -2425,7 +2538,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             logger.info(f"刷流任务 [{task.name}] 新增种子：{torrent.title}|{torrent.description}")
             self.__send_add_message(torrent)
         report["filtered_count"] = max(report["candidate_count"] - report["added_count"], 0)
-        report["result"] = "completed"
+        report["result"] = "deferred" if deferred_candidates else "completed"
+        return deferred_candidates
 
     @staticmethod
     def _mp_transfer_exclude_patterns() -> Optional[tuple[re.Pattern, ...]]:
