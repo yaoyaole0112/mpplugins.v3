@@ -989,21 +989,26 @@ class AdmissionTests(unittest.TestCase):
         with patch("resourceflow.shared_plugin.DownloaderHelper", return_value=helper):
             self.plugin._reconcile_shared_entry(self.entry())
 
-    def test_uncertain_add_keeps_reservation_after_repeated_absence_checks(self):
+    def test_unstarted_approved_claim_is_automatically_released_after_absence_confirmation(self):
         self.plugin._add_local_prechecked_torrent.side_effect = lambda *args: None
         self.add()
         self.reconcile()
         self.assertEqual(self.entry()["phase"], "uncertain")
         self.entry()["created"] = time.time() - 400
         self.reconcile()
-        self.assertEqual(self.entry()["phase"], "uncertain")
-        self.reconcile()
-        self.assertEqual(self.entry()["phase"], "uncertain")
+        self.assertEqual(self.entry()["phase"], "released")
+        self.assertIn("自动释放", self.entry()["release_reason"])
         self.assertEqual(self.entry()["approved"], {file_row()["id"]: "b" * 32})
-        self.assertFalse(any(
-            call.args[1].get("confirmed_absent")
-            for call in self.plugin._shared_exchange.call_args_list
-        ))
+        self.assertTrue(any(call.args[1].get("confirmed_absent")
+                            for call in self.plugin._shared_exchange.call_args_list))
+
+    def test_approved_but_never_added_claim_releases_immediately_after_successful_absence_check(self):
+        self.add()
+        entry = self.entry()
+        entry["attempted_add"] = False
+        self.reconcile()
+        self.assertEqual(entry["phase"], "released")
+        self.assertIn("自动释放", entry["release_reason"])
 
     def test_manual_release_requires_a_fresh_successful_absence_check(self):
         self.add()

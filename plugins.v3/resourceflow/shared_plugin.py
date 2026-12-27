@@ -2820,6 +2820,9 @@ class SharedResourceMixin:
                 return
             if entry.get("attempted_add") and time.time() - entry["created"] < 300:
                 return
+            if entry.get("approved"):
+                self._release_missing_unstarted_download(entry)
+                return
             entry["absent_checks"] = entry.get("absent_checks", 0) + 1
             self._shared_phase(
                 entry,
@@ -2971,6 +2974,21 @@ class SharedResourceMixin:
         self._shared_phase(entry, "released", release_reason=reason,
                            error=f"{reason}；下载任务已移除但数据保留，未完成文件占位已释放")
         self._queue_released_brush_retry(entry)
+
+    def _release_missing_unstarted_download(self, entry):
+        """Release approved claims when a successful downloader query confirms no task exists."""
+        remaining = [claim for file_id, claim in entry.get("approved", {}).items()
+                     if file_id not in entry.get("done", [])]
+        if remaining:
+            self._shared_update(entry, [{"claim": claim, "state": "released"} for claim in remaining],
+                                absent=True)
+            self._shared_cache_sync_failed = True
+            self._shared_cache_next_sync = 0
+            self._shared_cache_activity = time.time()
+        self._resume_priority_lowers(entry)
+        reason = "申请已获批但下载器未确认加入；成功核验未找到该 Hash，未完成占位已自动释放"
+        self._shared_phase(entry, "released", release_reason=reason, error=reason)
+        logger.info(f"共享审批自动释放未入队申请 {entry.get('title', '')}：{reason}")
 
     def _retire_released_brush_record(self, entry):
         task_id, torrent_hash = entry.get("task_id"), entry.get("hash")
