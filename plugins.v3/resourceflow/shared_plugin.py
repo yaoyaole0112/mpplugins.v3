@@ -2199,6 +2199,19 @@ class SharedResourceMixin:
                          "downloader": task.downloader, "hash": expected_hash,
                          "files": candidates, "phase": "requesting", "updated": time.time(),
                          "created": time.time(), "attempted_add": False}
+                # Keep a short-lived, permission-restricted copy of the original
+                # torrent so an approved request can recover from a transient
+                # downloader add failure without submitting a second reservation.
+                if pending_source:
+                    try:
+                        source_id = self._persist_pending_source(pending_source)
+                    except Exception as error:
+                        source_id = None
+                        logger.info(
+                            f"共享审批暂存种子失败 {title}：{type(error).__name__}"
+                        )
+                    if source_id:
+                        entry["source_id"] = source_id
                 self._shared_claims[request_id] = entry
                 self._save_shared()
                 reply = self._exchange_shared_reservation(entry)
@@ -2821,6 +2834,9 @@ class SharedResourceMixin:
             if entry.get("attempted_add") and time.time() - entry["created"] < 300:
                 return
             if entry.get("approved"):
+                if not entry.get("readd_attempted"):
+                    self._retry_missing_approved_download(entry, downloader, service)
+                    return
                 self._release_missing_unstarted_download(entry)
                 return
             entry["absent_checks"] = entry.get("absent_checks", 0) + 1
@@ -2917,6 +2933,77 @@ class SharedResourceMixin:
             # just after the high-tier torrent started.
             self._notify_priority_upgrade(entry, "started")
         self._shared_phase(entry, "queued", error="")
+
+    def _retry_missing_approved_download(self, entry, downloader, service):
+        """Re-add one approved torrent after a confirmed downloader absence.
+
+        The original reservation and approved file set are reused. This is a
+        single recovery attempt, so a persistent add failure falls back to the
+        normal release path on the next reconciliation.
+        """
+        entry["readd_attempted"] = True
+        source_id = entry.get("source_id")
+        source = (getattr(self, "_identity_pending_sources", {}) or {}).get(source_id)
+        source_path = self._pending_source_file(source_id)
+        task = getattr(self, "_task_configs", {}).get(entry.get("task_id"))
+        if (not source or not source_path or not source_path.is_file()
+                or source_path.is_symlink() or not task
+                or not self._shared_task_ready(task, entry["hash"])):
+            self._shared_phase(
+                entry,
+                "uncertain",
+                error="下载器未找到已获批 Hash，自动补加所需的种子暂存或任务配置不可用；"
+                      "将于下次核验释放未完成占位",
+            )
+            return False
+        try:
+            content = source_path.read_bytes()
+            if TorrentHelper.get_torrent_hash(content) != str(entry["hash"]).lower():
+                raise ValueError("暂存种子 Hash 校验失败")
+            approved = [
+                row for row in entry.get("files", [])
+                if row.get("id") in entry.get("approved", {})
+            ]
+            paths = {row["path"] for row in approved}
+            if not paths:
+                raise ValueError("共享审批没有可恢复的已批准文件")
+            selection = {
+                "accepted": paths,
+                "hold_paused": True,
+                "shared_request_id": entry["request_id"],
+            }
+            self._shared_phase(entry, "adding", error="下载器未找到 Hash，正在自动重新添加")
+            result = self._add_local_prechecked_torrent(
+                content, None, task, downloader, service, entry["hash"],
+                selection, entry.get("title") or source.get("title") or "",
+            )
+            if not result:
+                raise ValueError("下载器未确认重新添加")
+            entry["selection_pending"] = bool(selection.get("selection_pending"))
+            self._shared_phase(
+                entry,
+                "awaiting_start",
+                qb_file_list_pending=bool(selection.get("qb_file_list_unavailable")),
+                error="已自动重新添加，等待下载器确认文件清单",
+            )
+            if not entry.get("selection_pending"):
+                self._start_shared_download(entry, task, downloader)
+            logger.info(
+                f"共享审批自动重新添加 {entry.get('title', '')}："
+                f"Hash {entry.get('hash')}；使用原申请 {entry.get('request_id')}"
+            )
+            return True
+        except Exception as error:
+            self._shared_phase(
+                entry,
+                "uncertain",
+                error=f"自动重新添加失败：{str(error)[:180]}；将于下次核验释放未完成占位",
+            )
+            logger.warning(
+                f"共享审批自动重新添加失败 {entry.get('title', '')}："
+                f"{type(error).__name__}"
+            )
+            return False
 
     def _shared_check_approved_files(self, entry, downloader, kind, approved):
         snapshot = download_files(downloader.get_files(entry["hash"]), kind)

@@ -302,7 +302,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.46"
+    plugin_version = "1.1.47"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -4697,6 +4697,13 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             row.get("source_id") for row in getattr(self, "_identity_pending", {}).values()
             if isinstance(row, dict) and row.get("source_id")
         }
+        referenced.update(
+            row.get("source_id")
+            for row in getattr(self, "_shared_claims", {}).values()
+            if isinstance(row, dict)
+            and row.get("source_id")
+            and row.get("phase") not in {"released", "completed", "rejected"}
+        )
         changed = False
         for source_id, row in list(sources.items()):
             if row.get("expires_at", 0) > now and source_id in referenced:
