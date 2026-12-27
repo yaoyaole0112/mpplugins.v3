@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.36"
+    plugin_version = "1.22.37"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -564,7 +564,6 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     def get_state(self) -> bool:
         return self._enabled
 
-    @eventmanager.register(EventType.TransferComplete)
     def on_local_upload_transfer(self, event):
         self._on_local_upload_transfer(event)
 
@@ -3297,3 +3296,28 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             field("VTextField", "orphan_telegram_forward_delay", "孤本延迟转发秒数", type="number", min=0, max=86400, hint="孤本转存独立等待时间；不影响常规ED2K链接转发。0表示不额外延迟。", persistent_hint=True),
             field("VSwitch", "onlyonce", "保存后立即扫描一次"),
         ]}], {"enabled": False, "movie_series_parallel": self._movie_series_parallel, "folder": "", "recursive": True, "include_subdirectories": self._recursive if self._recursive == self._cloud_recursive else None, "monitor_enabled": True, "scan_enabled": False, "output_enabled": True, "output": "", "extensions": "", "min_age": 60, "min_file_size": "", "min_file_size_gb": minimum_gb_value(self._min_file_size), "retry_limit": self._retry_limit, "local_delete_source": False, "local_upload_delete_source": False, "local_upload_delete_cloud_copy": False, "cloud_delete_source": False, "delete_small_files": False, "cloud_delete_enabled": False, "telegram_enabled": False, "telegram_aggregate": False, "telegram_aggregate_window": 600, "telegram_forward_delay": self._telegram_forward_delay, "orphan_telegram_forward_delay": self._orphan_telegram_forward_delay, "telegram_mode": "user", "telegram_chat_id": "", "telegram_thread_id": "", "ordinary_upload_telegram_enabled": False, "instant_upload_telegram_enabled": False, "ordinary_upload_telegram_targets": "", "ordinary_upload_telegram_thread_id": "", "cron": DEFAULT_CRON, "onlyonce": False, "cloud_enabled": False, "cloud_scan_enabled": False, "cloud_storage": "115网盘Plus", "cloud_folder": "", "cloud_recursive": True, "cloud_cron": DEFAULT_CRON, "cloud_read_timeout": 300, "cloud_monitor_enabled": False, "cloud_life_source": "shared", "local_upload_enabled": False, "local_upload_mode": "mp", "local_upload_folder": "", "local_upload_target": "", "local_upload_rate": self._local_upload_rate}
+
+
+def _running_ed2k_instances():
+    try:
+        from app.runtime.extensions.plugin.manager import PluginManager
+    except ImportError:
+        return ()
+    manager = PluginManager.get_existing_instance()
+    if not manager:
+        return ()
+    return tuple(
+        plugin for plugin in manager.running_plugins.values()
+        if type(plugin).__name__ == "Ed2kFolderWatcher"
+    )
+
+
+@eventmanager.register(EventType.TransferComplete)
+def _dispatch_transfer_complete(event):
+    for plugin in _running_ed2k_instances():
+        try:
+            plugin.on_local_upload_transfer(event)
+        except Exception as failure:
+            logger.exception(
+                f"自动生成ED2K链接：插件实例 {plugin.get_name()} 处理MP上传回执失败：{failure}"
+            )

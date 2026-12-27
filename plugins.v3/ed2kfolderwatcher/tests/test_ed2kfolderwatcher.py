@@ -129,6 +129,41 @@ class Ed2kTests(unittest.TestCase):
             self.plugin.scan()
         self.assertEqual(self.plugin._pending, {})
 
+    def test_transfer_complete_is_dispatched_to_each_running_plugin_instance(self):
+        clone = self.module.Ed2kFolderWatcher()
+        self.plugin.on_local_upload_transfer = Mock()
+        clone.on_local_upload_transfer = Mock()
+        event = object()
+
+        with patch.object(self.module, "_running_ed2k_instances", return_value=(self.plugin, clone)):
+            self.module._dispatch_transfer_complete(event)
+
+        self.plugin.on_local_upload_transfer.assert_called_once_with(event)
+        clone.on_local_upload_transfer.assert_called_once_with(event)
+
+    def test_running_instances_include_same_named_class_from_clone_module(self):
+        clone_class = type("Ed2kFolderWatcher", (), {})
+        clone = clone_class()
+        other = object()
+        manager = types.SimpleNamespace(running_plugins={
+            "main": self.plugin,
+            "clone": clone,
+            "other": other,
+        })
+
+        with patch.dict(
+            sys.modules,
+            {"app.runtime": types.ModuleType("app.runtime"),
+             "app.runtime.extensions": types.ModuleType("app.runtime.extensions"),
+             "app.runtime.extensions.plugin": types.ModuleType("app.runtime.extensions.plugin"),
+             "app.runtime.extensions.plugin.manager": types.SimpleNamespace(
+                 PluginManager=types.SimpleNamespace(get_existing_instance=lambda: manager)
+             )},
+        ):
+            instances = self.module._running_ed2k_instances()
+
+        self.assertEqual(instances, (self.plugin, clone))
+
     def test_atomic_write_retries_stale_file_handle(self):
         target = self.root / "data" / "records.json"
         original_replace = self.module.os.replace
