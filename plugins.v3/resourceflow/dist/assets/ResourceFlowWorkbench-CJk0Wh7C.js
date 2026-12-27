@@ -1477,10 +1477,11 @@ const _hoisted_34$1 = { class: "shared-settings__torrent-title" };
 const _hoisted_35$1 = { class: "shared-settings__meta shared-settings__claim-meta text-caption" };
 const _hoisted_36$1 = { key: 0 };
 const _hoisted_37$1 = { key: 1 };
-const _hoisted_38$1 = { class: "shared-settings__claim-owner" };
-const _hoisted_39$1 = { class: "shared-settings__ids" };
-const _hoisted_40$1 = { class: "shared-settings__id text-caption" };
-const _hoisted_41$1 = {
+const _hoisted_38$1 = { key: 2 };
+const _hoisted_39$1 = { class: "shared-settings__claim-owner" };
+const _hoisted_40$1 = { class: "shared-settings__ids" };
+const _hoisted_41$1 = { class: "shared-settings__id text-caption" };
+const _hoisted_42$1 = {
   key: 0,
   class: "shared-settings__id text-caption"
 };
@@ -2253,23 +2254,19 @@ return (_ctx, _cache) => {
                         (row.download_started_at)
                           ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_36$1, "下载开始：" + _toDisplayString$1(timestamp(row.download_started_at)), 1))
                           : _createCommentVNode$1("", true),
-                        (row.completed_at)
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_36$1, "完成时间：" + _toDisplayString$1(timestamp(row.completed_at)), 1))
-                          : _createCommentVNode$1("", true),
-                        _createElementVNode$1("span", null, "最近更新：" + _toDisplayString$1(timestamp(row.updated)), 1),
                         _createElementVNode$1("span", null, "站点：" + _toDisplayString$1(row.site_name || '-'), 1),
                         (_unref$1(requestMediaCategory)(row))
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_36$1, "媒体类别：" + _toDisplayString$1(_unref$1(requestMediaCategory)(row)), 1))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_37$1, "媒体类别：" + _toDisplayString$1(_unref$1(requestMediaCategory)(row)), 1))
                           : _createCommentVNode$1("", true),
                         (_unref$1(requestPriorityLevels)(row))
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_37$1, "命中档位：" + _toDisplayString$1(_unref$1(requestPriorityLevels)(row)), 1))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_38$1, "命中档位：" + _toDisplayString$1(_unref$1(requestPriorityLevels)(row)), 1))
                           : _createCommentVNode$1("", true),
-                        _createElementVNode$1("span", _hoisted_38$1, "下载方：" + _toDisplayString$1(sharedRecordOwner(row)), 1)
+                        _createElementVNode$1("span", _hoisted_39$1, "下载方：" + _toDisplayString$1(sharedRecordOwner(row)), 1)
                       ]),
-                      _createElementVNode$1("div", _hoisted_39$1, [
-                        _createElementVNode$1("span", _hoisted_40$1, "占位编号：" + _toDisplayString$1(sharedRecordIds(row)), 1),
+                      _createElementVNode$1("div", _hoisted_40$1, [
+                        _createElementVNode$1("span", _hoisted_41$1, "占位编号：" + _toDisplayString$1(sharedRecordIds(row)), 1),
                         (row.request_id)
-                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_41$1, "关联申请：" + _toDisplayString$1(row.request_id), 1))
+                          ? (_openBlock$1(), _createElementBlock$1("span", _hoisted_42$1, "关联申请：" + _toDisplayString$1(row.request_id), 1))
                           : _createCommentVNode$1("", true)
                       ])
                     ]))
@@ -2293,7 +2290,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-e3b42968"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-800c90fb"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 
