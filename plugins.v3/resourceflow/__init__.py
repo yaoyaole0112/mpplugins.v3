@@ -302,7 +302,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.50"
+    plugin_version = "1.1.51"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -324,7 +324,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     PRIORITY_DETAIL_QUALITY_FAILURE_TTL = 5 * 60
     PRIORITY_DETAIL_QUALITY_CACHE_MAX = 512
     PRIORITY_DETAIL_QUALITY_TIMEOUT = 6
-    BRUSH_PROCESSING_BUDGET_SECONDS = 90
+    BRUSH_PROCESSING_BUDGET_SECONDS = 30
+    BRUSH_CANDIDATE_CONCURRENCY = 3
+    BRUSH_CANDIDATE_SLOT_TIMEOUT_SECONDS = 8
+    BRUSH_CANDIDATE_CLAIM_TTL_SECONDS = 10 * 60
     BRUSH_PENDING_CANDIDATE_MAX = 512
 
     def init_plugin(self, config: dict = None) -> None:
@@ -350,6 +353,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._brush_pending_counts: Dict[str, int] = {}
         self._brush_candidate_queue_lock = threading.RLock()
         self._brush_candidate_queues: Dict[str, List[TorrentInfo]] = {}
+        self._brush_candidate_claim_lock = threading.RLock()
+        self._brush_candidate_claims: Dict[str, float] = {}
+        self._brush_candidate_slots = threading.BoundedSemaphore(
+            value=self.BRUSH_CANDIDATE_CONCURRENCY
+        )
         self._brush_lock = threading.Lock()
         self._brush_turn_condition = threading.Condition()
         self._brush_next_turn = 0
@@ -2067,28 +2075,26 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                                 pending_candidates, search_context.get("torrents") or []
                             )
                     if search_context:
-                        queue_started = time.perf_counter()
                         processing_started = time.perf_counter()
-                        with self._brush_processing_scope():
-                            report["global_queue_seconds"] = round(
-                                time.perf_counter() - queue_started, 3
+                        with self._task_scope(task.id):
+                            self._run_brush(
+                                task,
+                                report,
+                                site=search_context["site"],
+                                torrents=search_context["torrents"],
+                                policy_synced=search_context["policy_synced"],
                             )
-                            if report["global_queue_seconds"] >= 0.1:
-                                logger.info(
-                                    f"刷流任务 [{task.name}] 全局处理队列等待 "
-                                    f"{report['global_queue_seconds']:.3f}s 后开始"
-                                )
-                            with self._task_scope(task.id):
-                                self._run_brush(
-                                    task,
-                                    report,
-                                    site=search_context["site"],
-                                    torrents=search_context["torrents"],
-                                    policy_synced=search_context["policy_synced"],
-                                )
                         report["global_processing_seconds"] = round(
                             time.perf_counter() - processing_started, 3
                         )
+                        report["global_queue_seconds"] = round(
+                            report.get("candidate_queue_seconds", 0.0), 3
+                        )
+                        if report["global_queue_seconds"] >= 0.1:
+                            logger.info(
+                                f"刷流任务 [{task.name}] 候选并发槽等待 "
+                                f"{report['global_queue_seconds']:.3f}s 后完成本轮"
+                            )
                         if report.get("processing_budget_exhausted"):
                             with self._brush_pending_lock:
                                 self._brush_pending.add(task.id)
@@ -2165,6 +2171,39 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             str(getattr(torrent, "size", "") or ""),
             str(getattr(torrent, "pubdate", "") or ""),
         )
+
+    @staticmethod
+    def _brush_candidate_claim_key(torrent: TorrentInfo) -> str:
+        """Return a short-lived identity key that prevents concurrent duplicate work."""
+        title = re.sub(r"\s+", " ", str(getattr(torrent, "title", "") or "")).strip().casefold()
+        if title:
+            return f"title:{title}"
+        site = str(getattr(torrent, "site_name", "") or "").strip().casefold()
+        page = str(getattr(torrent, "page_url", "") or "").strip()
+        enclosure = str(getattr(torrent, "enclosure", "") or "").strip()
+        return f"page:{site}:{page or enclosure}"
+
+    def _claim_brush_candidate(self, torrent: TorrentInfo) -> Optional[str]:
+        """Claim a candidate briefly so concurrent tasks do not evaluate the same release."""
+        key = self._brush_candidate_claim_key(torrent)
+        now = time.monotonic()
+        with self._brush_candidate_claim_lock:
+            expired = [
+                item for item, claimed_at in self._brush_candidate_claims.items()
+                if now - claimed_at >= self.BRUSH_CANDIDATE_CLAIM_TTL_SECONDS
+            ]
+            for item in expired:
+                self._brush_candidate_claims.pop(item, None)
+            if key in self._brush_candidate_claims:
+                return None
+            self._brush_candidate_claims[key] = now
+        return key
+
+    def _release_brush_candidate(self, key: Optional[str]) -> None:
+        if not key:
+            return
+        with self._brush_candidate_claim_lock:
+            self._brush_candidate_claims.pop(key, None)
 
     def _peek_brush_candidate_queue(self, task_id: str) -> List[TorrentInfo]:
         lock = getattr(self, "_brush_candidate_queue_lock", None)
@@ -2432,7 +2471,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             return []
         blacklist_history_cache = {}
         type_cache = {}
-        duplicate_index = self._build_brush_duplicate_index(all_torrent_tasks)
         processing_started = time.perf_counter()
         deferred_candidates: List[TorrentInfo] = []
         for index, torrent in enumerate(torrents):
@@ -2453,90 +2491,125 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 )
                 break
             report["processed_candidate_count"] = report.get("processed_candidate_count", 0) + 1
-            passed, reason = self.__evaluate_pre_conditions_for_brush(include_network_conditions=False)
-            if not passed:
-                report["reason_counts"][reason] += 1
-                report["result"] = "precondition_blocked"
+            claim_key = self._claim_brush_candidate(torrent)
+            if not claim_key:
+                report["reason_counts"]["候选正在其他任务处理中"] += 1
+                continue
+            slot_started = time.perf_counter()
+            slot_acquired = self._brush_candidate_slots.acquire(
+                timeout=self.BRUSH_CANDIDATE_SLOT_TIMEOUT_SECONDS
+            )
+            report["candidate_queue_seconds"] = round(
+                report.get("candidate_queue_seconds", 0.0)
+                + time.perf_counter() - slot_started,
+                3,
+            )
+            if not slot_acquired:
+                self._release_brush_candidate(claim_key)
+                report["processing_budget_exhausted"] = True
                 deferred_candidates = list(torrents[index:])
                 report["deferred_candidate_count"] = len(deferred_candidates)
-                break
-            passed, reason = self.__evaluate_size_condition_for_brush(
-                seeding_size,
-                torrent.size,
-                global_torrents_size=global_seeding_size,
-            )
-            if not passed:
-                report["reason_counts"][reason] += 1
-                logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
-                continue
-            passed, reason = self.__evaluate_conditions_for_brush(
-                torrent,
-                all_torrent_tasks,
-                duplicate_index=duplicate_index,
-            )
-            if not passed:
-                report["reason_counts"][reason] += 1
-                logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
-                continue
-            if blacklist_site_names is None:
-                report["blacklist_excluded"] += 1
-                report["reason_counts"]["种子黑名单站点信息读取失败"] += 1
-                continue
-            if blacklist_site_names:
-                blocked, reason = self._is_blacklist_duplicate(
-                    torrent.title,
-                    blacklist_site_names,
-                    blacklist_history_cache,
+                logger.info(
+                    f"刷流任务 [{task.name}] 候选并发槽忙，剩余 "
+                    f"{len(deferred_candidates)} 条转入待补队列"
                 )
-                if blocked:
-                    report["blacklist_excluded"] += 1
+                break
+            try:
+                # Refresh the cross-task duplicate view after claiming the candidate.
+                # This keeps concurrent site workers from using a stale batch snapshot.
+                all_torrent_tasks = self._load_all_torrent_tasks()
+                duplicate_index = self._build_brush_duplicate_index(all_torrent_tasks)
+                passed, reason = self.__evaluate_pre_conditions_for_brush(include_network_conditions=False)
+                if not passed:
+                    report["reason_counts"][reason] += 1
+                    report["result"] = "precondition_blocked"
+                    deferred_candidates = list(torrents[index:])
+                    report["deferred_candidate_count"] = len(deferred_candidates)
+                    break
+                passed, reason = self.__evaluate_size_condition_for_brush(
+                    seeding_size,
+                    torrent.size,
+                    global_torrents_size=global_seeding_size,
+                )
+                if not passed:
                     report["reason_counts"][reason] += 1
                     logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
                     continue
-            if matched := self._match_mp_transfer_exclude(torrent.title, transfer_patterns):
-                report["reason_counts"]["命中 MoviePilot 文件整理屏蔽词"] += 1
-                logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}："
-                            f"标题命中 MoviePilot 文件整理屏蔽词 {matched.pattern!r}")
-                continue
-            category_ok, category_reason = self._download_category_filter(task, torrent, type_cache)
-            if not category_ok:
-                report["reason_counts"][category_reason] += 1
-                logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{category_reason}")
-                continue
-            if category_reason:
-                logger.info(f"刷流任务 [{task.name}] {category_reason}：{torrent.title}")
-            download_options = {
-                "transfer_patterns": transfer_patterns,
-                "title_already_screened": True,
-            }
-            hash_string = self.__download(torrent, **download_options)
-            if not hash_string:
-                report["reason_counts"]["下载预检未通过或下载器添加失败"] += 1
-                logger.info(
-                    f"刷流任务 [{task.name}] 未加入下载器 {torrent.title}："
-                    "下载预检未通过或下载器添加失败；请按该标题检索前序的逐文件核验日志"
+                passed, reason = self.__evaluate_conditions_for_brush(
+                    torrent,
+                    all_torrent_tasks,
+                    duplicate_index=duplicate_index,
                 )
-                continue
-            torrent_task = self._torrent_to_task_record(torrent, site, task)
-            torrent_tasks[hash_string] = torrent_task
-            all_torrent_tasks[hash_string] = torrent_task
-            self._index_brush_duplicate_record(duplicate_index, torrent_task)
-            seeding_size += torrent.size
-            global_seeding_size += torrent.size
-            report["added_count"] += 1
-            report["added_titles"].append(torrent.title)
-            self.eventmanager.send_event(
-                etype=EventType.PluginTriggered,
-                data={
-                    "plugin_id": self.__class__.__name__,
-                    "event_name": "resourceflow_download_added",
-                    "hash": hash_string,
-                    "data": torrent_task,
-                    "downloader": self.service_info.name,
-                },
-            )
-            logger.info(f"刷流任务 [{task.name}] 新增种子：{torrent.title}|{torrent.description}")
-            self.__send_add_message(torrent)
+                if not passed:
+                    report["reason_counts"][reason] += 1
+                    logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
+                    continue
+                if blacklist_site_names is None:
+                    report["blacklist_excluded"] += 1
+                    report["reason_counts"]["种子黑名单站点信息读取失败"] += 1
+                    continue
+                if blacklist_site_names:
+                    blocked, reason = self._is_blacklist_duplicate(
+                        torrent.title,
+                        blacklist_site_names,
+                        blacklist_history_cache,
+                    )
+                    if blocked:
+                        report["blacklist_excluded"] += 1
+                        report["reason_counts"][reason] += 1
+                        logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{reason}")
+                        continue
+                if matched := self._match_mp_transfer_exclude(torrent.title, transfer_patterns):
+                    report["reason_counts"]["命中 MoviePilot 文件整理屏蔽词"] += 1
+                    logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}："
+                                f"标题命中 MoviePilot 文件整理屏蔽词 {matched.pattern!r}")
+                    continue
+                category_ok, category_reason = self._download_category_filter(task, torrent, type_cache)
+                if not category_ok:
+                    report["reason_counts"][category_reason] += 1
+                    logger.info(f"刷流任务 [{task.name}] 排除种子 {torrent.title}：{category_reason}")
+                    continue
+                if category_reason:
+                    logger.info(f"刷流任务 [{task.name}] {category_reason}：{torrent.title}")
+                download_options = {
+                    "transfer_patterns": transfer_patterns,
+                    "title_already_screened": True,
+                }
+                hash_string = self.__download(torrent, **download_options)
+                if not hash_string:
+                    report["reason_counts"]["下载预检未通过或下载器添加失败"] += 1
+                    logger.info(
+                        f"刷流任务 [{task.name}] 未加入下载器 {torrent.title}："
+                        "下载预检未通过或下载器添加失败；请按该标题检索前序的逐文件核验日志"
+                    )
+                    continue
+                torrent_task = self._torrent_to_task_record(torrent, site, task)
+                # Persist the newly added row immediately. Other site workers can
+                # then observe it on their next candidate instead of using a stale
+                # end-of-batch snapshot.
+                with self._brush_lock:
+                    torrent_tasks[hash_string] = torrent_task
+                    self._save_task_data(task.id, "torrents", torrent_tasks)
+                all_torrent_tasks[hash_string] = torrent_task
+                seeding_size += torrent.size
+                global_seeding_size += torrent.size
+                report["added_count"] += 1
+                report["added_titles"].append(torrent.title)
+                self.eventmanager.send_event(
+                    etype=EventType.PluginTriggered,
+                    data={
+                        "plugin_id": self.__class__.__name__,
+                        "event_name": "resourceflow_download_added",
+                        "hash": hash_string,
+                        "data": torrent_task,
+                        "downloader": self.service_info.name,
+                    },
+                )
+                logger.info(f"刷流任务 [{task.name}] 新增种子：{torrent.title}|{torrent.description}")
+                self.__send_add_message(torrent)
+            finally:
+                self._brush_candidate_slots.release()
+                self._release_brush_candidate(claim_key)
         report["filtered_count"] = max(report["candidate_count"] - report["added_count"], 0)
         report["result"] = "deferred" if deferred_candidates else "completed"
         return deferred_candidates
