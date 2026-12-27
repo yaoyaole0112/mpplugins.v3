@@ -713,14 +713,18 @@ class SharedResourceMixin:
     def confirm_shared_release(self, payload: SharedReleaseConfirmPayload) -> schemas.Response:
         """Release an unresolved reservation only after an explicit request and a successful absence check."""
         request_id = payload.request_id
-        if not self._shared_rpc_lock.acquire(blocking=False):
-            return schemas.Response(success=False, message="共享状态正在核验，请稍后重试")
+        # Reconciliation and this endpoint use the same RPC lock. Wait briefly
+        # for an in-flight check instead of turning a normal race into a UI
+        # error; the downloader absence check below remains authoritative.
+        if not self._shared_rpc_lock.acquire(timeout=8):
+            return schemas.Response(success=False, message="共享状态核验仍在进行，请稍后重试")
         try:
             with self._shared_lock:
                 entry = self._shared_claims.get(request_id)
                 if not entry:
                     return schemas.Response(success=False, message="未找到对应的本机共享申请")
-                if entry.get("phase") != "uncertain":
+                releasable_phases = {"uncertain", "reserved", "adding", "awaiting_start"}
+                if entry.get("phase") not in releasable_phases or not entry.get("approved"):
                     if entry.get("phase") in {"completed", "released", "rejected"}:
                         return schemas.Response(success=False, message="该申请已结束，无需再次释放")
                     return schemas.Response(success=False, message="仅待核验申请可人工释放，请先执行共享申请核验")

@@ -1025,6 +1025,21 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(entry["phase"], "released")
         self.assertTrue(self.plugin._shared_exchange.call_args.args[1]["confirmed_absent"])
 
+    def test_manual_release_accepts_approved_legacy_request_before_uncertain_phase(self):
+        self.add()
+        entry = self.entry()
+        self.assertEqual(entry["phase"], "queued")
+        helper = Mock()
+        helper.get_service.return_value = SimpleNamespace(instance=self.downloader)
+        with patch("resourceflow.shared_plugin.DownloaderHelper", return_value=helper):
+            self.downloader.get_torrents.return_value = ([], None)
+            response = self.plugin.confirm_shared_release(
+                SharedReleaseConfirmPayload(request_id=entry["request_id"])
+            )
+        self.assertTrue(response.success)
+        self.assertEqual(entry["phase"], "released")
+        self.assertTrue(self.plugin._shared_exchange.call_args.args[1]["confirmed_absent"])
+
     def test_manual_release_refuses_existing_or_unqueryable_task(self):
         self.add()
         entry = self.entry()
