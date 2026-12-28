@@ -84,6 +84,7 @@ class BrushTaskPayload(BaseModel):
     save_path: Optional[str] = None
     delete_except_tags: Optional[str] = None
     except_subscribe: bool = True
+    strict_subscribe_identification: bool = False
     proxy_delete: bool = False
     del_no_free: bool = False
     qb_category: Optional[str] = None

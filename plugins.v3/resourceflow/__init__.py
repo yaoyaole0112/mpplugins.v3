@@ -127,6 +127,7 @@ TASK_CONFIG_FIELDS = (
     "save_path",
     "delete_except_tags",
     "except_subscribe",
+    "strict_subscribe_identification",
     "proxy_delete",
     "del_no_free",
     "qb_category",
@@ -234,6 +235,7 @@ class BrushTaskConfig:
         self.save_path = self._clean_text(config.get("save_path"))
         self.delete_except_tags = self._clean_text(config.get("delete_except_tags"))
         self.except_subscribe = bool(config.get("except_subscribe", True))
+        self.strict_subscribe_identification = bool(config.get("strict_subscribe_identification", False))
         self.proxy_delete = bool(config.get("proxy_delete", False))
         self.del_no_free = bool(config.get("del_no_free", False)) if self.freeleech in {"free", "2xfree"} else False
         self.qb_category = self._clean_text(config.get("qb_category"))
@@ -302,7 +304,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.52"
+    plugin_version = "1.1.53"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -329,6 +331,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     BRUSH_CANDIDATE_SLOT_TIMEOUT_SECONDS = 8
     BRUSH_CANDIDATE_CLAIM_TTL_SECONDS = 10 * 60
     BRUSH_PENDING_CANDIDATE_MAX = 512
+    INDIRECT_DOWNLOAD_BACKOFF_SECONDS = 24 * 60 * 60
 
     def init_plugin(self, config: dict = None) -> None:
         """初始化全局开关、任务配置、运行锁和历史数据迁移"""
@@ -366,7 +369,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._global_delete_lock = threading.Lock()
         self._runtime_lock = threading.Lock()
         self._runtime: Dict[str, dict] = {}
-        self._subscribe_infos: Dict[str, List[str]] = {}
+        self._subscribe_infos: Dict[tuple, List[str]] = {}
+        self._subscribe_recognition_errors: Set[str] = set()
+        self._download_backoff = self._load_download_backoff()
+        self._download_backoff_lock = threading.RLock()
+        self._promotion_missing_logged: Set[str] = set()
         self._channel_dedup_lock = threading.Lock()
         self._channel_cancel_lock = threading.Lock()
         self._channel_cancel_offset = 0
@@ -2361,7 +2368,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             report["reason_counts"][reason] = 1
             return
         all_torrent_tasks = self._load_all_torrent_tasks()
-        subscribe_titles = self.__get_subscribe_titles()
+        subscribe_titles = self.__get_subscribe_titles(task)
         deferred_candidates = self.__brush_site_torrents(
             site=site,
             torrent_tasks=torrent_tasks,
@@ -2460,6 +2467,14 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             report["subscription_excluded"] = before_count - len(torrents)
             if report["subscription_excluded"]:
                 report["reason_counts"]["命中订阅内容"] = report["subscription_excluded"]
+            if task.strict_subscribe_identification and torrents and self._subscribe_recognition_errors:
+                report["result"] = "precondition_blocked"
+                report["reason_counts"]["订阅别名识别未完成"] = len(self._subscribe_recognition_errors)
+                logger.warning(
+                    f"刷流任务 [{task.name}] 严格订阅识别暂缓新增："
+                    f"{len(self._subscribe_recognition_errors)} 个订阅未能完整识别别名"
+                )
+                return []
         report["candidate_count"] = len(torrents)
         torrents.sort(key=lambda item: item.pubdate or "", reverse=True)
         seeding_size = self.__calculate_seeding_torrents_size(torrent_tasks)
@@ -2474,6 +2489,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         processing_started = time.perf_counter()
         deferred_candidates: List[TorrentInfo] = []
         for index, torrent in enumerate(torrents):
+            if self._download_backoff_active(torrent):
+                report["reason_counts"]["间接下载接口错误退避中"] += 1
+                continue
             if (
                 index > 0
                 and time.perf_counter() - processing_started >= self.BRUSH_PROCESSING_BUDGET_SECONDS
@@ -2767,8 +2785,43 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         return None, "MoviePilot 及站点均未确认类型"
 
     @staticmethod
+    def _torrent_hit_and_run_status(torrent: Any, site_hr_active: bool = False) -> str:
+        """Return tri-state H&R evidence without treating a schema default as proof."""
+        if site_hr_active:
+            return "hr"
+        if isinstance(torrent, dict):
+            if "hit_and_run" not in torrent or torrent.get("hit_and_run") is None:
+                return "unknown"
+            value = torrent.get("hit_and_run")
+        else:
+            value = getattr(torrent, "hit_and_run", None)
+            fields_set = getattr(torrent, "model_fields_set", None)
+            if fields_set is None:
+                fields_set = getattr(torrent, "__fields_set__", None)
+            if fields_set is not None and "hit_and_run" not in fields_set:
+                return "unknown"
+            if value is None:
+                return "unknown"
+        return "hr" if bool(value) else "not_hr"
+
+    @staticmethod
+    def _task_record_hr_status(torrent_task: Optional[dict]) -> str:
+        """Read tri-state H&R evidence while preserving legacy explicit false records."""
+        if not isinstance(torrent_task, dict):
+            return "unknown"
+        status = torrent_task.get("hr_status")
+        if status in {"hr", "not_hr", "unknown"}:
+            return status
+        if torrent_task.get("hit_and_run") is True:
+            return "hr"
+        if torrent_task.get("hit_and_run") is False:
+            return "not_hr"
+        return "unknown"
+
+    @staticmethod
     def _torrent_to_task_record(torrent: TorrentInfo, site: Any, task: BrushTaskConfig) -> dict:
         """把站点候选种子转换为可持久化的任务记录"""
+        hr_status = ResourceFlow._torrent_hit_and_run_status(torrent, task.site_hr_active)
         return {
             "task_id": task.id,
             "task_name": task.name,
@@ -2784,7 +2837,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "freedate": torrent.freedate,
             "uploadvolumefactor": torrent.uploadvolumefactor,
             "downloadvolumefactor": torrent.downloadvolumefactor,
-            "hit_and_run": torrent.hit_and_run or task.site_hr_active,
+            "hit_and_run": hr_status == "hr",
+            "hr_status": hr_status,
+            "site_hr_active": task.site_hr_active,
+            "task_tag": task.brush_tag,
             "volume_factor": torrent.volume_factor,
             "freedate_diff": torrent.freedate_diff,
             "ratio": 0,
@@ -3056,7 +3112,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         return None
 
     def _build_brush_duplicate_index(self, torrent_tasks: Dict[str, dict]) -> dict:
-        """为本轮候选建立重复标题、详情页和未完成跨站标题索引。"""
+        """为本轮候选建立活动记录索引；已删除记录由全局删种归属逻辑单独核验。"""
         index = {
             "active_titles": set(),
             "active_pages": set(),
@@ -3289,17 +3345,25 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         task = self._get_task_config()
         if not task:
             return False, "任务配置不存在"
-        hit_and_run = bool(torrent_task.get("hit_and_run"))
-        if hit_and_run and (task.hr_seed_time or task.seed_ratio):
-            if task.hr_seed_time and torrent_info.get("seeding_time", 0) >= float(task.hr_seed_time) * 3600:
+        hr_status = self._task_record_hr_status(torrent_task)
+        if hr_status == "unknown":
+            return False, "H&R 状态未知，按保护记录保留"
+        if getattr(task, "site_hr_active", False) or torrent_task.get("site_hr_active"):
+            return False, "全站 H&R 受保护，不参与自动清理"
+        if hr_status == "hr":
+            if not self._torrent_complete(torrent_info):
+                return False, "H&R 种子未确认完成"
+            if task.hr_seed_time and torrent_info.get(
+                "active_seeding_time", torrent_info.get("seeding_time", 0)
+            ) >= float(task.hr_seed_time) * 3600:
                 return True, f"H&R 做种时间达到 {task.hr_seed_time} 小时"
             if (
                 task.seed_ratio
-                and self._torrent_complete(torrent_info)
+                and torrent_info.get("actual_downloaded", torrent_info.get("downloaded", 0)) > 0
                 and torrent_info.get("ratio", 0) >= float(task.seed_ratio)
             ):
                 return True, f"H&R 分享率达到 {task.seed_ratio}"
-            return False, "H&R 种子尚未满足删除条件"
+            return False, "H&R 种子未满足专属清理条件"
         promotion_expired, promotion_reason = self.__promotion_expired(torrent_info, torrent_task)
         if promotion_expired:
             return True, promotion_reason
@@ -3335,11 +3399,29 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if (
             not task
             or not task.del_no_free
+            or getattr(task, "site_hr_active", False)
             or self._torrent_complete(torrent_info)
         ):
             return False, ""
-        expiry = self._promotion_expiry_at(torrent_task.get("freedate"), task.timezone_offset)
+        if self._task_record_hr_status(torrent_task) != "not_hr":
+            return False, ""
+        freedate = torrent_task.get("freedate")
+        expiry = self._promotion_expiry_at(freedate, task.timezone_offset)
         if not expiry:
+            if not freedate:
+                key = f"{task.id}:{torrent_task.get('task_id') or ''}:{torrent_task.get('title') or ''}"
+                logged = getattr(self, "_promotion_missing_logged", None)
+                if logged is None:
+                    logged = self._promotion_missing_logged = set()
+                if key not in logged:
+                    logged.add(key)
+                    if len(logged) > 4096:
+                        logged.clear()
+                        logged.add(key)
+                    logger.info(
+                        f"促销到期清理跳过 {torrent_task.get('title') or '未知种子'}："
+                        "站点未提供促销截止时间，无法判断是否过期"
+                    )
             return False, ""
         expired = datetime.now(expiry.tzinfo) >= expiry
         return expired, "促销已过期" if expired else ""
@@ -3358,12 +3440,15 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if not torrent_task:
                 continue
             torrent_info = self.__get_torrent_info(torrent)
+            hr_status = self._task_record_hr_status(torrent_task)
             should_delete, reason = self.__evaluate_conditions_for_delete(torrent_info, torrent_task)
             if not should_delete:
                 continue
             delete_hashes.append(torrent_hash)
             if dynamic:
                 reason = f"触发动态删除阈值，{reason}"
+            torrent_task["last_delete_reason"] = reason
+            torrent_task["delete_classification"] = "protected" if hr_status == "hr" else "ordinary"
             self.__send_delete_message(torrent_task, reason)
             logger.info(f"刷流任务删除种子：{torrent_task.get('title')}，原因：{reason}")
         return delete_hashes
@@ -3379,7 +3464,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         for torrent in torrents:
             torrent_hash = self.__get_hash(torrent)
             torrent_task = torrent_tasks.get(torrent_hash)
-            if not task or not torrent_task or torrent_task.get("hit_and_run"):
+            if (
+                not task or not torrent_task
+                or task.site_hr_active
+                or self._task_record_hr_status(torrent_task) != "not_hr"
+            ):
                 continue
             torrent_info = self.__get_torrent_info(torrent)
             expired, reason = self.__promotion_expired(torrent_info, torrent_task)
@@ -3392,6 +3481,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 continue
             if timed_out and not reason:
                 reason = f"下载耗时达到 {task.download_time} 小时"
+            torrent_task["last_delete_reason"] = reason
+            torrent_task["delete_classification"] = "ordinary"
             delete_hashes.append(torrent_hash)
             self.__send_delete_message(torrent_task, reason)
         return delete_hashes
@@ -3514,8 +3605,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             torrent_tasks: Dict[str, dict] = self._get_task_data(task.id, "torrents") or {}
             task_records[task.id] = torrent_tasks
             for torrent_hash, torrent_task in torrent_tasks.items():
-                if torrent_task.get("deleted"):
-                    continue
                 torrent_key = (task.downloader, torrent_hash)
                 associated_records.setdefault(torrent_key, []).append((task, torrent_task))
 
@@ -3530,20 +3619,16 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                         f"全局动态删种无法获取下载器 [{task.downloader}] 实时状态，本轮已中止"
                     )
                 torrents, error = service.instance.get_torrents()
-                if error:
+                if error or torrents is None:
                     raise RuntimeError(
                         f"全局动态删种获取下载器 [{task.downloader}] 种子失败，本轮已中止"
                     )
-                downloader_cache[task.downloader] = (service, torrents or [])
+                downloader_cache[task.downloader] = (service, torrents)
                 services[task.downloader] = service
 
             service, downloader_torrents = downloader_cache[task.downloader]
             with self._task_scope(task.id):
-                downloader_torrent_map: Dict[str, Any] = {}
-                for torrent in downloader_torrents:
-                    torrent_hash = self.__get_hash(torrent)
-                    if torrent_hash:
-                        downloader_torrent_map[torrent_hash] = torrent
+                downloader_torrent_map = self._checked_downloader_snapshot(downloader_torrents)
                 check_hashes = list(torrent_tasks)
                 check_torrents = [
                     downloader_torrent_map[torrent_hash]
@@ -3580,7 +3665,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     torrent_key = (task.downloader, torrent_hash)
                     torrent_info = self.__get_torrent_info(torrent)
                     pre_delete_reason = ""
-                    if not torrent_task.get("hit_and_run"):
+                    if self._task_record_hr_status(torrent_task) == "not_hr":
                         expired, expired_reason = self.__promotion_expired(torrent_info, torrent_task)
                         timed_out = bool(
                             task.download_time
@@ -3608,15 +3693,32 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                             "conditional_reason": conditional_reason if should_delete else "",
                             "proxy_delete": task.proxy_delete,
                             "completed": self._torrent_complete(torrent_info),
-                            "hit_and_run": bool(torrent_task.get("hit_and_run")),
+                            "hit_and_run": (
+                                task.site_hr_active
+                                or torrent_task.get("site_hr_active")
+                                or self._task_record_hr_status(torrent_task) != "not_hr"
+                            ),
+                            "hr_status": (
+                                "hr" if task.site_hr_active or torrent_task.get("site_hr_active")
+                                else self._task_record_hr_status(torrent_task)
+                            ),
                             "seeding_time": torrent_info.get("seeding_time", 0),
+                            "live_tags": set(self.__get_label(torrent)),
                         }
                     )
 
         candidates: List[dict] = []
         for torrent_key, rows in candidate_rows.items():
-            associations = associated_records.get(torrent_key, [])
-            if len(rows) != len(associations):
+            if len(rows) != 1:
+                continue
+            owner_task = rows[0]["task"]
+            live_tags = rows[0]["live_tags"]
+            associations = [
+                (other_task, record)
+                for other_task, record in associated_records.get(torrent_key, [])
+                if not self._retired_ordinary_record(other_task, record, owner_task, live_tags)
+            ]
+            if len(associations) != 1:
                 continue
             candidate = dict(rows[0])
             candidate.update(
@@ -3625,6 +3727,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     "proxy_delete": all(row["proxy_delete"] for row in rows),
                     "completed": all(row["completed"] for row in rows),
                     "hit_and_run": any(row["hit_and_run"] for row in rows),
+                    "hr_status": (
+                        "hr" if any(row["hr_status"] == "hr" for row in rows)
+                        else "unknown" if any(row["hr_status"] == "unknown" for row in rows)
+                        else "not_hr"
+                    ),
                     "pre_delete_reason": (
                         rows[0]["pre_delete_reason"]
                         if all(row["pre_delete_reason"] for row in rows)
@@ -3647,6 +3754,39 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             )
             candidates.append(candidate)
         return candidates, total_size, task_records, services
+
+    def _checked_downloader_snapshot(self, torrents: Any) -> Dict[str, Any]:
+        """Fail closed when a destructive pass receives an incomplete or ambiguous snapshot."""
+        if not isinstance(torrents, (list, tuple)):
+            raise RuntimeError("下载器快照格式无效，本轮全局删种已中止")
+        live = {}
+        for torrent in torrents:
+            torrent_hash = self.__get_hash(torrent)
+            if not torrent_hash:
+                raise RuntimeError("下载器快照包含无 Hash 种子，本轮全局删种已中止")
+            if torrent_hash in live:
+                raise RuntimeError("下载器快照包含重复 Hash，本轮全局删种已中止")
+            live[torrent_hash] = torrent
+        return live
+
+    @classmethod
+    def _retired_ordinary_record(
+        cls,
+        owner: BrushTaskConfig,
+        record: dict,
+        current: BrushTaskConfig,
+        live_tags: Set[str],
+    ) -> bool:
+        """只忽略已删除的普通旧归属，且下载器明确只保留了另一任务的独占标签。"""
+        return (
+            isinstance(record, dict)
+            and record.get("deleted") is True
+            and cls._task_record_hr_status(record) == "not_hr"
+            and owner.id != current.id
+            and live_tags == {current.brush_tag}
+            and owner.brush_tag not in live_tags
+            and cls.GLOBAL_BRUSH_TAG not in live_tags
+        )
 
     def _send_global_dynamic_delete_summary(
         self,
@@ -3765,6 +3905,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                             entry["delete_reason"],
                         )
                         torrent_task.update({"deleted": True, "deleted_time": deleted_at})
+                        hr_status = self._task_record_hr_status(torrent_task)
+                        torrent_task["delete_classification"] = (
+                            "ordinary" if hr_status == "not_hr" else "protected"
+                        )
+                        torrent_task["last_delete_reason"] = delete_reason
                         affected_task_ids.add(task.id)
                         notification_entries.append((task, torrent_task, delete_reason))
                         entry_recorded = True
@@ -3844,7 +3989,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             candidates = []
             for torrent in completed:
                 torrent_hash = self.__get_hash(torrent)
-                if torrent_tasks.get(torrent_hash, {}).get("hit_and_run"):
+                if (
+                    task.site_hr_active
+                    or self._task_record_hr_status(torrent_tasks.get(torrent_hash)) != "not_hr"
+                ):
                     continue
                 info = torrent_info_map.get(torrent_hash) or self.__get_torrent_info(torrent)
                 candidates.append((torrent_hash, info))
@@ -3855,7 +4003,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 delete_hashes.append(torrent_hash)
                 total_size -= torrent_info.get("total_size", 0)
                 torrent_task = torrent_tasks.get(torrent_hash, {})
-                self.__send_delete_message(torrent_task, "触发动态删除阈值，系统按做种时间清理")
+                reason = "触发动态删除阈值，系统按做种时间清理"
+                torrent_task["last_delete_reason"] = reason
+                torrent_task["delete_classification"] = "ordinary"
+                self.__send_delete_message(torrent_task, reason)
         if len(limits) > 1 and delete_hashes:
             self.__send_message(
                 "【资源刷流任务动态删除】",
@@ -3878,7 +4029,12 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         deleted_tasks: List[dict] = []
         for torrent_hash in missing_hashes:
             torrent_task = torrent_tasks[torrent_hash]
+            hr_status = self._task_record_hr_status(torrent_task)
             torrent_task.update({"deleted": True, "deleted_time": time.time()})
+            torrent_task["last_delete_reason"] = "下载器中找不到对应种子"
+            torrent_task["delete_classification"] = (
+                "ordinary" if hr_status == "not_hr" else "protected"
+            )
             deleted_tasks.append(torrent_task)
         if deleted_tasks:
             self.__log_and_send_torrent_task_update_message(
@@ -3890,6 +4046,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         torrent_info = self.__get_torrent_info(torrent)
         site_id, site_name = self.__get_site_by_torrent(torrent)
         task = self._get_task_config()
+        hr_status = self._torrent_hit_and_run_status(
+            torrent,
+            bool(task and task.site_hr_active),
+        )
         return {
             "task_id": task.id if task else None,
             "task_name": task.name if task else None,
@@ -3904,7 +4064,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "freedate": None,
             "uploadvolumefactor": None,
             "downloadvolumefactor": None,
-            "hit_and_run": False,
+            "hit_and_run": hr_status == "hr",
+            "hr_status": hr_status,
+            "site_hr_active": bool(task and task.site_hr_active),
+            "task_tag": task.brush_tag if task else None,
             "volume_factor": None,
             "freedate_diff": None,
             "ratio": torrent_info.get("ratio", 0),
@@ -3936,22 +4099,47 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         except (ValueError, UnicodeDecodeError) as err:
             logger.error(f"解析种子跳转下载参数失败：{str(err)}")
             return None
+        if not isinstance(request_params, dict) or not request_url:
+            logger.warning("站点间接下载参数结构无效")
+            return None
         if not request_params.get("cookie"):
             cookie = None
         headers = request_params.get("header") or None
         request = RequestUtils(ua=ua, proxies=proxies, cookies=cookie, headers=headers)
-        if request_params.get("method") == "get":
-            response = request.get_res(request_url, params=request_params.get("params"))
-        else:
-            response = request.post_res(request_url, params=request_params.get("params"))
-        if not response:
+        try:
+            if request_params.get("method") == "get":
+                response = request.get_res(request_url, params=request_params.get("params"))
+            else:
+                response = request.post_res(request_url, params=request_params.get("params"))
+        except Exception as err:
+            logger.warning(f"站点间接下载请求失败：{type(err).__name__}")
+            return None
+        if not response or not getattr(response, "ok", True):
             return None
         result_path = request_params.get("result")
         if not result_path:
-            return response.text
-        data = response.json()
+            text = str(getattr(response, "text", "") or "").strip()
+            try:
+                payload = json.loads(text)
+            except (TypeError, ValueError):
+                return text or None
+            if isinstance(payload, str) and payload.strip():
+                return payload.strip()
+            logger.warning("站点间接下载接口返回 JSON 而非下载地址")
+            return None
+        try:
+            data = response.json()
+        except (TypeError, ValueError):
+            logger.warning("站点间接下载接口未返回有效 JSON")
+            return None
+        if not isinstance(data, dict):
+            return None
         success_key = request_params.get("success")
         if success_key and not data.get(success_key):
+            logger.warning("站点间接下载接口报告请求失败")
+            return None
+        if data.get("ok") is False or data.get("success") is False or data.get("error") or data.get("err"):
+            logger.warning("站点间接下载接口返回错误 JSON，拒绝作为下载地址")
             return None
         for key in str(result_path).split("."):
             if not isinstance(data, dict):
@@ -3959,6 +4147,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             data = data.get(key)
             if data is None:
                 return None
+        if not isinstance(data, str) or not data.strip():
+            return None
         result_url_path = request_params.get("result_path")
         result_query_param = request_params.get("result_query_param")
         if result_url_path and result_query_param:
@@ -3967,7 +4157,81 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 str(result_url_path).lstrip("/"),
             )
             return f"{result_url}?{urlencode({result_query_param: data})}"
-        return str(data)
+        return data.strip()
+
+    def _load_download_backoff(self) -> Dict[str, dict]:
+        """读取间接下载错误候选的短期持久化退避记录。"""
+        records = self.get_data("resourceflow_download_backoff") or {}
+        now = time.time()
+        if not isinstance(records, dict):
+            return {}
+        active = {}
+        for key, value in records.items():
+            if not isinstance(value, dict):
+                continue
+            try:
+                expires_at = float(value.get("expires_at") or 0)
+            except (TypeError, ValueError):
+                continue
+            if expires_at > now:
+                active[str(key)] = value
+        return active
+
+    @staticmethod
+    def _download_backoff_key(torrent: TorrentInfo) -> str:
+        identity = "\n".join((
+            str(getattr(torrent, "site", "") or ""),
+            str(getattr(torrent, "page_url", "") or ""),
+            str(getattr(torrent, "title", "") or ""),
+        ))
+        return hashlib.sha256(identity.encode("utf-8", errors="ignore")).hexdigest()
+
+    def _download_backoff_active(self, torrent: TorrentInfo) -> bool:
+        key = self._download_backoff_key(torrent)
+        lock = getattr(self, "_download_backoff_lock", None)
+        if lock is None:
+            lock = self._download_backoff_lock = threading.RLock()
+        with lock:
+            row = self._download_backoff.get(key)
+            if not row:
+                return False
+            try:
+                expires_at = float(row.get("expires_at") or 0)
+            except (TypeError, ValueError):
+                expires_at = 0
+            if expires_at > time.time():
+                return True
+            self._download_backoff.pop(key, None)
+            self.save_data("resourceflow_download_backoff", self._download_backoff)
+            return False
+
+    def _record_indirect_download_failure(self, torrent: TorrentInfo) -> None:
+        now = time.time()
+        lock = getattr(self, "_download_backoff_lock", None)
+        if lock is None:
+            lock = self._download_backoff_lock = threading.RLock()
+        with lock:
+            self._download_backoff[self._download_backoff_key(torrent)] = {
+                "title": str(torrent.title or "")[:500],
+                "site": str(torrent.site_name or "")[:120],
+                "reason": "站点间接下载接口返回错误或无效响应",
+                "created_at": now,
+                "expires_at": now + self.INDIRECT_DOWNLOAD_BACKOFF_SECONDS,
+            }
+            if len(self._download_backoff) > 4096:
+                active = {}
+                for key, row in self._download_backoff.items():
+                    try:
+                        expires_at = float(row.get("expires_at") or 0)
+                    except (AttributeError, TypeError, ValueError):
+                        continue
+                    if expires_at > now:
+                        active[key] = row
+                self._download_backoff = active
+            self.save_data("resourceflow_download_backoff", self._download_backoff)
+        logger.warning(
+            f"站点间接下载候选进入 24 小时退避：{torrent.title}（{torrent.site_name or torrent.site}）"
+        )
 
     @staticmethod
     def __reset_download_url(torrent_url: str, site_id: int) -> str:
@@ -4033,6 +4297,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 cookie=cookies,
             )
             cookies = None
+            if not torrent_content:
+                self._record_indirect_download_failure(torrent)
+                return None
         if not torrent_content:
             return None
         if task.site_skip_tips and isinstance(torrent_content, str):
@@ -4051,10 +4318,30 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not downloader or not service:
             return None
         if isinstance(torrent_content, str) and not torrent_content.startswith("magnet"):
-            response = RequestUtils(cookies=cookies, proxies=proxies, ua=torrent.site_ua).get_res(
-                url=torrent_content
-            )
-            if response is not None and response.ok:
+            try:
+                response = RequestUtils(cookies=cookies, proxies=proxies, ua=torrent.site_ua).get_res(
+                    url=torrent_content
+                )
+            except Exception as err:
+                response = None
+                if indirect_download:
+                    logger.warning(
+                        f"刷流任务 [{task.name}] 间接下载内容请求失败："
+                        f"{type(err).__name__}：{torrent.title}"
+                    )
+            if indirect_download:
+                if not response or not getattr(response, "ok", False):
+                    self._record_indirect_download_failure(torrent)
+                    return None
+                content = getattr(response, "content", None)
+                if not TorrentHelper.get_torrent_hash(content):
+                    logger.warning(
+                        f"刷流任务 [{task.name}] 间接下载接口响应不是有效种子：{torrent.title}"
+                    )
+                    self._record_indirect_download_failure(torrent)
+                    return None
+                torrent_content = content
+            elif response is not None and response.ok:
                 torrent_content = response.content
         expected_hash = TorrentHelper.get_torrent_hash(torrent_content)
         if not expected_hash:
@@ -5040,7 +5327,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 for (name, torrent_hash), entries in owners.items()
                 if len(entries) == 1 and entries[0][0].enabled and entries[0][0].id in available
                 and self._resource_mode(entries[0][0]) != "off"
-                and entries[0][1].get("hit_and_run") is False and not entries[0][0].site_hr_active
+                and self._task_record_hr_status(entries[0][1]) == "not_hr"
+                and not entries[0][0].site_hr_active
                 and (records or entries[0][1].get("channel_dedup_cancel_pending"))
                 and (not download_complete(entries[0][1], "qbittorrent")
                      or entries[0][1].get("channel_dedup_cancel_pending"))
@@ -7725,6 +8013,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             uploaded = torrent.get("uploaded") or 0
             progress = torrent.get("progress")
             downloaded = torrent.get("downloaded") or 0
+            actual_downloaded = downloaded
+            active_seeding_time = seeding_time
             total_size = torrent.get("total_size") or 0
             tags = torrent.get("tags") or ""
             tracker = torrent.get("tracker") or ""
@@ -7744,6 +8034,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             progress = getattr(torrent, "progress", 0) or 0
             progress = progress / 100
             downloaded = getattr(torrent, "downloaded_ever", None)
+            actual_downloaded = downloaded or 0
+            try:
+                active_seeding_time = torrent.seconds_seeding or 0
+            except (KeyError, AttributeError):
+                active_seeding_time = 0
             if downloaded is None:
                 downloaded = int(total_size * progress)
             ratio = getattr(torrent, "ratio", 0) or 0
@@ -7758,9 +8053,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             "hash": torrent_id,
             "title": title,
             "seeding_time": seeding_time,
+            "active_seeding_time": active_seeding_time,
             "ratio": ratio,
             "uploaded": uploaded,
             "downloaded": downloaded,
+            "actual_downloaded": actual_downloaded,
             "progress": progress,
             "avg_upspeed": avg_upspeed,
             "iatime": iatime,
@@ -7866,12 +8163,40 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         task = task or self._get_task_config()
         if not task or not task.except_subscribe:
             return set()
-        subscribes = SubscribeOper().list() or []
+        try:
+            subscribes = SubscribeOper().list()
+        except Exception as err:
+            logger.warning(f"读取订阅列表失败，无法完整执行订阅排除：{type(err).__name__}")
+            if task.strict_subscribe_identification:
+                self._subscribe_recognition_errors.add("__subscribe_list_unavailable__")
+            return {
+                title for titles in self._subscribe_infos.values() for title in titles
+            }
+        if subscribes is None:
+            logger.warning("读取订阅列表失败，无法完整执行订阅排除")
+            if task.strict_subscribe_identification:
+                self._subscribe_recognition_errors.add("__subscribe_list_unavailable__")
+            return {
+                title for titles in self._subscribe_infos.values() for title in titles
+            }
+        self._subscribe_recognition_errors.discard("__subscribe_list_unavailable__")
+        current_keys = set()
         for subscribe in subscribes:
-            cache_key = f"{subscribe.id}_{subscribe.name}"
-            if cache_key in self._subscribe_infos:
+            cache_key = tuple(
+                getattr(subscribe, field, None)
+                for field in ("id", "name", "year", "season", "type", "media_source", "media_id")
+            )
+            current_keys.add(cache_key)
+            if (
+                cache_key in self._subscribe_infos
+                and not (
+                    task.strict_subscribe_identification
+                    and cache_key in self._subscribe_recognition_errors
+                )
+            ):
                 continue
             titles = [subscribe.name]
+            recognized = False
             try:
                 meta = MetaInfo(subscribe.name)
                 meta.year = subscribe.year
@@ -7885,13 +8210,28 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     cache=True,
                 )
                 if mediainfo:
-                    titles.extend(mediainfo.names)
+                    names = mediainfo.names
+                    if not isinstance(names, (list, tuple, set)):
+                        raise ValueError("订阅别名格式无效")
+                    aliases = [name.strip() for name in names if isinstance(name, str) and name.strip()]
+                    if not aliases:
+                        raise ValueError("未识别到订阅别名")
+                    titles.extend(aliases)
+                    for field in ("title", "original_title"):
+                        name = getattr(mediainfo, field, None)
+                        if isinstance(name, str) and name.strip():
+                            titles.append(name.strip())
+                    recognized = True
             except Exception as err:
-                logger.error(f"识别订阅 {subscribe.name} 失败：{str(err)}")
+                logger.warning(f"识别订阅 {subscribe.name} 失败：{type(err).__name__}")
             self._subscribe_infos[cache_key] = [item.strip() for item in titles if item and item.strip()]
-        current_keys = {f"{subscribe.id}_{subscribe.name}" for subscribe in subscribes}
+            if recognized:
+                self._subscribe_recognition_errors.discard(cache_key)
+            else:
+                self._subscribe_recognition_errors.add(cache_key)
         for cache_key in set(self._subscribe_infos) - current_keys:
             self._subscribe_infos.pop(cache_key, None)
+            self._subscribe_recognition_errors.discard(cache_key)
         return {title for titles in self._subscribe_infos.values() for title in titles}
 
     def _completed_resource_matches_subscribe(

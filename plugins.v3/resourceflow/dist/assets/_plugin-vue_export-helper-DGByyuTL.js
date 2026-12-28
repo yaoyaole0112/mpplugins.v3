@@ -37,6 +37,7 @@ const taskDefaults = {
   save_path: null,
   delete_except_tags: null,
   except_subscribe: true,
+  strict_subscribe_identification: false,
   proxy_delete: false,
   del_no_free: false,
   qb_category: null,

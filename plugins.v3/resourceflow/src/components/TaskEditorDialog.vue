@@ -252,7 +252,13 @@ async function saveTask() {
                 <div class="editor-switches">
                   <VSwitch v-model="localTask.rss_support" label="使用 RSS" color="primary" hide-details inset />
                   <VSwitch v-model="localTask.except_subscribe" label="排除订阅" color="primary" hide-details inset />
+                  <VSwitch v-model="localTask.strict_subscribe_identification" label="严格识别订阅别名"
+                    :disabled="!localTask.except_subscribe" color="primary" hide-details inset />
                   <VSwitch v-model="localTask.site_hr_active" label="全站 H&R" color="primary" hide-details inset />
+                </div>
+                <div v-if="localTask.except_subscribe && localTask.strict_subscribe_identification"
+                  class="text-caption text-medium-emphasis">
+                  订阅识别失败时暂不添加新种，避免别名漏匹配。
                 </div>
                 <div class="editor-recent-rule">
                   <VSwitch v-model="localTask.recent_episodes_only" class="editor-recent-rule__switch"
