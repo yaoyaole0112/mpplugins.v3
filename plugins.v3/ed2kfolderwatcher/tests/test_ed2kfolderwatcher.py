@@ -141,6 +141,12 @@ class Ed2kTests(unittest.TestCase):
         self.plugin.on_local_upload_transfer.assert_called_once_with(event)
         clone.on_local_upload_transfer.assert_called_once_with(event)
 
+    def test_on_local_upload_transfer_propagates_acceptance(self):
+        event = object()
+        self.plugin._on_local_upload_transfer = Mock(return_value=True)
+        self.assertTrue(self.plugin.on_local_upload_transfer(event))
+        self.plugin._on_local_upload_transfer.assert_called_once_with(event)
+
     def test_relevant_transfer_event_without_running_plugin_raises_for_outbox_retry(self):
         event = types.SimpleNamespace(event_data={
             "fileitem": {"storage": "local", "path": str(self.create())},

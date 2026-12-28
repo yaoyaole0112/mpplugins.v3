@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.39"
+    plugin_version = "1.22.40"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -565,7 +565,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         return self._enabled
 
     def on_local_upload_transfer(self, event):
-        self._on_local_upload_transfer(event)
+        return self._on_local_upload_transfer(event)
 
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
