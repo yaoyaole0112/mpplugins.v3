@@ -1677,7 +1677,8 @@ async function load(reset = false) {
   // Status and records are independent endpoints; start them together so the
   // first view does not wait for the status request before showing records.
   const recordsPromise = props.mode === 'records' ? loadRecords() : Promise.resolve();
-  const data = unwrapResponse(await props.api.get(`${props.pluginBase}/shared/status`));
+  const statusQuery = props.mode === 'records' ? '?summary_only=true' : '';
+  const data = unwrapResponse(await props.api.get(`${props.pluginBase}/shared/status${statusQuery}`));
   state.value = data;
   ready.value = true;
   if (props.mode === 'settings') {
@@ -2306,7 +2307,7 @@ return (_ctx, _cache) => {
 }
 
 };
-const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-800c90fb"]]);
+const SharedSettingsPanel = /*#__PURE__*/_export_sfc(_sfc_main$1, [['__scopeId',"data-v-6c1e50e7"]]);
 
 const {resolveComponent:_resolveComponent,createVNode:_createVNode,createElementVNode:_createElementVNode,toDisplayString:_toDisplayString,createTextVNode:_createTextVNode,withCtx:_withCtx,openBlock:_openBlock,createBlock:_createBlock,createCommentVNode:_createCommentVNode,mergeProps:_mergeProps,createElementBlock:_createElementBlock,unref:_unref,renderList:_renderList,Fragment:_Fragment,normalizeClass:_normalizeClass,normalizeStyle:_normalizeStyle} = await importShared('vue');
 

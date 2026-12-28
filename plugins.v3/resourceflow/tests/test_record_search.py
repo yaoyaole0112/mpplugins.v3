@@ -546,6 +546,24 @@ class StoreSearchTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["id"], "1")
         self.assertEqual(result["owners"], ["设备A", "设备B", "边城旧事"])
 
+    def test_grouped_filter_keeps_all_files_in_a_matching_request(self):
+        request_id = "a" * 32
+        with self.store.connect() as db:
+            db.execute(
+                "UPDATE claims SET request_id=?,file_id=lower(printf('%024x',CAST(id AS INTEGER)+1))",
+                (request_id,),
+            )
+        result = self.store.search_records(status="completed", grouped=True)
+        self.assertEqual(result["total"], 1)
+        row, = result["items"]
+        self.assertEqual(row["aggregated_count"], 125)
+        self.assertEqual(row["state_counts"], {"completed": 1, "queued": 124})
+
+    def test_record_lookup_by_ids_returns_only_requested_canonical_rows(self):
+        rows = self.store.records_by_ids({"0", "124", "missing"})
+        self.assertEqual(set(rows), {"0", "124"})
+        self.assertEqual(rows["0"]["id"], "0")
+
     def test_old_claims_are_hidden_from_display_but_retained_in_ledger(self):
         expired = time.time() - 6 * 24 * 60 * 60
         with self.store.connect() as db:

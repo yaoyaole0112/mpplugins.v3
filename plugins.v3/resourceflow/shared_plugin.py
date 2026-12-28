@@ -1107,43 +1107,45 @@ class SharedResourceMixin:
         if not wanted:
             return {}
         store = getattr(self, "_shared_store", None)
-        data = None
         if store:
             try:
-                data = store.search_records(page=1, page_size=100, grouped=False)
+                lookup = getattr(store, "records_by_ids", None)
+                data = lookup(wanted) if callable(lookup) else None
+                if isinstance(data, dict):
+                    return data
             except (sqlite3.Error, KeyError, TypeError, ValueError):
-                data = None
-        else:
-            probe = self._shared_cache_probe()
-            if probe:
-                try:
-                    data = self._shared_cache.search(
-                        self._shared_cache_scope(probe), "", "", 1, 100, grouped=False,
-                    )
-                except (sqlite3.Error, KeyError, TypeError, ValueError):
-                    data = None
-        if not isinstance(data, dict):
-            return {}
-        items = list(data.get("items") or [])
-        total = data.get("total")
-        page = 1
-        while wanted - {item.get("id") for item in items if isinstance(item, dict)} and (
-                isinstance(total, int) and len(items) < total and page < 10):
-            page += 1
+                return {}
+            # Compatibility for older store adapters and tests. CoordinatorStore
+            # uses the indexed primary-key lookup above.
             try:
-                next_page = (store.search_records(page=page, page_size=100, grouped=False)
-                             if store else self._shared_cache.search(
-                                 self._shared_cache_scope(probe), "", "", page, 100, grouped=False,
-                             ))
+                data = store.search_records(page=1, page_size=100, grouped=False)
+                return {
+                    item["id"]: item for item in (data.get("items") or [])
+                    if isinstance(item, dict) and item.get("id") in wanted
+                } if isinstance(data, dict) else {}
             except (sqlite3.Error, KeyError, TypeError, ValueError):
-                break
-            if not isinstance(next_page, dict) or not next_page.get("items"):
-                break
-            items.extend(next_page["items"])
-        return {
-            item["id"]: item for item in items
-            if isinstance(item, dict) and item.get("id") in wanted
-        }
+                return {}
+        probe = self._shared_cache_probe()
+        if not probe:
+            return {}
+        try:
+            if self._shared_cache.progress(self._shared_cache_scope(probe)).get("more"):
+                return {}
+            data = self._shared_cache.records_by_ids(wanted)
+            if isinstance(data, dict):
+                return data
+        except (sqlite3.Error, KeyError, TypeError, ValueError):
+            return {}
+        try:
+            data = self._shared_cache.search(
+                self._shared_cache_scope(probe), "", "", 1, 100, grouped=False,
+            )
+            return {
+                item["id"]: item for item in (data.get("items") or [])
+                if isinstance(item, dict) and item.get("id") in wanted
+            } if isinstance(data, dict) else {}
+        except (sqlite3.Error, KeyError, TypeError, ValueError):
+            return {}
 
     def _merge_shared_request_claim_records(self, rows):
         claim_ids = {
@@ -1257,16 +1259,16 @@ class SharedResourceMixin:
             "claim_links": list(approved.values()),
         }
 
-    def get_shared_status(self) -> schemas.Response:
+    def get_shared_status(self, summary_only: bool = False) -> schemas.Response:
         config = self._shared_config()
         config.pop("legacy_namespace", None)
         https_token = config.pop("https_token", None)
         listener = getattr(self, "_shared_http_server", None)
         store = getattr(self, "_shared_store", None)
         https_running = bool(listener and listener.thread.is_alive())
-        claims = list(getattr(self, "_shared_claims", {}).values())
+        claims = [] if summary_only else list(getattr(self, "_shared_claims", {}).values())
         sites = {}
-        return schemas.Response(success=True, data={
+        result = {
             **config, "transport": "https", "https_token_configured": bool(https_token),
             "https_running": https_running, "https_listener_error": getattr(self, "_shared_http_error", ""),
             "coordinator_authority_id": store.authority()["authority_id"] if store else "",
@@ -1285,13 +1287,6 @@ class SharedResourceMixin:
             "policy": self._local_shared_policy()
             if (self._channel_dedup_attributes
                 or getattr(self, "_channel_dedup_priority_groups", {})) else None,
-            "requests": [self._shared_request_status(row, sites=sites)
-                         for row in sorted(
-                             (row for row in claims
-                              if (row.get("created") or 0) >= time.time() - 5 * 24 * 60 * 60),
-                             key=lambda row: row.get("updated", 0), reverse=True,
-                         )[:100]],
-            "records": self._shared_store.recent() if self._shared_store else [],
             "probe": self._shared_probe,
             "history_sync": {
                 **{key: value for key, value in getattr(self, "_shared_history", {}).items()
@@ -1300,12 +1295,24 @@ class SharedResourceMixin:
             },
             "integrity_error": getattr(self, "_shared_integrity_error", ""),
             "link_audit_warning": getattr(self, "_shared_link_audit_warning", ""),
-        })
+        }
+        if not summary_only:
+            result["requests"] = [
+                self._shared_request_status(row, sites=sites)
+                for row in sorted(
+                    (row for row in claims
+                     if (row.get("created") or 0) >= time.time() - 5 * 24 * 60 * 60),
+                    key=lambda row: row.get("updated", 0), reverse=True,
+                )[:100]
+            ]
+            result["records"] = store.recent() if store else []
+        return schemas.Response(success=True, data=result)
 
     def get_shared_records(self, kind: str = "requests", query: str = "", status: str = "",
                            page: int = 1, page_size: int = 20, media_type: str = "",
                            owner: str = "", hide_priority: bool = False,
                            media_category: str = "", site_name: str = "") -> schemas.Response:
+        started = time.perf_counter()
         if kind not in {"requests", "records"}:
             return schemas.Response(success=False, message="无效的记录类别")
         if kind == "records":
@@ -1327,7 +1334,7 @@ class SharedResourceMixin:
                     except (sqlite3.Error, KeyError, TypeError, ValueError):
                         data = None
                     if data is not None:
-                        return schemas.Response(success=True, data=self._shared_record_display_page(data, kind))
+                        return self._shared_records_response(data, kind, started)
                 try:
                     with self._shared_rpc_lock:
                         response = self._shared_exchange(uuid.uuid4().hex, {
@@ -1378,6 +1385,15 @@ class SharedResourceMixin:
                 "site_options": sorted(site_options, key=str.casefold),
                 "filter_version": CATEGORY_FILTER_VERSION,
             }
+        return self._shared_records_response(data, kind, started)
+
+    def _shared_records_response(self, data, kind, started):
+        elapsed = time.perf_counter() - started
+        if elapsed >= 0.5:
+            logger.info(
+                f"共享审批记录查询耗时 {elapsed:.2f} 秒：类别 {kind}，"
+                f"结果 {len(data.get('items') or [])}/{data.get('total', 0)} 条"
+            )
         return schemas.Response(success=True, data=self._shared_record_display_page(data, kind))
 
     def _shared_record_display_page(self, data, kind):

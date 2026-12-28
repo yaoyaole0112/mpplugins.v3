@@ -1544,12 +1544,17 @@ class PluginSetupTests(unittest.TestCase):
         first = {**file_row(), "path": "Show.S01E01.mkv", "private_url": "do-not-expose"}
         second = {**file_row(2, 2), "path": "Show.S01E02.mkv"}
         third = {**file_row(3, 3), "path": "Show.S01E03.mkv"}
+        created = time.time() - 120
+        updated = created + 60
         entry = {"request_id": "a" * 32, "title": "Show S01", "phase": "queued", "task_id": "task",
-                 "created": 1794711600, "updated": 1794711660, "downloader": "QB", "files": [first, second, third],
+                 "created": created, "updated": updated, "downloader": "QB", "files": [first, second, third],
                  "approved": {first["id"]: "b" * 32}, "done": [first["id"]],
                  "rejected": [{"id": second["id"], "reason": "同规格已占位或已完成", "owner": "Peer"}],
                  "body": {"secret": "do-not-expose"}, "hash": "do-not-expose"}
         p._shared_claims = {entry["request_id"]: entry}
+        summary = p.get_shared_status(summary_only=True).data
+        self.assertNotIn("requests", summary)
+        self.assertNotIn("records", summary)
         response = p.get_shared_status().data["requests"][0]
         self.assertEqual(response["created"], entry["created"])
         self.assertEqual(response["updated"], entry["updated"])

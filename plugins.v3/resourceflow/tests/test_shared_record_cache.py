@@ -52,6 +52,24 @@ class SharedRecordCacheTests(unittest.TestCase):
         self.assertEqual(duplicate["approved"], [])
         self.assertEqual(duplicate["rejected"][0]["claim"], first)
 
+    def test_grouped_cache_filter_keeps_all_files_in_matching_request(self):
+        first, second = self.reserve(file_row(1, 1), file_row(2, 2))["approved"]
+        self.sync()
+        with self.cache.connect() as db:
+            row = db.execute("SELECT data FROM mirror WHERE id=?", (first["claim"],)).fetchone()
+            item = json.loads(row["data"])
+            item["state"] = "completed"
+            db.execute("UPDATE mirror SET state='completed',data=? WHERE id=?",
+                       (canonical(item), first["claim"]))
+        result = self.cache.search(
+            self.scope, "", "completed", 1, 20, grouped=True,
+        )
+        self.assertEqual(result["total"], 1)
+        row, = result["items"]
+        self.assertEqual(row["aggregated_count"], 2)
+        self.assertEqual(row["state_counts"], {"completed": 1, "reserved": 1})
+        self.assertEqual(set(row["claim_ids"]), {first["claim"], second["claim"]})
+
     def test_record_sync_version_is_bumped_for_display_spec_cache_refresh(self):
         self.assertEqual(SYNC_VERSION, 8)
         self.assertEqual(self.store.authority()["record_sync_version"], SYNC_VERSION)

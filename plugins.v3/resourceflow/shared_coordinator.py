@@ -115,6 +115,14 @@ class CoordinatorStore:
                     state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS claims_identity
                     ON claims(group_id, media_type, tmdb_id, season, state);
+                CREATE INDEX IF NOT EXISTS claims_records_created
+                    ON claims(group_id, created DESC, id);
+                CREATE INDEX IF NOT EXISTS claims_records_state
+                    ON claims(group_id, state, created DESC, request_id);
+                CREATE INDEX IF NOT EXISTS claims_records_type
+                    ON claims(group_id, media_type, created DESC, request_id);
+                CREATE INDEX IF NOT EXISTS claims_records_owner_filter
+                    ON claims(group_id, label, created, request_id);
                 CREATE INDEX IF NOT EXISTS claims_scope
                     ON claims(group_id, media_type, season, state);
                 CREATE INDEX IF NOT EXISTS claims_unbound_owner
@@ -169,6 +177,10 @@ class CoordinatorStore:
             db.execute("UPDATE claims SET media_id=CAST(tmdb_id AS TEXT) WHERE media_id=''")
             db.execute("CREATE INDEX IF NOT EXISTS claims_media_identity "
                        "ON claims(group_id,media_type,media_source,media_id,season,state)")
+            db.execute("CREATE INDEX IF NOT EXISTS claims_records_category_filter "
+                       "ON claims(group_id,media_category,created,request_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS claims_records_site_filter "
+                       "ON claims(group_id,site_name,created,request_id)")
             db.execute("INSERT OR IGNORE INTO meta VALUES ('authority_id', ?)", (canonical(uuid.uuid4().hex),))
             db.executescript("""
                 BEGIN IMMEDIATE;
@@ -1405,6 +1417,106 @@ class CoordinatorStore:
             result.append(item)
         return result
 
+    def records_by_ids(self, claim_ids):
+        wanted = {value for value in claim_ids if isinstance(value, str) and value}
+        if not wanted:
+            return {}
+        result = {}
+        with self.connect() as db:
+            values = sorted(wanted)
+            for start in range(0, len(values), 500):
+                batch = values[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = db.execute(
+                    f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
+                    f"WHERE group_id=? AND id IN ({placeholders})",
+                    (self.group, *batch),
+                )
+                for row in rows:
+                    item = display_record(row)
+                    if item["media_source"] == "douban" and item["tmdb_id"] == 0:
+                        item["tmdb_id"] = None
+                    result[item["id"]] = item
+        return result
+
+    def _record_filter_options(self, db, cutoff):
+        owners = {row["label"] for row in db.execute(
+            "SELECT DISTINCT label FROM claims WHERE group_id=? AND created>=? AND label<>''",
+            (self.group, cutoff),
+        )}
+        sites = {row["site_name"] for row in db.execute(
+            "SELECT DISTINCT site_name FROM claims WHERE group_id=? AND created>=? AND site_name<>''",
+            (self.group, cutoff),
+        )}
+        categories = set()
+        for row in db.execute(
+                "SELECT DISTINCT media_category FROM claims "
+                "WHERE group_id=? AND created>=? AND media_category<>''",
+                (self.group, cutoff)):
+            categories.update(value.strip() for value in row["media_category"].split("、") if value.strip())
+        return owners, categories, sites
+
+    def _record_request_ids(self, db, cutoff, status="", media_type="", owner="",
+                            media_category="", site_name="", options=None):
+        # These filters can be pushed down independently. Intersect request IDs,
+        # then load every constituent claim for matching requests so aggregation
+        # and the final Python predicates keep their existing semantics.
+        predicates = []
+        for column, value in (("state", status), ("media_type", media_type)):
+            if value:
+                predicates.append((column, value))
+        from .record_search import _normalize
+        option_owners, _, option_sites = options or (set(), set(), set())
+        if owner:
+            owner_values = {value for value in option_owners
+                            if _normalize(value) == _normalize(owner)}
+            if not owner_values:
+                return set()
+            predicates.append(("label", owner_values))
+        if site_name:
+            site_values = {value for value in option_sites
+                           if _normalize(value) == _normalize(site_name)}
+            if not site_values:
+                return set()
+            predicates.append(("site_name", site_values))
+        if media_category:
+            rows = db.execute(
+                "SELECT DISTINCT media_category FROM claims "
+                "WHERE group_id=? AND created>=? AND media_category<>''",
+                (self.group, cutoff),
+            )
+            category_values = {
+                row["media_category"] for row in rows
+                if any(_normalize(part.strip()) == _normalize(media_category)
+                       for part in row["media_category"].split("、") if part.strip())
+            }
+            if not category_values:
+                return set()
+            predicates.append(("media_category", category_values))
+        if not predicates:
+            return None
+        request_ids = None
+        for column, value in predicates:
+            if isinstance(value, set):
+                values = sorted(value)
+                found = set()
+                for start in range(0, len(values), 500):
+                    batch = values[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    sql = (f"SELECT DISTINCT request_id FROM claims WHERE group_id=? AND created>=? "
+                           f"AND {column} IN ({placeholders})")
+                    params = (self.group, cutoff, *batch)
+                    found.update(row["request_id"] for row in db.execute(sql, params))
+            else:
+                sql = (f"SELECT DISTINCT request_id FROM claims WHERE group_id=? AND created>=? "
+                       f"AND {column}=?")
+                params = (self.group, cutoff, value)
+                found = {row["request_id"] for row in db.execute(sql, params)}
+            request_ids = found if request_ids is None else request_ids & found
+            if not request_ids:
+                return set()
+        return request_ids
+
     def has_unfinished(self):
         with self.connect() as db:
             return bool(db.execute("SELECT 1 FROM claims WHERE group_id=? AND state IN ('reserved','queued') LIMIT 1",
@@ -1415,19 +1527,38 @@ class CoordinatorStore:
         cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
         with self.connect() as db:
             db.execute("BEGIN")
-            titles = self._media_titles(db)
-            rows = db.execute(
-                f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
-                "WHERE group_id=? AND created>=? ORDER BY created DESC, id",
-                (self.group, cutoff))
+            owners, categories, sites = self._record_filter_options(db, cutoff)
+            request_ids = self._record_request_ids(
+                db, cutoff, status, media_type, owner, media_category, site_name,
+                options=(owners, categories, sites),
+            )
+            if request_ids is not None and not request_ids:
+                rows = []
+            elif request_ids is None:
+                rows = db.execute(
+                    f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
+                    "WHERE group_id=? AND created>=? ORDER BY created DESC, id",
+                    (self.group, cutoff))
+            else:
+                rows = []
+                values = sorted(request_ids)
+                for start in range(0, len(values), 500):
+                    batch = values[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    rows.extend(db.execute(
+                        f"SELECT {','.join(RECORD_COLUMNS)} FROM claims "
+                        f"WHERE group_id=? AND created>=? AND request_id IN ({placeholders}) "
+                        "ORDER BY created DESC, id",
+                        (self.group, cutoff, *batch),
+                    ).fetchall())
+                rows.sort(key=lambda row: (-row["created"], row["id"]))
             items = []
             for row in rows:
                 item = display_record(row)
-                item["media_title"] = record_display_title(item, titles)
                 items.append(item)
-        owners = {owner for item in items for owner in record_owners(item)}
-        categories = {value for item in items for value in media_categories(item)}
-        sites = {item["site_name"] for item in items if item.get("site_name")}
+            titles = self._media_titles(db, items)
+            for item in items:
+                item["media_title"] = record_display_title(item, titles)
         if grouped:
             items = aggregate_shared_records(items)
         items = [item for item in items
@@ -1446,11 +1577,33 @@ class CoordinatorStore:
         with self.connect() as db:
             return self._media_titles(db)
 
-    def _media_titles(self, db):
-        rows = db.execute(
-            "SELECT media_type,tmdb_id,media_source,media_id,media_title FROM claims "
-            "WHERE group_id=? AND media_title<>'' AND created>=? ORDER BY updated, id",
-            (self.group, time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60))
+    def _media_titles(self, db, records=None):
+        if records is None:
+            rows = db.execute(
+                "SELECT media_type,tmdb_id,media_source,media_id,media_title FROM claims "
+                "WHERE group_id=? AND media_title<>'' AND created>=? ORDER BY updated, id",
+                (self.group, time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60))
+            return localized_record_titles(map(dict, rows))
+        from .record_search import record_title_key
+        wanted = {record_title_key(row) for row in records}
+        wanted.discard(None)
+        if not wanted:
+            return {}
+        tmdb_ids = sorted({key[1] for key in wanted if len(key) == 2 and isinstance(key[1], int)})
+        douban_ids = sorted({key[2] for key in wanted if len(key) == 3 and key[1] == "douban"})
+        rows = []
+        for identities, column, source_clause in (
+                (tmdb_ids, "tmdb_id", "media_source<>'douban'"),
+                (douban_ids, "media_id", "media_source='douban'")):
+            for start in range(0, len(identities), 500):
+                batch = identities[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows.extend(db.execute(
+                    "SELECT media_type,tmdb_id,media_source,media_id,media_title FROM claims "
+                    f"WHERE group_id=? AND media_title<>'' AND created>=? AND {source_clause} "
+                    f"AND {column} IN ({placeholders}) ORDER BY updated, id",
+                    (self.group, time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60, *batch),
+                ).fetchall())
         return localized_record_titles(map(dict, rows))
 
 

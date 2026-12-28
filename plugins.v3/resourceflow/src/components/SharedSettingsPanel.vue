@@ -173,7 +173,8 @@ async function load(reset = false) {
   // Status and records are independent endpoints; start them together so the
   // first view does not wait for the status request before showing records.
   const recordsPromise = props.mode === 'records' ? loadRecords() : Promise.resolve()
-  const data = unwrapResponse(await props.api.get(`${props.pluginBase}/shared/status`))
+  const statusQuery = props.mode === 'records' ? '?summary_only=true' : ''
+  const data = unwrapResponse(await props.api.get(`${props.pluginBase}/shared/status${statusQuery}`))
   state.value = data
   ready.value = true
   if (props.mode === 'settings') {

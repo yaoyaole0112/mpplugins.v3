@@ -11,7 +11,7 @@ from .channel_dedup import filename_title_aliases, normalize_specs, normalize_ti
 from .record_search import (
     CATEGORY_FILTER_VERSION, aggregate_shared_records, localized_record_titles,
     matches_media_category, matches_media_type, matches_owner, matches_record, matches_shared_status,
-    matches_site_name, media_categories, record_owners,
+    matches_site_name, media_categories, record_owners, _normalize,
     record_display_title, record_page,
 )
 from .shared_protocol import ID_PATTERN, SharedError, canonical
@@ -266,6 +266,16 @@ class SharedRecordCache:
                     media_id TEXT NOT NULL DEFAULT '',
                     season INTEGER, state TEXT NOT NULL, updated REAL NOT NULL, data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS mirror_scope ON mirror(media_type, season, state);
+                CREATE INDEX IF NOT EXISTS mirror_records_created
+                    ON mirror(json_extract(data, '$.created') DESC, id);
+                CREATE INDEX IF NOT EXISTS mirror_records_request
+                    ON mirror(json_extract(data, '$.request_id'));
+                CREATE INDEX IF NOT EXISTS mirror_records_owner
+                    ON mirror(json_extract(data, '$.label'));
+                CREATE INDEX IF NOT EXISTS mirror_records_site
+                    ON mirror(json_extract(data, '$.site_name'));
+                CREATE INDEX IF NOT EXISTS mirror_records_category
+                    ON mirror(json_extract(data, '$.media_category'));
                 CREATE TABLE IF NOT EXISTS progress (
                     singleton INTEGER PRIMARY KEY CHECK (singleton=1), scope TEXT NOT NULL,
                     cursor INTEGER NOT NULL, more INTEGER NOT NULL, checked_at REAL NOT NULL);
@@ -278,6 +288,8 @@ class SharedRecordCache:
             db.execute("UPDATE mirror SET media_id=CAST(tmdb_id AS TEXT) WHERE media_id=''")
             db.execute("DROP INDEX IF EXISTS mirror_identity")
             db.execute("CREATE INDEX mirror_identity ON mirror(media_type,media_source,media_id,season,state)")
+            db.execute("CREATE INDEX IF NOT EXISTS mirror_display_titles "
+                       "ON mirror(media_type,media_source,tmdb_id)")
         self.path.chmod(0o600)
 
     @contextmanager
@@ -296,6 +308,24 @@ class SharedRecordCache:
                 return self.progress(scope, connection)
         row = db.execute("SELECT cursor,more,checked_at FROM progress WHERE scope=?", (scope,)).fetchone()
         return dict(row) if row else {"cursor": 0, "more": True, "checked_at": 0}
+
+    def records_by_ids(self, claim_ids):
+        wanted = {value for value in claim_ids if isinstance(value, str) and value}
+        if not wanted:
+            return {}
+        result = {}
+        with self.connect() as db:
+            values = sorted(wanted)
+            for start in range(0, len(values), 500):
+                batch = values[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = db.execute(
+                    f"SELECT id,data FROM mirror WHERE id IN ({placeholders})",
+                    batch,
+                )
+                for row in rows:
+                    result[row["id"]] = json.loads(row["data"])
+        return result
 
     def apply(self, scope, cursor, result, checked_at):
         records, more, reset = result.get("changes"), result.get("more"), result.get("reset")
@@ -371,19 +401,74 @@ class SharedRecordCache:
             db.execute("BEGIN")
             if self.progress(scope, db)["more"]:
                 return None
-            titles = self._media_titles(db)
-            rows = db.execute(
-                "SELECT data FROM mirror WHERE json_extract(data, '$.created')>=? "
-                "ORDER BY json_extract(data, '$.created') DESC, id", (cutoff,))
+            owners = {
+                row["value"] for row in db.execute(
+                    "SELECT DISTINCT json_extract(data, '$.label') AS value FROM mirror "
+                    "WHERE json_extract(data, '$.created')>=?",
+                    (cutoff,),
+                ) if isinstance(row["value"], str) and row["value"]
+            }
+            sites = {
+                row["value"] for row in db.execute(
+                    "SELECT DISTINCT json_extract(data, '$.site_name') AS value FROM mirror "
+                    "WHERE json_extract(data, '$.created')>=?",
+                    (cutoff,),
+                ) if isinstance(row["value"], str) and row["value"]
+            }
+            categories = set()
+            for row in db.execute(
+                    "SELECT DISTINCT json_extract(data, '$.media_category') AS value FROM mirror "
+                    "WHERE json_extract(data, '$.created')>=?",
+                    (cutoff,)):
+                if isinstance(row["value"], str):
+                    categories.update(part.strip() for part in row["value"].split("、") if part.strip())
+            request_ids = self._record_request_ids(
+                db, cutoff, status, media_type, owner, media_category, site_name,
+            ) if grouped else None
+            if request_ids is not None and not request_ids:
+                rows = []
+            elif request_ids is not None:
+                rows = []
+                values = sorted(request_ids)
+                for start in range(0, len(values), 500):
+                    batch = values[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    rows.extend(db.execute(
+                        f"SELECT data FROM mirror WHERE json_extract(data, '$.created')>=? "
+                        f"AND json_extract(data, '$.request_id') IN ({placeholders}) "
+                        "ORDER BY json_extract(data, '$.created') DESC, id",
+                        (cutoff, *batch),
+                    ).fetchall())
+                rows.sort(key=lambda row: (
+                    -float((json.loads(row["data"]) or {}).get("created") or 0),
+                    str((json.loads(row["data"]) or {}).get("id") or ""),
+                ))
+            else:
+                conditions = ["json_extract(data, '$.created')>=?"]
+                params = [cutoff]
+                if status and not grouped:
+                    conditions.append("state=?")
+                    params.append(status)
+                if media_type and not grouped:
+                    conditions.append("media_type=?")
+                    params.append(media_type)
+                if owner and not grouped:
+                    conditions.append("json_extract(data, '$.label')=?")
+                    params.append(owner)
+                if site_name and not grouped:
+                    conditions.append("json_extract(data, '$.site_name')=?")
+                    params.append(site_name)
+                rows = db.execute(
+                    "SELECT data FROM mirror WHERE " + " AND ".join(conditions) +
+                    " ORDER BY json_extract(data, '$.created') DESC, id", params)
             items = []
             for row in rows:
                 item = json.loads(row["data"])
                 item["specs"] = normalize_specs(item["specs"])
-                item["media_title"] = record_display_title(item, titles)
                 items.append(item)
-        owners = {owner for item in items for owner in record_owners(item)}
-        categories = {value for item in items for value in media_categories(item)}
-        sites = {item["site_name"] for item in items if item.get("site_name")}
+            titles = self._media_titles(db, items)
+            for item in items:
+                item["media_title"] = record_display_title(item, titles)
         if grouped:
             items = aggregate_shared_records(items)
         items = [item for item in items
@@ -398,18 +483,107 @@ class SharedRecordCache:
             "filter_version": CATEGORY_FILTER_VERSION,
         }
 
+    def _record_request_ids(self, db, cutoff, status="", media_type="", owner="",
+                            media_category="", site_name=""):
+        predicates = []
+        if status:
+            predicates.append(("state", status))
+        if media_type:
+            predicates.append(("media_type", media_type))
+        for path, selected in (("$.label", owner), ("$.site_name", site_name)):
+            if selected:
+                rows = db.execute(
+                    f"SELECT DISTINCT json_extract(data, '{path}') AS value FROM mirror "
+                    "WHERE json_extract(data, '$.created')>=?",
+                    (cutoff,),
+                )
+                values = {row["value"] for row in rows
+                          if isinstance(row["value"], str)
+                          and _normalize(row["value"]) == _normalize(selected)}
+                if not values:
+                    return set()
+                predicates.append((f"json_extract(data, '{path}')", values))
+        if media_category:
+            rows = db.execute(
+                "SELECT DISTINCT json_extract(data, '$.media_category') AS value,"
+                "json_extract(data, '$.request_id') AS request_id FROM mirror "
+                "WHERE json_extract(data, '$.created')>=?",
+                (cutoff,),
+            )
+            request_ids = {
+                row["request_id"] for row in rows
+                if row["request_id"] and isinstance(row["value"], str)
+                and any(_normalize(part.strip()) == _normalize(media_category)
+                        for part in row["value"].split("、") if part.strip())
+            }
+            if not request_ids:
+                return set()
+            predicates.append(("__request_ids__", request_ids))
+        request_ids = None
+        for column, value in predicates:
+            if column == "__request_ids__":
+                found = value
+            elif isinstance(value, set):
+                found = set()
+                values = sorted(value)
+                for start in range(0, len(values), 500):
+                    batch = values[start:start + 500]
+                    rows = db.execute(
+                        f"SELECT DISTINCT json_extract(data, '$.request_id') AS request_id "
+                        f"FROM mirror WHERE json_extract(data, '$.created')>=? AND {column} IN "
+                        f"({','.join('?' for _ in batch)})",
+                        (cutoff, *batch),
+                    )
+                    found.update(row["request_id"] for row in rows if row["request_id"])
+            else:
+                rows = db.execute(
+                    f"SELECT DISTINCT json_extract(data, '$.request_id') AS request_id "
+                    f"FROM mirror WHERE json_extract(data, '$.created')>=? AND {column}=?",
+                    (cutoff, value),
+                )
+                found = {row["request_id"] for row in rows if row["request_id"]}
+            request_ids = found if request_ids is None else request_ids & found
+            if not request_ids:
+                return set()
+        return request_ids
+
     def media_titles(self, scope):
         with self.connect() as db:
             db.execute("BEGIN")
             return {} if self.progress(scope, db)["more"] else self._media_titles(db)
 
     @staticmethod
-    def _media_titles(db):
-        rows = db.execute("SELECT media_type, tmdb_id, media_source, media_id, "
-                          "json_extract(data, '$.media_title') AS media_title "
-                          "FROM mirror WHERE media_title <> '' AND json_extract(data, '$.created')>=? "
-                          "ORDER BY updated, id",
-                          (time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60,))
+    def _media_titles(db, records=None):
+        cutoff = time.time() - HISTORY_DISPLAY_DAYS * 24 * 60 * 60
+        if records is None:
+            rows = db.execute("SELECT media_type, tmdb_id, media_source, media_id, "
+                              "json_extract(data, '$.media_title') AS media_title "
+                              "FROM mirror WHERE json_extract(data, '$.media_title')<>'' "
+                              "AND json_extract(data, '$.created')>=? "
+                              "ORDER BY updated, id", (cutoff,))
+            return localized_record_titles(map(dict, rows))
+        from .record_search import record_title_key
+        wanted = {record_title_key(row) for row in records}
+        wanted.discard(None)
+        if not wanted:
+            return {}
+        tmdb_ids = sorted({key[1] for key in wanted if len(key) == 2 and isinstance(key[1], int)})
+        douban_ids = sorted({key[2] for key in wanted if len(key) == 3 and key[1] == "douban"})
+        rows = []
+        for identities, column, source_clause in (
+                (tmdb_ids, "tmdb_id", "media_source<>'douban'"),
+                (douban_ids, "media_id", "media_source='douban'")):
+            for start in range(0, len(identities), 500):
+                batch = identities[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows.extend(db.execute(
+                    "SELECT media_type, tmdb_id, media_source, media_id, "
+                    "json_extract(data, '$.media_title') AS media_title "
+                    "FROM mirror WHERE json_extract(data, '$.media_title')<>'' "
+                    f"AND json_extract(data, '$.created')>=? AND {source_clause} "
+                    f"AND {column} IN ({placeholders}) ORDER BY updated, id",
+                    (cutoff, *batch),
+                ).fetchall())
         return localized_record_titles(map(dict, rows))
 
 
