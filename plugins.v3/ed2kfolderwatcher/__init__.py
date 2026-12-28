@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.38"
+    plugin_version = "1.22.39"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -2881,17 +2881,17 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 receipt_sources = list(self._upload_receipts())
             if upload_only:
                 try:
-                    from app.db.oper.transferhistory import TransferHistoryOper
-
-                    oper = TransferHistoryOper()
-                    for root in monitor_roots(self._local_upload_folder):
-                        history_candidates.extend(
-                            (root, history)
-                            for history in oper.list_success_by_src(root, "local", recursive=True)
-                        )
+                    roots = monitor_roots(self._local_upload_folder)
+                    history_candidates = [
+                        (root, history)
+                        for history in self._list_recent_mp_histories(roots)
+                        for root in roots
+                        if Path(getattr(history, "src", "") or "").is_absolute()
+                        and self._upload_root_for(Path(history.src)) == Path(root)
+                    ]
                 except Exception as failure:
                     logger.warning(
-                        f"自动生成ED2K链接：读取MP成功整理历史失败，保留现有回执等待下轮补扫"
+                        f"自动生成ED2K链接：读取MP近2小时整理历史失败，保留现有回执等待下轮补扫"
                         f"（{type(failure).__name__}）"
                     )
         else:
@@ -2912,6 +2912,26 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 source = str(getattr(history, "src", "") or "")
                 path = Path(source)
                 if path.is_absolute() and self._upload_root_for(path) == Path(root):
+                    history_key = self._history_recovery_key(history, path)
+                    if self._history_recovery_is_terminal(history_key):
+                        continue
+                    if getattr(history, "status", None) is not True:
+                        self._history_recovery_notice_once(
+                            history_key,
+                            "transfer_failed",
+                            f"MP历史回执补偿跳过：MP整理失败：{path.name}",
+                            terminal=True,
+                        )
+                        continue
+                    existing = records.get(str(path.resolve())) or {}
+                    if existing.get("link"):
+                        self._history_recovery_notice_once(
+                            history_key,
+                            "ed2k_exists",
+                            f"MP历史回执补偿跳过：ED2K链接已生成：{path.name}",
+                            terminal=True,
+                        )
+                        continue
                     if self._recover_mp_upload_receipt(path, history):
                         receipt_sources.append(str(path.resolve()))
         for source in sorted(receipt_sources, key=filename_order):

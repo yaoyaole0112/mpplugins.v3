@@ -6,6 +6,7 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -254,23 +255,100 @@ class LocalUploadTests(unittest.TestCase):
         self.configure(mode="mp")
         path = self.sample()
         self.plugin._enabled = True
-        history = types.SimpleNamespace(src=str(path))
-        database = types.ModuleType("app.db")
-        database.__path__ = []
-        oper_module = types.ModuleType("app.db.oper")
-        oper_module.__path__ = []
-        history_module = types.ModuleType("app.db.oper.transferhistory")
-        history_module.TransferHistoryOper = lambda: types.SimpleNamespace(
-            list_success_by_src=lambda root, storage, recursive: [history]
+        history = types.SimpleNamespace(
+            src=str(path), status=True, date=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        with patch.dict(sys.modules, {
-            "app.db": database,
-            "app.db.oper": oper_module,
-            "app.db.oper.transferhistory": history_module,
-        }), patch.object(self.plugin, "_recover_mp_upload_receipt", return_value=True) as recover, \
+        with patch.object(self.plugin, "_list_recent_mp_histories", return_value=[history]), \
+                patch.object(self.plugin, "_recover_mp_upload_receipt", return_value=True) as recover, \
                 patch.object(self.plugin, "_iter_files", side_effect=AssertionError("must not walk upload sources")):
             self.plugin.scan(upload_only=True)
         recover.assert_called_once_with(path, history)
+
+    def test_mp_upload_scan_ignores_success_history_older_than_two_hours(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        with patch.object(self.plugin, "_list_recent_mp_histories", return_value=[]), \
+                patch.object(self.plugin, "_recover_mp_upload_receipt") as recover:
+            self.plugin.scan(upload_only=True)
+        recover.assert_not_called()
+
+    def test_failed_mp_history_is_terminal_and_warned_once(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        history = types.SimpleNamespace(src=str(path), status=False, id=777)
+        with patch.object(self.plugin, "_list_recent_mp_histories", return_value=[history]), \
+                patch.object(self.module.logger, "warning") as warning, \
+                patch.object(self.plugin, "_recover_mp_upload_receipt") as recover:
+            self.plugin.scan(upload_only=True)
+            self.plugin.scan(upload_only=True)
+        recover.assert_not_called()
+        matching = [
+            call for call in warning.call_args_list if "MP整理失败" in str(call)
+        ]
+        self.assertEqual(len(matching), 1)
+
+    def test_existing_ed2k_history_is_terminal_and_warned_once(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        history = types.SimpleNamespace(src=str(path), status=True, id=778)
+        records_path = self.plugin._paths()[2]
+        records_path.parent.mkdir(parents=True, exist_ok=True)
+        records_path.write_text(json.dumps({
+            str(path.resolve()): {"link": "ed2k://existing"},
+        }), encoding="utf-8")
+        with patch.object(self.plugin, "_list_recent_mp_histories", return_value=[history]), \
+                patch.object(self.module.logger, "warning") as warning, \
+                patch.object(self.plugin, "_recover_mp_upload_receipt") as recover:
+            self.plugin.scan(upload_only=True)
+            self.plugin.scan(upload_only=True)
+        recover.assert_not_called()
+        matching = [
+            call for call in warning.call_args_list if "ED2K链接已生成" in str(call)
+        ]
+        self.assertEqual(len(matching), 1)
+
+    def test_history_recovery_terminal_notice_is_persistent_and_once_only(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        history_id = "history-99"
+        with patch.object(self.module.logger, "warning") as warning:
+            self.plugin._history_recovery_notice_once(
+                history_id, "missing_local", "source missing", terminal=True,
+            )
+            self.plugin._history_recovery_notice_once(
+                history_id, "missing_local", "source missing", terminal=True,
+            )
+        warning.assert_called_once()
+        self.assertTrue(self.plugin._history_recovery_is_terminal(history_id))
+        self.assertEqual(
+            self.plugin._history_recovery_notices()[history_id]["categories"],
+            ["missing_local"],
+        )
+
+    def test_missing_local_history_is_not_warned_or_rechecked_after_first_notice(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        path.unlink()
+        history = types.SimpleNamespace(id=101)
+        with patch.object(self.module.logger, "warning") as warning:
+            self.assertFalse(self.plugin._recover_mp_upload_receipt(path, history))
+            self.assertFalse(self.plugin._recover_mp_upload_receipt(path, history))
+        warning.assert_called_once()
+        self.assertTrue(self.plugin._history_recovery_is_terminal("101"))
+
+    def test_transient_cloud_error_is_warned_once_but_not_terminal(self):
+        self.configure(mode="mp")
+        history_id = "history-100"
+        with patch.object(self.module.logger, "warning") as warning:
+            for _ in range(2):
+                self.plugin._history_recovery_notice_once(
+                    history_id, "cloud_error", "temporary 115 error",
+                )
+        warning.assert_called_once()
+        self.assertFalse(self.plugin._history_recovery_is_terminal(history_id))
 
     def test_completed_upload_is_not_queued_by_events_or_repeated_scans(self):
         self.configure(telegram_enabled=True, telegram_chat_id="@target", telegram_aggregate=False)

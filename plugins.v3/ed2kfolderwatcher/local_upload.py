@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import time
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from app.log import logger
@@ -18,6 +19,7 @@ UPLOAD_FIELDS = (
     "local_upload_target", "local_upload_rate", "local_upload_delete_source",
     "local_upload_delete_cloud_copy",
 )
+MP_HISTORY_RECOVERY_WINDOW = 2 * 60 * 60
 
 
 def plain_item(value):
@@ -137,6 +139,9 @@ class LocalUploadMixin:
 
     def _recover_mp_upload_receipt(self, path, history=None):
         """Recover an event receipt only when MP history and content both agree."""
+        history_id = self._history_recovery_key(history, path)
+        if self._history_recovery_is_terminal(history_id):
+            return False
         try:
             stat = path.stat()
             if not path.is_file() or self._upload_root_for(path) is None:
@@ -220,10 +225,114 @@ class LocalUploadMixin:
             logger.info(f"自动生成ED2K链接：已按MP成功历史及SHA1核验恢复上传回执：{path.name}")
             return True
         except Exception as failure:
-            logger.warning(
-                f"自动生成ED2K链接：MP历史回执补偿暂不可用：{path.name}（{type(failure).__name__}）"
-            )
+            if isinstance(failure, FileNotFoundError):
+                self._history_recovery_notice_once(
+                    history_id, "missing_local",
+                    f"MP历史回执补偿跳过：本地源文件已不存在：{path.name}",
+                    terminal=True,
+                )
+            elif isinstance(failure, CloudError) and self._history_cloud_target_missing(failure):
+                self._history_recovery_notice_once(
+                    history_id, "missing_cloud",
+                    f"MP历史回执补偿跳过：115目标文件已不存在：{path.name}",
+                    terminal=True,
+                )
+            elif isinstance(failure, CloudError):
+                self._history_recovery_notice_once(
+                    history_id, "cloud_error",
+                    f"MP历史回执补偿暂不可用：{path.name}（CloudError；后续扫描仍会重试）",
+                )
+            else:
+                self._history_recovery_notice_once(
+                    history_id, "recovery_error",
+                    f"MP历史回执补偿暂不可用：{path.name}（{type(failure).__name__}）",
+                )
             return False
+
+    def _history_recovery_notice_path(self):
+        return Path(self.get_data_path()) / "mp_history_recovery_notices.json"
+
+    @staticmethod
+    def _history_recovery_key(history, path):
+        history_id = getattr(history, "id", None) if history is not None else None
+        return str(history_id) if history_id is not None else str(path.resolve())
+
+    def _history_recovery_notices(self):
+        path = self._history_recovery_notice_path()
+        try:
+            notices = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(notices, dict):
+            raise ValueError("MP历史补偿提醒状态文件格式无效")
+        return notices
+
+    def _history_recovery_is_terminal(self, history_id):
+        try:
+            with self._upload_receipt_lock:
+                entry = self._history_recovery_notices().get(history_id) or {}
+                return entry.get("terminal") is True
+        except (OSError, ValueError, TypeError):
+            return False
+
+    def _history_recovery_notice_once(self, history_id, category, message, *, terminal=False):
+        path = self._history_recovery_notice_path()
+        try:
+            with self._upload_receipt_lock:
+                notices = self._history_recovery_notices()
+                entry = notices.setdefault(history_id, {})
+                if category in entry.get("categories", []):
+                    return False
+                categories = list(entry.get("categories", []))
+                categories.append(category)
+                notices[history_id] = {
+                    "categories": categories,
+                    "terminal": bool(entry.get("terminal") or terminal),
+                    "updated_at": time.time(),
+                }
+                self._atomic_write(path, json.dumps(notices, ensure_ascii=False))
+        except (OSError, ValueError, TypeError):
+            logger.exception("自动生成ED2K链接：保存MP历史补偿提醒状态失败")
+        logger.warning(f"自动生成ED2K链接：{message}")
+        return True
+
+    @staticmethod
+    def _history_cloud_target_missing(failure):
+        message = str(failure).casefold()
+        return any(marker in message for marker in (
+            "not found", "no such file", "file not exist", "file does not exist",
+            "文件不存在", "文件已删除", "文件已不存在", "目标不存在",
+            "路径未找到", "已移动或删除",
+        ))
+
+    def _list_recent_mp_histories(self, roots):
+        from sqlalchemy import or_, select
+        from app.db.models.transferhistory import TransferHistory
+        from app.db.oper.transferhistory import TransferHistoryOper
+
+        cutoff = datetime.fromtimestamp(
+            time.time() - MP_HISTORY_RECOVERY_WINDOW
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        root_conditions = []
+        for root in roots:
+            normalized = Path(root).as_posix().rstrip("/") or "/"
+            escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            root_conditions.extend((
+                TransferHistory.src == normalized,
+                TransferHistory.src.like(f"{escaped.rstrip('/')}/%", escape="\\"),
+            ))
+        if not root_conditions:
+            return []
+        statement = select(TransferHistory).where(
+            TransferHistory.src_storage == "local",
+            TransferHistory.date >= cutoff,
+            TransferHistory.status.in_((True, False)),
+            or_(*root_conditions),
+        )
+        oper = TransferHistoryOper()
+        return oper._execute_sync_query(
+            lambda session: list(session.execute(statement).scalars().all())
+        )
 
     def _revalidate_mp_receipt(self, path, stat, record):
         receipt = self._mp_upload_receipt(path, stat, allow_recheck=True)
