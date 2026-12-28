@@ -141,6 +141,48 @@ class Ed2kTests(unittest.TestCase):
         self.plugin.on_local_upload_transfer.assert_called_once_with(event)
         clone.on_local_upload_transfer.assert_called_once_with(event)
 
+    def test_relevant_transfer_event_without_running_plugin_raises_for_outbox_retry(self):
+        event = types.SimpleNamespace(event_data={
+            "fileitem": {"storage": "local", "path": str(self.create())},
+            "transferinfo": {
+                "success": True,
+                "target_item": {"storage": "115网盘Plus", "type": "file"},
+            },
+        })
+        with patch.object(self.module, "_running_ed2k_instances", return_value=()):
+            with self.assertRaisesRegex(RuntimeError, "尚未被.*持久接收"):
+                self.module._dispatch_transfer_complete(event)
+
+    def test_irrelevant_transfer_event_without_running_plugin_is_ignored(self):
+        event = types.SimpleNamespace(event_data={
+            "fileitem": {"storage": "local", "path": str(self.create())},
+            "transferinfo": {
+                "success": True,
+                "target_item": {"storage": "CloudDrive储存", "type": "file"},
+            },
+        })
+        with patch.object(self.module, "_running_ed2k_instances", return_value=()):
+            self.module._dispatch_transfer_complete(event)
+
+    def test_model_payload_transfer_event_without_running_plugin_raises_for_outbox_retry(self):
+        class Payload:
+            def __init__(self, **values):
+                self.values = values
+
+            def model_dump(self, mode=None):
+                return self.values
+
+        event = types.SimpleNamespace(event_data={
+            "fileitem": Payload(storage="local", path=str(self.create())),
+            "transferinfo": Payload(
+                success=True,
+                target_item=Payload(storage="115网盘Plus", type="file"),
+            ),
+        })
+        with patch.object(self.module, "_running_ed2k_instances", return_value=()):
+            with self.assertRaisesRegex(RuntimeError, "尚未被.*持久接收"):
+                self.module._dispatch_transfer_complete(event)
+
     def test_running_instances_include_same_named_class_from_clone_module(self):
         clone_class = type("Ed2kFolderWatcher", (), {})
         clone = clone_class()

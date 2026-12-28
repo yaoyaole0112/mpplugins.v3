@@ -2873,11 +2873,27 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
         batch_id = self._new_batch("local-scan")
         recovery = {"records": records}
         mp_upload = self._local_upload_enabled and self._local_upload_mode == "mp"
+        history_candidates = []
         if mp_upload:
             from .cloud_storage import monitor_roots
             folders = [] if upload_only else [Path(root) for root in monitor_roots(self._folder)]
             with self._upload_receipt_lock:
                 receipt_sources = list(self._upload_receipts())
+            if upload_only:
+                try:
+                    from app.db.oper.transferhistory import TransferHistoryOper
+
+                    oper = TransferHistoryOper()
+                    for root in monitor_roots(self._local_upload_folder):
+                        history_candidates.extend(
+                            (root, history)
+                            for history in oper.list_success_by_src(root, "local", recursive=True)
+                        )
+                except Exception as failure:
+                    logger.warning(
+                        f"自动生成ED2K链接：读取MP成功整理历史失败，保留现有回执等待下轮补扫"
+                        f"（{type(failure).__name__}）"
+                    )
         else:
             folders = self._local_roots(upload_only=upload_only)
             receipt_sources = []
@@ -2889,6 +2905,15 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 if self._stopping.is_set():
                     return
                 self._queue_event(path, batch_id=batch_id, recovery=recovery)
+        if mp_upload and upload_only:
+            for root, history in history_candidates:
+                if self._stopping.is_set():
+                    return
+                source = str(getattr(history, "src", "") or "")
+                path = Path(source)
+                if path.is_absolute() and self._upload_root_for(path) == Path(root):
+                    if self._recover_mp_upload_receipt(path, history):
+                        receipt_sources.append(str(path.resolve()))
         for source in sorted(receipt_sources, key=filename_order):
             if self._stopping.is_set():
                 return
@@ -2897,7 +2922,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 self._queue_event(path, batch_id=batch_id, recovery=recovery)
         self._seal_batch(batch_id)
         if mp_upload and upload_only:
-            logger.info("自动生成ED2K链接：仅补扫已有MP上传成功回执的文件；未上传文件不计算")
+            logger.info("自动生成ED2K链接：仅处理MP上传回执及经历史/SHA1核验恢复的文件；未上传文件不计算")
         else:
             logger.info("自动生成ED2K链接：本地增量补扫已入队，已有链接不会重复计算")
 
@@ -3314,10 +3339,48 @@ def _running_ed2k_instances():
 
 @eventmanager.register(EventType.TransferComplete)
 def _dispatch_transfer_complete(event):
-    for plugin in _running_ed2k_instances():
+    data = getattr(event, "event_data", None)
+    transfer = data.get("transferinfo") if isinstance(data, dict) else None
+    transfer = transfer.model_dump(mode="json") if hasattr(transfer, "model_dump") else transfer
+    target = transfer.get("target_item") if isinstance(transfer, dict) else None
+    target = target.model_dump(mode="json") if hasattr(target, "model_dump") else target
+    source = data.get("fileitem") if isinstance(data, dict) else None
+    source = source.model_dump(mode="json") if hasattr(source, "model_dump") else source
+    relevant = (
+        isinstance(data, dict)
+        and isinstance(transfer, dict)
+        and transfer.get("success") is True
+        and isinstance(source, dict)
+        and source.get("storage") == "local"
+        and isinstance(target, dict)
+    )
+    if relevant:
         try:
-            plugin.on_local_upload_transfer(event)
+            from app.application.storage import StorageHelper
+
+            relevant = StorageHelper().get_storage_type(str(target.get("storage") or "")) == "115网盘Plus"
+        except Exception:
+            relevant = target.get("storage") == "115网盘Plus"
+    instances = _running_ed2k_instances()
+    source_path = Path(source.get("path") or "") if relevant else None
+    relevant = relevant and (
+        not instances or any(
+            getattr(plugin, "_local_upload_enabled", False)
+            and getattr(plugin, "_local_upload_mode", None) == "mp"
+            and source_path is not None
+            and source_path.is_absolute()
+            and plugin._upload_root_for(source_path) is not None
+            for plugin in instances
+        )
+    )
+    accepted = False
+    for plugin in instances:
+        try:
+            accepted = bool(plugin.on_local_upload_transfer(event)) or accepted
         except Exception as failure:
             logger.exception(
                 f"自动生成ED2K链接：插件实例 {plugin.get_name()} 处理MP上传回执失败：{failure}"
             )
+            raise
+    if relevant and not accepted:
+        raise RuntimeError("MP上传成功回执尚未被自动生成ED2K链接插件持久接收")

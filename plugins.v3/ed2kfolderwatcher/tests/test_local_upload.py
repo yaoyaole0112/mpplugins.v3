@@ -151,6 +151,127 @@ class LocalUploadTests(unittest.TestCase):
         self.readback.assert_not_called()
         self.assertTrue(self.records()[str(path)]["upload_verified"])
 
+    def test_mp_event_normalizes_bound_storage_id_before_filtering(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        application = types.ModuleType("app.application")
+        application.__path__ = []
+        storage_module = types.ModuleType("app.application.storage")
+        storage_module.StorageHelper = lambda: types.SimpleNamespace(
+            get_storage_type=lambda value: "115网盘Plus" if value == "storage-115-bound" else value
+        )
+        with patch.dict(sys.modules, {
+            "app.application": application,
+            "app.application.storage": storage_module,
+        }):
+            accepted = self.plugin._on_local_upload_transfer(
+                self.event(path, {**self.remote, "storage": "storage-115-bound"})
+            )
+        self.assertTrue(accepted)
+        self.assertEqual(
+            self.plugin._upload_receipts()[str(path.resolve())]["item"]["storage"],
+            "115网盘Plus",
+        )
+
+    def test_mp_history_recovery_requires_source_and_target_sha1_match(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        target = dict(self.remote)
+        history = types.SimpleNamespace(
+            id=321,
+            dest_storage="115网盘Plus",
+            src_fileitem={
+                "storage": "local", "path": str(path), "name": path.name,
+                "size": path.stat().st_size,
+            },
+            dest_fileitem=target,
+        )
+        database = types.ModuleType("app.db")
+        database.__path__ = []
+        oper_module = types.ModuleType("app.db.oper")
+        oper_module.__path__ = []
+        history_module = types.ModuleType("app.db.oper.transferhistory")
+        history_module.TransferHistoryOper = lambda: types.SimpleNamespace(
+            get_success_by_src=lambda src, storage: history if src == str(path) and storage == "local" else None
+        )
+        with patch.dict(sys.modules, {
+            "app.db": database,
+            "app.db.oper": oper_module,
+            "app.db.oper.transferhistory": history_module,
+        }):
+            self.assertTrue(self.plugin._recover_mp_upload_receipt(path))
+            self.assertFalse(self.plugin._recover_mp_upload_receipt(path))
+        receipt = self.plugin._mp_upload_receipt(path, path.stat())
+        self.assertEqual(receipt["history_id"], 321)
+        self.assertEqual(receipt["item"]["fileid"], target["fileid"])
+        self.storage.file_sha1.assert_called_once()
+        self.assertEqual(self.storage.file_sha1.call_args.args[0]["fileid"], target["fileid"])
+
+    def test_mp_history_recovery_rejects_content_mismatch_and_changed_source_snapshot(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        history = types.SimpleNamespace(
+            id=322,
+            dest_storage="115网盘Plus",
+            src_fileitem={
+                "storage": "local", "path": str(path), "name": path.name,
+                "size": path.stat().st_size + 1,
+            },
+            dest_fileitem=dict(self.remote),
+        )
+        database = types.ModuleType("app.db")
+        database.__path__ = []
+        oper_module = types.ModuleType("app.db.oper")
+        oper_module.__path__ = []
+        history_module = types.ModuleType("app.db.oper.transferhistory")
+        history_module.TransferHistoryOper = lambda: types.SimpleNamespace(
+            get_success_by_src=lambda *_: history
+        )
+        with patch.dict(sys.modules, {
+            "app.db": database,
+            "app.db.oper": oper_module,
+            "app.db.oper.transferhistory": history_module,
+        }):
+            self.assertFalse(self.plugin._recover_mp_upload_receipt(path))
+        self.storage.file_sha1.assert_not_called()
+        self.assertEqual(self.plugin._upload_receipts(), {})
+
+        history.src_fileitem["size"] = path.stat().st_size
+        self.storage.file_sha1.side_effect = None
+        self.storage.file_sha1.return_value = "0" * 40
+        with patch.dict(sys.modules, {
+            "app.db": database,
+            "app.db.oper": oper_module,
+            "app.db.oper.transferhistory": history_module,
+        }):
+            self.assertFalse(self.plugin._recover_mp_upload_receipt(path))
+        self.assertEqual(self.plugin._upload_receipts(), {})
+
+    def test_mp_upload_scan_uses_success_history_candidates_for_recovery(self):
+        self.configure(mode="mp")
+        path = self.sample()
+        self.plugin._enabled = True
+        history = types.SimpleNamespace(src=str(path))
+        database = types.ModuleType("app.db")
+        database.__path__ = []
+        oper_module = types.ModuleType("app.db.oper")
+        oper_module.__path__ = []
+        history_module = types.ModuleType("app.db.oper.transferhistory")
+        history_module.TransferHistoryOper = lambda: types.SimpleNamespace(
+            list_success_by_src=lambda root, storage, recursive: [history]
+        )
+        with patch.dict(sys.modules, {
+            "app.db": database,
+            "app.db.oper": oper_module,
+            "app.db.oper.transferhistory": history_module,
+        }), patch.object(self.plugin, "_recover_mp_upload_receipt", return_value=True) as recover, \
+                patch.object(self.plugin, "_iter_files", side_effect=AssertionError("must not walk upload sources")):
+            self.plugin.scan(upload_only=True)
+        recover.assert_called_once_with(path, history)
+
     def test_completed_upload_is_not_queued_by_events_or_repeated_scans(self):
         self.configure(telegram_enabled=True, telegram_chat_id="@target", telegram_aggregate=False)
         path = self.sample()

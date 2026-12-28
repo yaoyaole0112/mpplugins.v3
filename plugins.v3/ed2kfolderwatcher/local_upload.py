@@ -32,6 +32,17 @@ def saved_item(value):
         "storage", "fileid", "type", "path", "name", "size", "modify_time", "pickcode")}
 
 
+def storage_type(storage):
+    if not storage:
+        return storage
+    try:
+        from app.application.storage import StorageHelper
+
+        return StorageHelper().get_storage_type(str(storage))
+    except Exception:
+        return storage
+
+
 def local_identity(stat):
     return [stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_dev, stat.st_ctime_ns]
 
@@ -123,6 +134,96 @@ class LocalUploadMixin:
         except ValueError:
             return None
         return receipt
+
+    def _recover_mp_upload_receipt(self, path, history=None):
+        """Recover an event receipt only when MP history and content both agree."""
+        try:
+            stat = path.stat()
+            if not path.is_file() or self._upload_root_for(path) is None:
+                return False
+            current_identity = local_identity(stat)
+            source_path = str(path.resolve())
+            with self._upload_receipt_lock:
+                existing = self._upload_receipts().get(source_path)
+            if existing and existing.get("identity") == current_identity:
+                return False
+
+            from app.db.oper.transferhistory import TransferHistoryOper
+
+            if history is None:
+                history = TransferHistoryOper().get_success_by_src(str(path), "local")
+            if not history or storage_type(getattr(history, "dest_storage", None)) != "115网盘Plus":
+                return False
+            source_item = plain_item(getattr(history, "src_fileitem", None))
+            target = saved_item(getattr(history, "dest_fileitem", None))
+            target["storage"] = storage_type(target.get("storage") or getattr(history, "dest_storage", None))
+            if (
+                source_item.get("storage") != "local"
+                or str(source_item.get("path") or "") != str(path)
+                or source_item.get("name") != path.name
+                or source_item.get("size") != stat.st_size
+                or target.get("storage") != "115网盘Plus"
+                or target.get("type") != "file"
+                or target.get("size") != stat.st_size
+                or not re.fullmatch(r"[1-9][0-9]{0,63}", str(target.get("fileid") or ""))
+            ):
+                return False
+            cloud_path(target.get("path"))
+
+            checksum = hashlib.sha1()
+            with path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    if self._stopping.is_set():
+                        return False
+                    checksum.update(chunk)
+            storage = self._upload_storage()
+            current_target = storage.fresh(target)
+            if any(
+                str(current_target.get(field)) != str(target.get(field))
+                for field in ("storage", "fileid", "type", "path", "name", "size")
+            ):
+                return False
+            remote_sha1 = storage.file_sha1(current_target)
+            if checksum.hexdigest() != remote_sha1:
+                logger.warning(
+                    f"自动生成ED2K链接：MP历史候选与当前文件SHA1不一致，拒绝恢复回执：{path.name}"
+                )
+                return False
+            if local_identity(path.stat()) != current_identity:
+                return False
+
+            receipt = {
+                "item": target,
+                "identity": current_identity,
+                "ctime_tolerant_identity": True,
+                "upload_kind": "unknown",
+                "received_at": time.time(),
+                "recovered_from_history": True,
+                "history_id": getattr(history, "id", None),
+            }
+            with self._upload_receipt_lock:
+                receipts = self._upload_receipts()
+                previous = receipts.get(source_path)
+                if previous and previous.get("identity") == current_identity:
+                    if all(
+                        str((previous.get("item") or {}).get(field)) == str(target.get(field))
+                        for field in ("storage", "fileid", "path", "name", "size", "type")
+                    ):
+                        return False
+                if self._stopping.is_set() or local_identity(path.stat()) != current_identity:
+                    return False
+                receipts[source_path] = receipt
+                self._atomic_write(
+                    Path(self.get_data_path()) / "local_upload_receipts.json",
+                    json.dumps(receipts, ensure_ascii=False),
+                )
+            logger.info(f"自动生成ED2K链接：已按MP成功历史及SHA1核验恢复上传回执：{path.name}")
+            return True
+        except Exception as failure:
+            logger.warning(
+                f"自动生成ED2K链接：MP历史回执补偿暂不可用：{path.name}（{type(failure).__name__}）"
+            )
+            return False
 
     def _revalidate_mp_receipt(self, path, stat, record):
         receipt = self._mp_upload_receipt(path, stat, allow_recheck=True)
@@ -525,22 +626,23 @@ class LocalUploadMixin:
 
     def _on_local_upload_transfer(self, event):
         if not self._enabled or not self._local_upload_enabled or self._local_upload_mode != "mp" or self._stopping.is_set():
-            return
+            return False
         data = getattr(event, "event_data", None)
         if not isinstance(data, dict):
-            return
+            return False
         source = plain_item(data.get("fileitem"))
         transfer = plain_item(data.get("transferinfo"))
         target = saved_item(transfer.get("target_item"))
+        target["storage"] = storage_type(target.get("storage"))
         if transfer.get("success") is not True or source.get("storage") != "local" or target.get("storage") != "115网盘Plus":
-            return
+            return False
         path = Path(source.get("path") or "")
         if not path.is_absolute() or self._upload_root_for(path) is None or target.get("type") != "file":
-            return
+            return False
         try:
             if not self._eligible(path):
                 logger.warning(f"自动生成ED2K链接：MP上传完成但本地文件已移走或不符合过滤条件：{path.name}；此模式请使用复制上传并保留本地文件")
-                return
+                return True
             identity = local_identity(path.stat())
             upload_kind = None
             try:
@@ -577,8 +679,10 @@ class LocalUploadMixin:
                 receipts[receipt_key] = receipt
                 self._atomic_write(Path(self.get_data_path()) / "local_upload_receipts.json", json.dumps(receipts, ensure_ascii=False))
             self._queue_event(path)
+            return True
         except (OSError, ValueError):
             logger.exception("自动生成ED2K链接：保存MP上传完成回执失败，保留本地文件")
+            raise
 
     def _recover_mp_upload_kind(self, path, record, receipt):
         if receipt.get("upload_kind") in {"instant", "ordinary"}:
