@@ -63,7 +63,7 @@ from .models import (
     ResourcePendingApprovalPayload, SharedReleaseConfirmPayload,
     migrated_identity_policy, task_spec_dedup_enabled,
 )
-from .brush_candidate_store import BrushCandidateStore
+from .brush_candidate_store import BrushCandidateStore, normalize_candidate
 from .resource_dedup import evidence_key, index_records, resource_slot
 from .record_search import matches_record, record_page
 from .recent_air_search import (
@@ -305,7 +305,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.55"
+    plugin_version = "1.1.56"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -2221,6 +2221,11 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         )
 
     @staticmethod
+    def _normalize_brush_candidate(value: Any) -> Optional[TorrentInfo]:
+        """Normalize equivalent chain result models without silently losing candidates."""
+        return normalize_candidate(value, TorrentInfo)
+
+    @staticmethod
     def _brush_candidate_claim_key(torrent: TorrentInfo) -> str:
         """Return a short-lived identity key that prevents concurrent duplicate work."""
         title = re.sub(r"\s+", " ", str(getattr(torrent, "title", "") or "")).strip().casefold()
@@ -2282,7 +2287,10 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 for key, _torrent, discovered_at in self._load_brush_candidate_queue(task_id)
             }
             rows = []
-            for torrent in list(candidates or [])[: self.BRUSH_PENDING_CANDIDATE_MAX]:
+            for candidate in list(candidates or [])[: self.BRUSH_PENDING_CANDIDATE_MAX]:
+                torrent = self._normalize_brush_candidate(candidate)
+                if not torrent:
+                    continue
                 key = self._brush_candidate_store_key(torrent)
                 rows.append((key, self._brush_candidate_payload(torrent), previous.get(key, time.time())))
             store.retain(task_id, rows)
@@ -2326,12 +2334,16 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not store:
             return [
                 (self._brush_candidate_store_key(torrent), torrent, time.time())
-                for torrent in self._peek_brush_candidate_queue(task_id)
+                for candidate in self._peek_brush_candidate_queue(task_id)
+                if (torrent := self._normalize_brush_candidate(candidate))
             ]
         result = []
         for key, payload, discovered_at in store.load(task_id):
             try:
-                result.append((key, self._brush_candidate_from_payload(payload), discovered_at))
+                torrent = self._normalize_brush_candidate(payload)
+                if not torrent:
+                    raise ValueError("invalid torrent payload")
+                result.append((key, torrent, discovered_at))
             except Exception as err:
                 logger.warning(f"忽略无法恢复的刷流候选 {key[:12]}：{type(err).__name__}")
         return result
@@ -2341,11 +2353,21 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         if not store or not candidates:
             return 0
         now = time.time()
-        rows = [
-            (self._brush_candidate_store_key(torrent), self._brush_candidate_payload(torrent), now)
-            for torrent in candidates
-            if isinstance(torrent, TorrentInfo)
-        ]
+        rows = []
+        rejected = 0
+        for candidate in candidates:
+            torrent = self._normalize_brush_candidate(candidate)
+            if not torrent:
+                rejected += 1
+                continue
+            rows.append((self._brush_candidate_store_key(torrent), self._brush_candidate_payload(torrent), now))
+        if rejected:
+            logger.warning(
+                f"刷流任务 [{task_id}] 有 {rejected}/{len(candidates)} 条候选无法规范化为 TorrentInfo，"
+                f"候选类型示例：{type(candidates[0]).__name__}"
+            )
+        if not rows:
+            return 0
         return store.upsert(task_id, rows, max_rows=self.BRUSH_PENDING_CANDIDATE_MAX)
 
     def _prioritize_brush_candidates(
@@ -2378,10 +2400,19 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     ) -> List[TorrentInfo]:
         """Merge deferred and fresh site results without losing new candidates."""
         merged: Dict[tuple, TorrentInfo] = {}
-        for torrent in list(pending or []) + list(fresh or []):
-            if not isinstance(torrent, TorrentInfo):
+        rejected = 0
+        candidates = list(pending or []) + list(fresh or [])
+        for candidate in candidates:
+            torrent = self._normalize_brush_candidate(candidate)
+            if not torrent:
+                rejected += 1
                 continue
             merged[self._brush_candidate_key(torrent)] = torrent
+        if rejected:
+            logger.warning(
+                f"刷流 RSS/列表候选合并时丢弃 {rejected}/{len(candidates)} 条无法规范化的记录，"
+                f"候选类型示例：{type(candidates[0]).__name__ if candidates else 'unknown'}"
+            )
         return list(merged.values())
 
     def _prepare_brush_search(self, task: BrushTaskConfig, report: dict) -> Optional[dict]:

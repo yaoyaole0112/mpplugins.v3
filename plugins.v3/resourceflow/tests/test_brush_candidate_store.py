@@ -3,15 +3,32 @@ import time
 import unittest
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 STORE_PATH = Path(__file__).resolve().parents[1] / "brush_candidate_store.py"
 STORE_SPEC = importlib.util.spec_from_file_location("brush_candidate_store", STORE_PATH)
 STORE_MODULE = importlib.util.module_from_spec(STORE_SPEC)
 STORE_SPEC.loader.exec_module(STORE_MODULE)
 BrushCandidateStore = STORE_MODULE.BrushCandidateStore
+normalize_candidate = STORE_MODULE.normalize_candidate
 
 
 class BrushCandidateStoreTests(unittest.TestCase):
+    def test_normalize_candidate_accepts_dict_and_model_like_values(self):
+        class Torrent:
+            def __init__(self, title, size=0):
+                self.title = title
+                self.size = size
+
+        class AlternateModel:
+            def __init__(self):
+                self.title = "from-attributes"
+                self.size = 42
+
+        self.assertEqual(normalize_candidate({"title": "from-dict", "size": 10}, Torrent).title, "from-dict")
+        self.assertEqual(normalize_candidate(AlternateModel(), Torrent).title, "from-attributes")
+        self.assertIsNone(normalize_candidate(object(), Torrent))
+
     def test_pending_candidates_survive_reopen_and_keep_first_discovery_time(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "candidates.sqlite3"

@@ -113,7 +113,7 @@
     "name": "资源刷流",
     "description": "独立资源刷流，使用 Tailscale 私网 HTTPS 共享下载审批，跨实例同规格下载前占位。",
     "labels": "刷流,资源去重,Tailscale",
-    "version": "1.1.55",
+    "version": "1.1.56",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/brush-flow.png",
     "author": "jxxghp,InfinityPacer,Seed680 / helios",
     "project_url": "https://github.com/yaoyaole0112/mpplugins.v3",
@@ -121,6 +121,7 @@
     "system_version": ">=3.0.0",
     "level": 2,
     "history": {
+      "v1.1.56": "修复 RSS 与站点列表候选返回为字典或兼容模型时被严格类型检查全部丢弃的问题；合并、入队和恢复统一规范化为 TorrentInfo，并在异常丢弃时记录数量与类型。",
       "v1.1.55": "RSS 为空、查询异常或达到疑似 50 条窗口时补查站点最新列表并合并去重；候选待处理队列改为 SQLite 持久化，重启后恢复，超过 3 分钟的积压按首次发现时间推进，同时记录队列深度与候选等待耗时。",
       "v1.1.54": "优化共享下载审批记录页加载：申请详情按 claim ID 批量读取，记录筛选前置到 SQLite 并增加查询索引，媒体标题只查询当前结果相关身份；记录页状态请求改为摘要模式，避免重复传输历史记录，并记录慢查询耗时。",
       "v1.1.53": "校验间接下载错误 JSON 和最终种子内容，对失败候选持久化退避 24 小时；促销截止时间缺失时记录跳过原因；全站 H&R 和未知状态受保护，按下载器标签区分跨任务普通删除记录；下载器快照异常时中止全局清理；新增默认关闭的严格订阅别名识别开关。",

@@ -8,6 +8,45 @@ import threading
 import time
 
 
+def normalize_candidate(value, model):
+    if isinstance(value, model):
+        return value
+    if isinstance(value, dict):
+        payload = value
+    else:
+        dump = getattr(value, "model_dump", None)
+        if callable(dump):
+            try:
+                payload = dump(mode="python")
+            except TypeError:
+                payload = dump()
+        else:
+            dump = getattr(value, "dict", None)
+            if callable(dump):
+                payload = dump()
+            else:
+                fields = getattr(model, "model_fields", None) or getattr(model, "__fields__", {})
+                payload = {
+                    name: getattr(value, name)
+                    for name in fields
+                    if hasattr(value, name)
+                }
+                if not payload:
+                    try:
+                        payload = vars(value)
+                    except TypeError:
+                        return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        validator = getattr(model, "model_validate", None)
+        if callable(validator):
+            return validator(payload)
+        return model(**payload)
+    except Exception:
+        return None
+
+
 class BrushCandidateStore:
     def __init__(self, path):
         self.path = Path(path)
