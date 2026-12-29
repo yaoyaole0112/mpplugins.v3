@@ -82,6 +82,48 @@ class BrushSchedulingTests(unittest.TestCase):
 
         self.assertEqual(calls, [torrents])
 
+    def test_old_candidates_are_advanced_after_one_fresh_candidate(self):
+        plugin, _task = self.make_plugin()
+        plugin.BRUSH_CANDIDATE_FAIRNESS_SECONDS = 180
+        now = time.time()
+        fresh = SimpleNamespace(title="fresh", pubdate="2026-12-29")
+        old_a = SimpleNamespace(title="old-a", pubdate="2026-12-01")
+        old_b = SimpleNamespace(title="old-b", pubdate="2026-12-02")
+        discovery = {
+            plugin._brush_candidate_store_key(fresh): now,
+            plugin._brush_candidate_store_key(old_a): now - 400,
+            plugin._brush_candidate_store_key(old_b): now - 300,
+        }
+
+        ordered = plugin._prioritize_brush_candidates([old_b, fresh, old_a], discovery)
+
+        self.assertEqual([item.title for item in ordered], ["fresh", "old-a", "old-b"])
+
+    def test_empty_rss_falls_back_to_browse_and_records_diagnostics(self):
+        plugin, task = self.make_plugin()
+        task.rss_support = True
+        plugin._site_search_slots = threading.BoundedSemaphore(value=1)
+        plugin._shared_download_gate = lambda _task: True
+        plugin._validate_task_reference = lambda _task: True
+        plugin.downloader = object()
+        plugin._is_current_time_in_range = lambda _task: True
+        plugin._shared_participates = lambda _task: False
+        plugin._merge_brush_candidates = lambda first, second: list(first) + list(second)
+        site = SimpleNamespace(name="Example", domain="example.org")
+        browse_row = SimpleNamespace(title="browse")
+
+        with patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
+            site_oper.return_value.get.return_value = site
+            chain.return_value.rss.return_value = []
+            chain.return_value.browse.return_value = [browse_row]
+
+            result = plugin._prepare_brush_search(task, {})
+
+        self.assertEqual(result["torrents"], [browse_row])
+        self.assertEqual(result["site"].name, "Example")
+        chain.return_value.rss.assert_called_once_with(domain="example.org")
+        chain.return_value.browse.assert_called_once_with(domain="example.org")
+
     def test_site_query_records_method_duration_and_result_count(self):
         plugin, task = self.make_plugin()
         plugin._task_context.task_id = task.id
