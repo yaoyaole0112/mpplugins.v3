@@ -124,6 +124,29 @@ class BrushSchedulingTests(unittest.TestCase):
         chain.return_value.rss.assert_called_once_with(domain="example.org")
         chain.return_value.browse.assert_called_once_with(domain="example.org")
 
+    def test_nonempty_rss_does_not_fetch_or_merge_browse_results(self):
+        plugin, task = self.make_plugin()
+        task.rss_support = True
+        plugin._site_search_slots = threading.BoundedSemaphore(value=1)
+        plugin._shared_download_gate = lambda _task: True
+        plugin._validate_task_reference = lambda _task: True
+        plugin.downloader = object()
+        plugin._is_current_time_in_range = lambda _task: True
+        plugin._shared_participates = lambda _task: False
+        plugin._merge_brush_candidates = lambda *_args: self.fail("RSS-only results must not be merged")
+        site = SimpleNamespace(name="Example", domain="example.org")
+        rss_rows = [SimpleNamespace(title=f"rss-{index}") for index in range(80)]
+
+        with patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
+            site_oper.return_value.get.return_value = site
+            chain.return_value.rss.return_value = rss_rows
+
+            result = plugin._prepare_brush_search(task, {})
+
+        self.assertEqual(result["torrents"], rss_rows)
+        chain.return_value.rss.assert_called_once_with(domain="example.org")
+        chain.return_value.browse.assert_not_called()
+
     def test_site_query_records_method_duration_and_result_count(self):
         plugin, task = self.make_plugin()
         plugin._task_context.task_id = task.id

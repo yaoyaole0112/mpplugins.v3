@@ -305,7 +305,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.56"
+    plugin_version = "1.1.57"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -333,7 +333,6 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     BRUSH_CANDIDATE_CLAIM_TTL_SECONDS = 10 * 60
     BRUSH_PENDING_CANDIDATE_MAX = 4096
     BRUSH_CANDIDATE_FAIRNESS_SECONDS = 3 * 60
-    BRUSH_RSS_SUSPECT_LIMIT = 50
     INDIRECT_DOWNLOAD_BACKOFF_SECONDS = 24 * 60 * 60
 
     def init_plugin(self, config: dict = None) -> None:
@@ -2462,23 +2461,17 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                     rss_count = None
                 else:
                     rss_count = len(torrents)
-                if rss_count is not None:
-                    fallback_reason = (
-                        "RSS 返回空结果" if not rss_count else
-                        f"RSS 返回 {rss_count} 条，达到疑似条数窗口"
-                        if rss_count >= self.BRUSH_RSS_SUSPECT_LIMIT else ""
+                if rss_count == 0:
+                    fallback_reason = "RSS 返回空结果"
+                    report["rss_fallback_reason"] = fallback_reason
+                    browse_torrents = TorrentsChain().browse(domain=site.domain) or []
+                    torrents = browse_torrents
+                    report["browse_fallback_count"] = len(browse_torrents)
+                    search_method = "rss-empty+browse"
+                    logger.info(
+                        f"刷流任务 [{task.name}] RSS 返回空结果，已回退站点最新列表："
+                        f"{site.name}，列表 {len(browse_torrents)} 条"
                     )
-                    if fallback_reason:
-                        report["rss_fallback_reason"] = fallback_reason
-                        browse_torrents = TorrentsChain().browse(domain=site.domain) or []
-                        torrents = self._merge_brush_candidates(torrents, browse_torrents)
-                        report["browse_fallback_count"] = len(browse_torrents)
-                        search_method = "rss+browse"
-                        logger.info(
-                            f"刷流任务 [{task.name}] RSS 补查最新列表：{site.name}，"
-                            f"原因 {fallback_reason}，RSS {rss_count} 条，列表 {len(browse_torrents)} 条，"
-                            f"合并 {len(torrents)} 条"
-                        )
             else:
                 torrents = TorrentsChain().browse(domain=site.domain) or []
         except Exception as err:
