@@ -67,6 +67,13 @@ class BrushCandidateStore:
                 CREATE INDEX IF NOT EXISTS idx_brush_candidates_task_age
                 ON brush_candidates(task_id, discovered_at)
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS brush_rss_state (
+                    site_key TEXT PRIMARY KEY,
+                    state TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+            """)
         self.path.chmod(0o600)
 
     def _connect(self):
@@ -153,3 +160,29 @@ class BrushCandidateStore:
     def clear_task(self, task_id):
         with self._lock, closing(self._connect()) as db, db:
             db.execute("DELETE FROM brush_candidates WHERE task_id=?", (str(task_id),))
+
+    def load_rss_state(self, site_key):
+        with self._lock, closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT state FROM brush_rss_state WHERE site_key=?",
+                (str(site_key),),
+            ).fetchone()
+        if not row:
+            return {}
+        try:
+            value = json.loads(row["state"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def save_rss_state(self, site_key, state):
+        payload = self.encode(state if isinstance(state, dict) else {})
+        now = time.time()
+        with self._lock, closing(self._connect()) as db, db:
+            db.execute("""
+                INSERT INTO brush_rss_state(site_key,state,updated_at)
+                VALUES(?,?,?)
+                ON CONFLICT(site_key) DO UPDATE SET
+                    state=excluded.state,
+                    updated_at=excluded.updated_at
+            """, (str(site_key), payload, now))

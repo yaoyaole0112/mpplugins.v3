@@ -51,7 +51,7 @@ def build_release(root, output):
                 "shared_protocol.py", "shared_coordinator.py", "shared_plugin.py", "shared_models.py", "telegram_rpc.py",
                 "record_search.py", "shared_history.py", "shared_cache.py", "shared_http.py", "recent_air_ai.py",
                 "mediainfo.py", "detail_mediainfo.py", "incremental_claim_store.py",
-                "brush_candidate_store.py", "dist/assets/remoteEntry.js"}
+                "brush_candidate_store.py", "brush_rss_state.py", "dist/assets/remoteEntry.js"}
     if not required.issubset(names):
         raise ValueError("Release is missing runtime modules or the built frontend")
     output.mkdir(parents=True, exist_ok=True)

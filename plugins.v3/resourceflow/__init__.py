@@ -64,6 +64,11 @@ from .models import (
     migrated_identity_policy, task_spec_dedup_enabled,
 )
 from .brush_candidate_store import BrushCandidateStore, normalize_candidate
+from .brush_rss_state import gap_reason as brush_rss_gap_reason
+from .brush_rss_state import identity_keys as brush_rss_identity_keys
+from .brush_rss_state import pubdate_value as brush_rss_pubdate_value
+from .brush_rss_state import safety_sweep_due as brush_rss_safety_sweep_due
+from .brush_rss_state import sweep_retry_allowed as brush_rss_sweep_retry_allowed
 from .resource_dedup import evidence_key, index_records, resource_slot
 from .record_search import matches_record, record_page
 from .recent_air_search import (
@@ -305,7 +310,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.57"
+    plugin_version = "1.1.58"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -333,6 +338,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     BRUSH_CANDIDATE_CLAIM_TTL_SECONDS = 10 * 60
     BRUSH_PENDING_CANDIDATE_MAX = 4096
     BRUSH_CANDIDATE_FAIRNESS_SECONDS = 3 * 60
+    BRUSH_RSS_SAFETY_SWEEP_SECONDS = 6 * 60 * 60
+    BRUSH_RSS_SWEEP_RETRY_SECONDS = 15 * 60
+    BRUSH_RSS_SWEEP_CLAIM_TTL_SECONDS = 15 * 60
     INDIRECT_DOWNLOAD_BACKOFF_SECONDS = 24 * 60 * 60
 
     def init_plugin(self, config: dict = None) -> None:
@@ -358,6 +366,9 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         self._brush_pending_counts: Dict[str, int] = {}
         self._brush_candidate_queue_lock = threading.RLock()
         self._brush_candidate_queues: Dict[str, List[TorrentInfo]] = {}
+        self._brush_rss_state_lock = threading.RLock()
+        self._brush_rss_states: Dict[str, dict] = {}
+        self._brush_rss_sweep_claims: Dict[str, float] = {}
         try:
             self._brush_candidate_store = BrushCandidateStore(
                 Path(self.get_data_path()) / "brush-candidates.sqlite3"
@@ -2210,6 +2221,144 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
                 self._brush_turn_condition.notify_all()
 
     @staticmethod
+    def _brush_rss_site_key(site: Any) -> str:
+        site_id = str(getattr(site, "id", "") or "").strip()
+        domain = str(getattr(site, "domain", "") or "").strip().casefold()
+        if site_id and domain:
+            return f"{site_id}:{domain}"
+        return site_id or domain or "unknown"
+
+    def _load_brush_rss_state(self, site: Any) -> dict:
+        key = self._brush_rss_site_key(site)
+        with self._brush_rss_state_lock:
+            if key not in self._brush_rss_states:
+                store = getattr(self, "_brush_candidate_store", None)
+                try:
+                    self._brush_rss_states[key] = (
+                        store.load_rss_state(key) if store else {}
+                    )
+                except Exception as err:
+                    logger.warning(
+                        f"读取站点 RSS 水位失败：{getattr(site, 'name', key)}，"
+                        f"{type(err).__name__}: {err}"
+                    )
+                    self._brush_rss_states[key] = {}
+            return dict(self._brush_rss_states[key])
+
+    def _save_brush_rss_state(self, site: Any, state: dict) -> None:
+        key = self._brush_rss_site_key(site)
+        value = dict(state or {})
+        with self._brush_rss_state_lock:
+            current = self._brush_rss_states.get(key) or {}
+            current_time = brush_rss_pubdate_value(current.get("newest_pubdate"))
+            value_time = brush_rss_pubdate_value(value.get("newest_pubdate"))
+            if current_time and (not value_time or current_time > value_time):
+                for field in ("newest_key", "newest_keys", "newest_pubdate"):
+                    value[field] = current.get(field)
+            value["first_seen_at"] = min(
+                float(item)
+                for item in (current.get("first_seen_at"), value.get("first_seen_at"))
+                if item
+            ) if current.get("first_seen_at") or value.get("first_seen_at") else time.time()
+            for field in (
+                "last_rss_at",
+                "last_browse_at",
+                "last_browse_attempt_at",
+                "last_rss_error_at",
+            ):
+                if current.get(field):
+                    value[field] = max(float(value.get(field) or 0), float(current[field]))
+            self._brush_rss_states[key] = value
+            store = getattr(self, "_brush_candidate_store", None)
+            if store:
+                try:
+                    store.save_rss_state(key, value)
+                except Exception as err:
+                    logger.warning(
+                        f"保存站点 RSS 水位失败：{getattr(site, 'name', key)}，"
+                        f"{type(err).__name__}: {err}"
+                    )
+
+    def _claim_brush_rss_sweep(self, site: Any) -> bool:
+        key = self._brush_rss_site_key(site)
+        now = time.monotonic()
+        with self._brush_rss_state_lock:
+            expired = [
+                item for item, claimed_at in self._brush_rss_sweep_claims.items()
+                if now - claimed_at >= self.BRUSH_RSS_SWEEP_CLAIM_TTL_SECONDS
+            ]
+            for item in expired:
+                self._brush_rss_sweep_claims.pop(item, None)
+            if key in self._brush_rss_sweep_claims:
+                return False
+            self._brush_rss_sweep_claims[key] = now
+            return True
+
+    def _release_brush_rss_sweep(self, site: Any) -> None:
+        with self._brush_rss_state_lock:
+            self._brush_rss_sweep_claims.pop(self._brush_rss_site_key(site), None)
+
+    def _mark_brush_rss_sweep_attempt(self, site: Any) -> None:
+        state = self._load_brush_rss_state(site)
+        state.setdefault("first_seen_at", time.time())
+        state["last_browse_attempt_at"] = time.time()
+        self._save_brush_rss_state(site, state)
+
+    def _update_brush_rss_state(
+        self,
+        site: Any,
+        rss_torrents: List[TorrentInfo],
+        *,
+        browse_used: bool = False,
+        rss_error: bool = False,
+        advance_watermark: bool = True,
+    ) -> None:
+        state = self._load_brush_rss_state(site)
+        now = time.time()
+        state.setdefault("first_seen_at", now)
+        state["last_rss_at"] = now
+        if rss_error:
+            state["last_rss_error_at"] = now
+            if browse_used:
+                state["last_browse_at"] = now
+            self._save_brush_rss_state(site, state)
+            return
+        state["last_rss_count"] = len(rss_torrents or [])
+        if rss_torrents and advance_watermark:
+            dated = [
+                (brush_rss_pubdate_value(getattr(item, "pubdate", None)), item)
+                for item in rss_torrents
+            ]
+            valid_dates = [parsed for parsed, _item in dated if parsed]
+            newest_date = max(valid_dates) if valid_dates else None
+            newest_rows = [
+                item for parsed, item in dated
+                if parsed == newest_date
+            ] if newest_date else [rss_torrents[0]]
+            oldest_date = min(valid_dates) if valid_dates else None
+            oldest_rows = [
+                item for parsed, item in dated
+                if parsed == oldest_date
+            ] if oldest_date else [rss_torrents[-1]]
+            newest_keys = list(dict.fromkeys(
+                alias for item in newest_rows for alias in brush_rss_identity_keys(item)
+            ))
+            oldest_keys = list(dict.fromkeys(
+                alias for item in oldest_rows for alias in brush_rss_identity_keys(item)
+            ))
+            state.update({
+                "newest_key": newest_keys[0] if newest_keys else "",
+                "newest_keys": newest_keys,
+                "newest_pubdate": newest_date.isoformat() if newest_date else "",
+                "oldest_key": oldest_keys[0] if oldest_keys else "",
+                "oldest_keys": oldest_keys,
+                "oldest_pubdate": oldest_date.isoformat() if oldest_date else "",
+            })
+        if browse_used:
+            state["last_browse_at"] = now
+        self._save_brush_rss_state(site, state)
+
+    @staticmethod
     def _brush_candidate_key(torrent: TorrentInfo) -> tuple:
         return (
             str(getattr(torrent, "page_url", "") or ""),
@@ -2223,6 +2372,32 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     def _normalize_brush_candidate(value: Any) -> Optional[TorrentInfo]:
         """Normalize equivalent chain result models without silently losing candidates."""
         return normalize_candidate(value, TorrentInfo)
+
+    def _normalize_brush_candidate_batch(
+        self,
+        candidates: Any,
+        *,
+        task: BrushTaskConfig,
+        site: Any,
+        source: str,
+    ) -> List[TorrentInfo]:
+        rows = list(candidates or [])
+        normalized = []
+        rejected_types = []
+        for candidate in rows:
+            torrent = self._normalize_brush_candidate(candidate)
+            if torrent:
+                normalized.append(torrent)
+            else:
+                rejected_types.append(type(candidate).__name__)
+        rejected = len(rows) - len(normalized)
+        if rejected:
+            examples = ", ".join(dict.fromkeys(rejected_types))
+            logger.warning(
+                f"刷流任务 [{task.name}] {site.name} {source} 候选无法规范化："
+                f"{rejected}/{len(rows)} 条，类型 {examples or 'unknown'}"
+            )
+        return normalized
 
     @staticmethod
     def _brush_candidate_claim_key(torrent: TorrentInfo) -> str:
@@ -2354,12 +2529,28 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         now = time.time()
         rows = []
         rejected = 0
+        existing_rows = self._load_brush_candidate_queue(task_id)
+        existing_keys = {key for key, _existing, _at in existing_rows}
+        seen_aliases = {
+            alias
+            for _key, existing, _discovered_at in existing_rows
+            for alias in brush_rss_identity_keys(existing)
+        }
+        incoming_keys = set()
         for candidate in candidates:
             torrent = self._normalize_brush_candidate(candidate)
             if not torrent:
                 rejected += 1
                 continue
-            rows.append((self._brush_candidate_store_key(torrent), self._brush_candidate_payload(torrent), now))
+            key = self._brush_candidate_store_key(torrent)
+            if key in incoming_keys:
+                continue
+            aliases = set(brush_rss_identity_keys(torrent))
+            if aliases.intersection(seen_aliases) and key not in existing_keys:
+                continue
+            seen_aliases.update(aliases)
+            incoming_keys.add(key)
+            rows.append((key, self._brush_candidate_payload(torrent), now))
         if rejected:
             logger.warning(
                 f"刷流任务 [{task_id}] 有 {rejected}/{len(candidates)} 条候选无法规范化为 TorrentInfo，"
@@ -2398,7 +2589,8 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         fresh: List[TorrentInfo],
     ) -> List[TorrentInfo]:
         """Merge deferred and fresh site results without losing new candidates."""
-        merged: Dict[tuple, TorrentInfo] = {}
+        merged: List[TorrentInfo] = []
+        aliases_seen: Set[str] = set()
         rejected = 0
         candidates = list(pending or []) + list(fresh or [])
         for candidate in candidates:
@@ -2406,13 +2598,17 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
             if not torrent:
                 rejected += 1
                 continue
-            merged[self._brush_candidate_key(torrent)] = torrent
+            aliases = set(brush_rss_identity_keys(torrent))
+            if aliases.intersection(aliases_seen):
+                continue
+            aliases_seen.update(aliases)
+            merged.append(torrent)
         if rejected:
             logger.warning(
                 f"刷流 RSS/列表候选合并时丢弃 {rejected}/{len(candidates)} 条无法规范化的记录，"
                 f"候选类型示例：{type(candidates[0]).__name__ if candidates else 'unknown'}"
             )
-        return list(merged.values())
+        return merged
 
     def _prepare_brush_search(self, task: BrushTaskConfig, report: dict) -> Optional[dict]:
         """Do cheap run guards and fetch the site list before taking the global lock."""
@@ -2445,35 +2641,151 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         search_method = "rss" if task.rss_support else "browse"
         try:
             if task.rss_support:
+                rss_torrents = []
+                rss_error = False
+                browse_used = False
+                preserve_watermark = False
+                rss_state = self._load_brush_rss_state(site)
                 try:
-                    torrents = TorrentsChain().rss(domain=site.domain) or []
-                except Exception as rss_error:
-                    report["rss_error"] = type(rss_error).__name__
+                    rss_torrents = self._normalize_brush_candidate_batch(
+                        TorrentsChain().rss(domain=site.domain),
+                        task=task,
+                        site=site,
+                        source="RSS",
+                    )
+                except Exception as rss_exception:
+                    rss_error = True
+                    report["rss_error"] = type(rss_exception).__name__
                     report["rss_fallback_reason"] = "RSS 查询异常"
-                    browse_torrents = TorrentsChain().browse(domain=site.domain) or []
+                    browse_torrents = self._normalize_brush_candidate_batch(
+                        TorrentsChain().browse(domain=site.domain),
+                        task=task,
+                        site=site,
+                        source="最新列表",
+                    )
                     torrents = browse_torrents
                     report["browse_fallback_count"] = len(browse_torrents)
                     search_method = "rss-error+browse"
+                    browse_used = True
                     logger.warning(
                         f"刷流任务 [{task.name}] RSS 查询失败，已回退站点最新列表："
-                        f"{site.name}，错误 {type(rss_error).__name__}"
+                        f"{site.name}，错误 {type(rss_exception).__name__}"
                     )
-                    rss_count = None
                 else:
-                    rss_count = len(torrents)
-                if rss_count == 0:
-                    fallback_reason = "RSS 返回空结果"
-                    report["rss_fallback_reason"] = fallback_reason
-                    browse_torrents = TorrentsChain().browse(domain=site.domain) or []
-                    torrents = browse_torrents
-                    report["browse_fallback_count"] = len(browse_torrents)
-                    search_method = "rss-empty+browse"
-                    logger.info(
-                        f"刷流任务 [{task.name}] RSS 返回空结果，已回退站点最新列表："
-                        f"{site.name}，列表 {len(browse_torrents)} 条"
+                    torrents = rss_torrents
+                    rss_count = len(rss_torrents)
+                    if not rss_count:
+                        report["rss_fallback_reason"] = "RSS 返回空结果"
+                        browse_torrents = self._normalize_brush_candidate_batch(
+                            TorrentsChain().browse(domain=site.domain),
+                            task=task,
+                            site=site,
+                            source="最新列表",
+                        )
+                        torrents = browse_torrents
+                        report["browse_fallback_count"] = len(browse_torrents)
+                        search_method = "rss-empty+browse"
+                        browse_used = True
+                        logger.info(
+                            f"刷流任务 [{task.name}] RSS 返回空结果，已回退站点最新列表："
+                            f"{site.name}，列表 {len(browse_torrents)} 条"
+                        )
+                    else:
+                        gap_reason = brush_rss_gap_reason(rss_state, rss_torrents)
+                        safety_due = brush_rss_safety_sweep_due(
+                            rss_state,
+                            time.time(),
+                            self.BRUSH_RSS_SAFETY_SWEEP_SECONDS,
+                            self.BRUSH_RSS_SWEEP_RETRY_SECONDS,
+                        )
+                        retry_allowed = brush_rss_sweep_retry_allowed(
+                            rss_state, time.time(), self.BRUSH_RSS_SWEEP_RETRY_SECONDS
+                        )
+                        if (gap_reason and retry_allowed) or safety_due:
+                            should_sweep = self._claim_brush_rss_sweep(site)
+                            if should_sweep:
+                                try:
+                                    latest_state = self._load_brush_rss_state(site)
+                                    gap_reason = brush_rss_gap_reason(latest_state, rss_torrents)
+                                    safety_due = brush_rss_safety_sweep_due(
+                                        latest_state,
+                                        time.time(),
+                                        self.BRUSH_RSS_SAFETY_SWEEP_SECONDS,
+                                        self.BRUSH_RSS_SWEEP_RETRY_SECONDS,
+                                    )
+                                    retry_allowed = brush_rss_sweep_retry_allowed(
+                                        latest_state,
+                                        time.time(),
+                                        self.BRUSH_RSS_SWEEP_RETRY_SECONDS,
+                                    )
+                                    if (gap_reason and retry_allowed) or safety_due:
+                                        self._mark_brush_rss_sweep_attempt(site)
+                                        browse_torrents = self._normalize_brush_candidate_batch(
+                                            TorrentsChain().browse(domain=site.domain),
+                                            task=task,
+                                            site=site,
+                                            source="最新列表",
+                                        )
+                                        torrents = self._merge_brush_candidates(
+                                            rss_torrents, browse_torrents
+                                        )
+                                        report["browse_fallback_count"] = len(browse_torrents)
+                                        browse_used = True
+                                        if gap_reason:
+                                            search_method = "rss-gap+browse"
+                                            report["rss_gap_reason"] = gap_reason
+                                            logger.warning(
+                                                f"刷流任务 [{task.name}] 检测到 RSS 水位断档，补查站点最新列表："
+                                                f"{site.name}，RSS {rss_count} 条，列表 {len(browse_torrents)} 条，"
+                                                f"去重后 {len(torrents)} 条；原因：{gap_reason}"
+                                            )
+                                        else:
+                                            search_method = "rss-safety+browse"
+                                            logger.info(
+                                                f"刷流任务 [{task.name}] 执行站点 RSS 低频安全巡检："
+                                                f"{site.name}，RSS {rss_count} 条，列表 {len(browse_torrents)} 条，"
+                                                f"去重后 {len(torrents)} 条"
+                                            )
+                                    else:
+                                        report["rss_sweep_skipped"] = "其他任务刚完成该站点巡检"
+                                        preserve_watermark = bool(gap_reason)
+                                except Exception as browse_error:
+                                    report["rss_sweep_error"] = type(browse_error).__name__
+                                    preserve_watermark = bool(gap_reason)
+                                    logger.warning(
+                                        f"刷流任务 [{task.name}] RSS 补查列表失败，保留 RSS 候选："
+                                        f"{site.name}，错误 {type(browse_error).__name__}"
+                                    )
+                                finally:
+                                    self._release_brush_rss_sweep(site)
+                            else:
+                                report["rss_sweep_skipped"] = "同站点已有补查正在执行"
+                                preserve_watermark = bool(gap_reason)
+                        elif gap_reason:
+                            report["rss_sweep_skipped"] = "RSS 补查处于 15 分钟失败重试退避"
+                            preserve_watermark = True
+                        else:
+                            report["rss_only"] = True
+                    self._update_brush_rss_state(
+                        site,
+                        rss_torrents,
+                        browse_used=browse_used,
+                        advance_watermark=not preserve_watermark,
+                    )
+                if rss_error:
+                    self._update_brush_rss_state(
+                        site,
+                        rss_torrents,
+                        browse_used=browse_used,
+                        rss_error=True,
                     )
             else:
-                torrents = TorrentsChain().browse(domain=site.domain) or []
+                torrents = self._normalize_brush_candidate_batch(
+                    TorrentsChain().browse(domain=site.domain),
+                    task=task,
+                    site=site,
+                    source="最新列表",
+                )
         except Exception as err:
             elapsed = round(time.perf_counter() - search_started, 3)
             report.update({

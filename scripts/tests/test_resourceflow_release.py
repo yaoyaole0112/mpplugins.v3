@@ -27,7 +27,7 @@ class ResourceFlowReleaseTests(unittest.TestCase):
                      "shared_protocol.py", "shared_coordinator.py", "shared_plugin.py", "shared_models.py",
                      "telegram_rpc.py", "record_search.py", "shared_history.py", "shared_cache.py", "shared_http.py",
                      "recent_air_ai.py", "mediainfo.py", "detail_mediainfo.py", "incremental_claim_store.py",
-                     "brush_candidate_store.py"):
+                     "brush_candidate_store.py", "brush_rss_state.py"):
             (self.plugin / name).touch()
         (self.plugin / "dist/assets").mkdir(parents=True)
         (self.plugin / "dist/assets/remoteEntry.js").write_text("// built")
@@ -56,6 +56,7 @@ class ResourceFlowReleaseTests(unittest.TestCase):
             self.assertIn("detail_mediainfo.py", bundle.namelist())
             self.assertIn("incremental_claim_store.py", bundle.namelist())
             self.assertIn("brush_candidate_store.py", bundle.namelist())
+            self.assertIn("brush_rss_state.py", bundle.namelist())
             self.assertIn("dist/assets/remoteEntry.js", bundle.namelist())
             self.assertNotIn("tests/private.json", bundle.namelist())
             self.assertNotIn("plugins.v3/resourceflow/__init__.py", bundle.namelist())

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import PropertyMock, patch
 
 from resourceflow import BrushTaskConfig, ResourceFlow
+from resourceflow.brush_rss_state import identity_keys
 
 
 class BrushSchedulingTests(unittest.TestCase):
@@ -23,6 +24,9 @@ class BrushSchedulingTests(unittest.TestCase):
         plugin._brush_next_turn = 0
         plugin._brush_serving_turn = 0
         plugin._site_search_slots = threading.BoundedSemaphore(value=2)
+        plugin._brush_rss_state_lock = threading.RLock()
+        plugin._brush_rss_states = {}
+        plugin._brush_rss_sweep_claims = {}
         plugin._runtime_lock = threading.Lock()
         plugin._runtime = {task.id: {"state": "idle", "operation": None, "last_error": None}}
         plugin.run_reports = []
@@ -69,7 +73,10 @@ class BrushSchedulingTests(unittest.TestCase):
 
     def test_site_candidates_are_processed_as_one_batch(self):
         plugin, task = self.make_plugin()
-        torrents = [SimpleNamespace(title=f"candidate-{index}") for index in range(3)]
+        torrents = [
+            SimpleNamespace(title=f"candidate-{index}", pubdate="2026-12-29")
+            for index in range(3)
+        ]
         plugin._prepare_brush_search = lambda _task, _report: {
             "site": SimpleNamespace(name="Example", domain="example.org"),
             "torrents": torrents,
@@ -101,51 +108,121 @@ class BrushSchedulingTests(unittest.TestCase):
 
     def test_empty_rss_falls_back_to_browse_and_records_diagnostics(self):
         plugin, task = self.make_plugin()
+        del plugin._prepare_brush_search
         task.rss_support = True
         plugin._site_search_slots = threading.BoundedSemaphore(value=1)
         plugin._shared_download_gate = lambda _task: True
         plugin._validate_task_reference = lambda _task: True
-        plugin.downloader = object()
         plugin._is_current_time_in_range = lambda _task: True
         plugin._shared_participates = lambda _task: False
         plugin._merge_brush_candidates = lambda first, second: list(first) + list(second)
         site = SimpleNamespace(name="Example", domain="example.org")
         browse_row = SimpleNamespace(title="browse")
 
-        with patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
+        with patch.object(ResourceFlow, "downloader", new_callable=PropertyMock, return_value=object()), \
+                patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
             site_oper.return_value.get.return_value = site
             chain.return_value.rss.return_value = []
             chain.return_value.browse.return_value = [browse_row]
 
             result = plugin._prepare_brush_search(task, {})
 
-        self.assertEqual(result["torrents"], [browse_row])
-        self.assertEqual(result["site"].name, "Example")
+        self.assertTrue(task.rss_support)
         chain.return_value.rss.assert_called_once_with(domain="example.org")
         chain.return_value.browse.assert_called_once_with(domain="example.org")
+        self.assertEqual([row.title for row in result["torrents"]], [browse_row.title])
+        self.assertEqual(result["site"].name, "Example")
 
     def test_nonempty_rss_does_not_fetch_or_merge_browse_results(self):
         plugin, task = self.make_plugin()
+        del plugin._prepare_brush_search
         task.rss_support = True
         plugin._site_search_slots = threading.BoundedSemaphore(value=1)
         plugin._shared_download_gate = lambda _task: True
         plugin._validate_task_reference = lambda _task: True
-        plugin.downloader = object()
         plugin._is_current_time_in_range = lambda _task: True
         plugin._shared_participates = lambda _task: False
         plugin._merge_brush_candidates = lambda *_args: self.fail("RSS-only results must not be merged")
         site = SimpleNamespace(name="Example", domain="example.org")
         rss_rows = [SimpleNamespace(title=f"rss-{index}") for index in range(80)]
+        site_key = plugin._brush_rss_site_key(site)
+        normalized_anchor = plugin._normalize_brush_candidate(rss_rows[0])
+        plugin._brush_rss_states[site_key] = {
+            "first_seen_at": time.time(),
+            "last_browse_at": time.time(),
+            "newest_keys": list(identity_keys(normalized_anchor)),
+        }
+        report = {}
 
-        with patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
+        with patch.object(ResourceFlow, "downloader", new_callable=PropertyMock, return_value=object()), \
+                patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
             site_oper.return_value.get.return_value = site
             chain.return_value.rss.return_value = rss_rows
 
-            result = plugin._prepare_brush_search(task, {})
+            result = plugin._prepare_brush_search(task, report)
 
-        self.assertEqual(result["torrents"], rss_rows)
+        self.assertTrue(task.rss_support)
         chain.return_value.rss.assert_called_once_with(domain="example.org")
         chain.return_value.browse.assert_not_called()
+        self.assertEqual([row.title for row in result["torrents"]], [row.title for row in rss_rows])
+        self.assertTrue(report["rss_only"])
+        self.assertEqual(plugin._brush_rss_states[plugin._brush_rss_site_key(site)]["last_rss_count"], 80)
+
+    def test_stale_rss_state_save_preserves_newer_sweep_attempt(self):
+        plugin, _task = self.make_plugin()
+        site = SimpleNamespace(name="Example", domain="example.org")
+        key = plugin._brush_rss_site_key(site)
+        plugin._brush_rss_states[key] = {"last_browse_attempt_at": 200}
+
+        plugin._save_brush_rss_state(site, {"first_seen_at": 100, "last_rss_at": 201})
+
+        self.assertEqual(plugin._brush_rss_states[key]["last_browse_attempt_at"], 200)
+
+    def test_due_rss_safety_sweep_merges_and_deduplicates_browse_rows(self):
+        plugin, task = self.make_plugin()
+        del plugin._prepare_brush_search
+        task.rss_support = True
+        plugin._site_search_slots = threading.BoundedSemaphore(value=1)
+        plugin._shared_download_gate = lambda _task: True
+        plugin._validate_task_reference = lambda _task: True
+        plugin._is_current_time_in_range = lambda _task: True
+        plugin._shared_participates = lambda _task: False
+        site = SimpleNamespace(name="Example", domain="example.org")
+        plugin._brush_rss_states[plugin._brush_rss_site_key(site)] = {
+            "first_seen_at": time.time() - plugin.BRUSH_RSS_SAFETY_SWEEP_SECONDS - 1,
+            "last_browse_at": 1,
+        }
+        rss_row = SimpleNamespace(
+            title="Example Release",
+            size=1_073_741_824,
+            pubdate="2026-12-29T10:00:00Z",
+            enclosure="https://example.org/download?id=1",
+        )
+        duplicate_browse_row = SimpleNamespace(
+            title=" example   release ",
+            size=1_073_741_824,
+            pubdate="2026-12-29T10:00:00+00:00",
+            page_url="https://example.org/torrents/1",
+        )
+        unique_browse_row = SimpleNamespace(
+            title="Another Release",
+            size=2_147_483_648,
+            pubdate="2026-12-29T09:00:00+00:00",
+            page_url="https://example.org/torrents/2",
+        )
+        report = {}
+
+        with patch.object(ResourceFlow, "downloader", new_callable=PropertyMock, return_value=object()), \
+                patch("resourceflow.SiteOper") as site_oper, patch("resourceflow.TorrentsChain") as chain:
+            site_oper.return_value.get.return_value = site
+            chain.return_value.rss.return_value = [rss_row]
+            chain.return_value.browse.return_value = [duplicate_browse_row, unique_browse_row]
+
+            result = plugin._prepare_brush_search(task, report)
+
+        self.assertEqual([row.title for row in result["torrents"]], ["Example Release", "Another Release"])
+        self.assertEqual(report["site_search_method"], "rss-safety+browse")
+        chain.return_value.browse.assert_called_once_with(domain="example.org")
 
     def test_site_query_records_method_duration_and_result_count(self):
         plugin, task = self.make_plugin()

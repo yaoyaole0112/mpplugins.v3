@@ -71,6 +71,21 @@ class BrushCandidateStoreTests(unittest.TestCase):
             self.assertEqual(store.load("one"), [])
             self.assertEqual(store.load("two")[0][1], {"title": "two"})
 
+    def test_rss_watermark_survives_store_reopen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "candidates.sqlite3"
+            store = BrushCandidateStore(path)
+            state = {
+                "newest_key": "page:https://example.org/torrent/2",
+                "newest_pubdate": "2026-12-29T12:00:00+00:00",
+                "last_browse_at": time.time(),
+            }
+            store.save_rss_state("42:example.org", state)
+
+            restored = BrushCandidateStore(path).load_rss_state("42:example.org")
+
+            self.assertEqual(restored, state)
+
     def test_overflow_keeps_oldest_and_newest_candidates_and_reports_count(self):
         with tempfile.TemporaryDirectory() as directory:
             store = BrushCandidateStore(Path(directory) / "candidates.sqlite3")
