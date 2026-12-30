@@ -851,6 +851,50 @@ class RecentEpisodeRuleTest(unittest.TestCase):
             ("start", "hash"),
         ])
 
+    def test_shared_selection_waiting_for_file_list_does_not_pause_again(self):
+        class Downloader:
+            def __init__(self):
+                self.calls = []
+
+            def get_files(self, torrent_hash, retry=1, interval=0):
+                self.calls.append(("files", torrent_hash, retry, interval))
+                return None
+
+            def stop_torrents(self, torrent_hash):
+                self.calls.append(("pause", torrent_hash))
+                return True
+
+        downloader = Downloader()
+        selection = {"accepted": {"Show.S01E01.mkv"}, "shared_request_id": "request"}
+        selected = ResourceFlow._select_recent_episode_files(
+            downloader, "hash", selection, "qbittorrent", "test"
+        )
+        self.assertFalse(selected)
+        self.assertTrue(selection["qb_file_list_unavailable"])
+        self.assertEqual(downloader.calls, [("files", "hash", 3, 0.5)])
+
+    def test_shared_selection_file_list_error_does_not_pause_again(self):
+        class Downloader:
+            def __init__(self):
+                self.calls = []
+
+            def get_files(self, torrent_hash, retry=1, interval=0):
+                self.calls.append(("files", torrent_hash))
+                raise RuntimeError("temporary qB error")
+
+            def stop_torrents(self, torrent_hash):
+                self.calls.append(("pause", torrent_hash))
+                return True
+
+        downloader = Downloader()
+        selection = {"accepted": {"Show.S01E01.mkv"}, "shared_request_id": "request"}
+        selected = ResourceFlow._select_recent_episode_files(
+            downloader, "hash", selection, "qbittorrent", "test"
+        )
+        self.assertFalse(selected)
+        self.assertTrue(selection["qb_file_list_unavailable"])
+        self.assertEqual(downloader.calls, [("files", "hash")])
+
     def test_blacklist_requires_exact_title_and_other_selected_site(self):
         history = [
             SimpleNamespace(torrent_name="Show.S01E01.mkv", torrent_site="站点乙"),

@@ -44,8 +44,10 @@ from .priority_rules import PriorityRuleSnapshot, media_region, priority_detail_
 
 
 QB_FILE_RETRY_INTERVAL = 3
-QB_FILE_RETRY_ATTEMPTS = 3
-QB_FILE_RETRY_WINDOW = 18
+QB_FILE_RETRY_ATTEMPTS = 8
+QB_FILE_RETRY_WINDOW = 60
+QB_FILE_API_ATTEMPTS = 3
+QB_FILE_API_INTERVAL = 0.5
 QB_FILE_WAIT_MESSAGE = "QB 文件清单暂不可用，选集核验后自动启动"
 QB_SPEED_OBSERVATION_MAX_GAP = 180
 QB_SPEED_ACTIVE_TIME_TOLERANCE = 2
@@ -116,6 +118,32 @@ def is_companion_subtitle(path, approved_paths):
         if subtitle_stem.startswith(video_stem) and separator in {".", "_", "-", " "}:
             return True
     return False
+
+
+def get_downloader_files(downloader, torrent_hash, kind):
+    """Retry qB's newly-added torrent metadata lookup before reporting it unavailable."""
+    if kind == "qbittorrent":
+        try:
+            return downloader.get_files(
+                torrent_hash, retry=QB_FILE_API_ATTEMPTS, interval=QB_FILE_API_INTERVAL,
+            )
+        except TypeError:
+            # Keep compatibility with downloader adapters that expose the older signature.
+            pass
+    return downloader.get_files(torrent_hash)
+
+
+def queue_shared_qb_file_retry(plugin, entry):
+    if getattr(plugin, "_shared_stopping", False):
+        return
+    request_id = entry["request_id"]
+    retries = getattr(plugin, "_shared_qb_file_retries", None)
+    if retries is None or request_id in retries:
+        return
+    now = time.monotonic()
+    retries[request_id] = (
+        QB_FILE_RETRY_ATTEMPTS, now + QB_FILE_RETRY_INTERVAL, now + QB_FILE_RETRY_WINDOW,
+    )
 
 
 class SharedResourceMixin:
@@ -2268,11 +2296,7 @@ class SharedResourceMixin:
                 if entry["selection_pending"] and selection.get("qb_file_list_unavailable"):
                     self._shared_phase(entry, "awaiting_start", qb_file_list_pending=True, error=QB_FILE_WAIT_MESSAGE)
                     logger.info(f"共享审批等待 QB 文件清单 {title}：申请 {request_id}；Hash {expected_hash}")
-                    if not self._shared_stopping:
-                        now = time.monotonic()
-                        self._shared_qb_file_retries[request_id] = (
-                            QB_FILE_RETRY_ATTEMPTS, now + QB_FILE_RETRY_INTERVAL, now + QB_FILE_RETRY_WINDOW
-                        )
+                    queue_shared_qb_file_retry(self, entry)
                     return result
                 self._shared_phase(entry, "awaiting_start")
                 self._start_shared_download(entry, task, downloader)
@@ -2695,6 +2719,7 @@ class SharedResourceMixin:
         if not entry.get("approved") or entry.get("phase") not in {"awaiting_start", "queued"}:
             raise SharedError("共享申请未处于可启动阶段，禁止启动下载")
         if entry.get("selection_pending"):
+            queue_shared_qb_file_retry(self, entry)
             raise SharedError("文件清单暂不可用，等待重试选集后再启动")
         if not self._shared_task_ready(task, entry["hash"]):
             raise SharedError("任务已停用或关闭共享去重，保持暂停")
@@ -2702,15 +2727,35 @@ class SharedResourceMixin:
         if not service or not service.instance:
             raise SharedError("下载器不可用，保持暂停")
         kind = "qbittorrent" if DownloaderHelper().is_downloader("qbittorrent", service=service) else "transmission"
-        snapshot = download_files(downloader.get_files(entry["hash"]), kind)
+        try:
+            snapshot = download_files(get_downloader_files(downloader, entry["hash"], kind), kind)
+        except Exception as error:
+            logger.info(
+                f"共享审批 QB 文件清单暂不可用 {entry.get('title', '')}：{type(error).__name__}"
+            )
+            snapshot = []
         approved = [row for row in entry["files"] if row["id"] in entry["approved"]]
-        if not snapshot or any(item["wanted"] and not any(paths_agree(item["path"], row["path"])
-                                                         for row in approved) for item in snapshot):
-            raise SharedError("实际选集尚未确认或存在未经批准的文件，保持暂停")
+        if not snapshot:
+            message = QB_FILE_WAIT_MESSAGE
+            self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                               qb_file_list_pending=True, error=message)
+            queue_shared_qb_file_retry(self, entry)
+            raise SharedError(message)
+        if any(item["wanted"] and not any(paths_agree(item["path"], row["path"])
+                                         for row in approved) for item in snapshot):
+            message = "实际选集尚未确认或存在未经批准的文件，等待重新选集"
+            self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                               qb_file_list_pending=False, error=message)
+            queue_shared_qb_file_retry(self, entry)
+            raise SharedError(message)
         for row in approved:
             matches = [item for item in snapshot if paths_agree(item["path"], row["path"])]
             if len(matches) != 1 or not matches[0]["wanted"]:
-                raise SharedError("实际选集与批准清单不一致，保持暂停")
+                message = "实际选集与批准清单不一致，等待重新选集"
+                self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                                   qb_file_list_pending=False, error=message)
+                queue_shared_qb_file_retry(self, entry)
+                raise SharedError(message)
         self._shared_update(entry, [{"claim": claim, "state": "queued"}
                                     for file_id, claim in entry["approved"].items()
                                     if file_id not in entry.get("done", [])])
@@ -2743,7 +2788,7 @@ class SharedResourceMixin:
                     entry = self._shared_claims.get(request_id)
                     if (time.monotonic() >= expires or not entry or entry["phase"] != "awaiting_start"
                             or not entry.get("approved") or not entry.get("attempted_add")
-                            or not entry.get("selection_pending") or not entry.get("qb_file_list_pending")
+                            or not entry.get("selection_pending")
                             or entry.get("action")):
                         retries.pop(request_id, None)
                         continue
@@ -2756,9 +2801,9 @@ class SharedResourceMixin:
                     if remaining > 1:
                         retries[request_id] = (remaining - 1, time.monotonic() + QB_FILE_RETRY_INTERVAL, expires)
                     else:
-                        retries.pop(request_id, None)
+                        retries[request_id] = (0, time.monotonic(), expires)
                     self._reconcile_shared_entry_safely(entry)
-                    if not entry.get("qb_file_list_pending"):
+                    if remaining <= 1 or not entry.get("selection_pending"):
                         retries.pop(request_id, None)
         finally:
             self._shared_rpc_lock.release()
@@ -2924,6 +2969,7 @@ class SharedResourceMixin:
                 if waiting != bool(entry.get("qb_file_list_pending")):
                     self._shared_phase(entry, "awaiting_start", selection_pending=True,
                                        qb_file_list_pending=waiting, error=message)
+                queue_shared_qb_file_retry(self, entry)
                 raise SharedError(message)
             entry["selection_pending"] = False
             self._shared_phase(entry, "awaiting_start", qb_file_list_pending=False, error="")
@@ -2939,7 +2985,7 @@ class SharedResourceMixin:
                 raise SharedError("低速任务下载器类型已变更；继续保留占位")
             self._cancel_slow_download(entry, downloader, approved)
             return
-        if self._shared_check_approved_files(entry, downloader, kind, approved):
+        if entry["phase"] != "awaiting_start" and self._shared_check_approved_files(entry, downloader, kind, approved):
             return
         if entry["phase"] == "awaiting_start":
             if not task:
@@ -3026,20 +3072,39 @@ class SharedResourceMixin:
             return False
 
     def _shared_check_approved_files(self, entry, downloader, kind, approved):
-        snapshot = download_files(downloader.get_files(entry["hash"]), kind)
+        try:
+            snapshot = download_files(get_downloader_files(downloader, entry["hash"], kind), kind)
+        except Exception as error:
+            logger.info(
+                f"共享审批 QB 文件清单暂不可用 {entry.get('title', '')}：{type(error).__name__}"
+            )
+            snapshot = []
         if not snapshot:
-            raise SharedError("无法核验实际文件选择，保留共享占位")
+            message = QB_FILE_WAIT_MESSAGE if kind == "qbittorrent" else "无法核验实际文件选择，保留共享占位"
+            if kind == "qbittorrent":
+                self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                                   qb_file_list_pending=True, error=message)
+                queue_shared_qb_file_retry(self, entry)
+            raise SharedError(message)
         approved_paths = [row["path"] for row in approved]
         extra = [item for item in snapshot if item["wanted"]
                  and not any(paths_agree(item["path"], path) for path in approved_paths)
                  and not is_companion_subtitle(item["path"], approved_paths)]
         if extra:
-            raise SharedError("存在未经批准的已选文件，保留占位等待核验")
+            message = "存在未经批准的已选文件，等待重新选集"
+            self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                               qb_file_list_pending=False, error=message)
+            queue_shared_qb_file_retry(self, entry)
+            raise SharedError(message)
         completed = []
         for row in approved:
             matches = [item for item in snapshot if paths_agree(item["path"], row["path"])]
             if len(matches) != 1 or not matches[0]["wanted"]:
-                raise SharedError("实际选集与批准清单不一致，需人工核验")
+                message = "实际选集与批准清单不一致，等待重新选集"
+                self._shared_phase(entry, "awaiting_start", selection_pending=True,
+                                   qb_file_list_pending=False, error=message)
+                queue_shared_qb_file_retry(self, entry)
+                raise SharedError(message)
             if matches[0]["complete"] and row["id"] not in entry.get("done", []):
                 completed.append(row["id"])
         if completed:

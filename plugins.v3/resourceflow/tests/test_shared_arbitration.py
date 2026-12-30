@@ -935,10 +935,10 @@ class AdmissionTests(unittest.TestCase):
 
     def test_short_qb_file_retries_stop_after_budget_without_releasing(self):
         self.add_waiting_for_qb_files()
-        for clock in (102, 103, 106, 109, 112):
+        for clock in (102, 103, 106, 109, 112, 115, 118, 121, 124):
             with patch("resourceflow.shared_plugin.time.monotonic", return_value=clock):
                 self.plugin.retry_shared_qb_files()
-        self.assertEqual(self.downloader.get_files.call_count, 4)  # Initial lookup and three retries.
+        self.assertEqual(self.downloader.get_files.call_count, 9)  # Initial lookup and eight retries.
         self.assertEqual(self.events, ["reserve", "add"])
         self.assertFalse(self.plugin._shared_qb_file_retries)
         self.assertEqual(self.plugin._shared_request_status(self.entry())["phase"], "awaiting_qb_files")
@@ -954,7 +954,18 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.events, ["reserve", "add"])
         self.assertEqual(self.plugin._shared_request_status(self.entry())["phase"], "awaiting_start")
         self.assertIn("未经批准", self.entry()["error"])
-        self.assertFalse(self.plugin._shared_qb_file_retries)
+        self.assertTrue(self.entry()["selection_pending"])
+        self.assertIn(self.entry()["request_id"], self.plugin._shared_qb_file_retries)
+
+    def test_start_verification_mismatch_queues_automatic_reselection(self):
+        self.downloader.get_files.return_value = [
+            {"index": 0, "name": "Show.S01E01.mkv", "size": 10, "progress": 0, "priority": 1},
+            {"index": 1, "name": "Show.S01E02.mkv", "size": 10, "progress": 0, "priority": 1},
+        ]
+        self.assertEqual(self.add(), "a" * 40)
+        self.assertTrue(self.entry()["selection_pending"])
+        self.assertIn(self.entry()["request_id"], self.plugin._shared_qb_file_retries)
+        self.downloader.start_torrents.assert_not_called()
 
     def test_task_off_bypasses_shared_transport(self):
         self.task.spec_dedup_enabled = False

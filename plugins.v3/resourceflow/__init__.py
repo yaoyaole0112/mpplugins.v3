@@ -57,7 +57,7 @@ from app.sdk.network import RequestUtils
 from app.sdk.utilities import StringUtils
 
 from .models import SHARED_SLOW_DOWNLOAD_DEFAULTS, ResourceFlowSettingsPayload, BrushTaskPayload, BrushTaskStatePayload
-from .shared_plugin import QB_FILE_RETRY_INTERVAL, SharedResourceMixin
+from .shared_plugin import QB_FILE_RETRY_INTERVAL, SharedResourceMixin, get_downloader_files
 from .models import (
     ChannelDedupSettingsPayload, DoubanIdentityResolvePayload, ResourceLedgerDeletePayload,
     ResourcePendingApprovalPayload, SharedReleaseConfirmPayload,
@@ -310,7 +310,7 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
     plugin_name = "资源刷流"
     plugin_desc = "独立资源刷流，通过 Tailscale 私网 HTTPS 进行共享下载审批。"
     plugin_icon = "brush-flow.png"
-    plugin_version = "1.1.59"
+    plugin_version = "1.1.60"
     plugin_author = "jxxghp,InfinityPacer,Seed680"
     author_url = "https://github.com/InfinityPacer"
     plugin_config_prefix = "resourceflow_"
@@ -8417,15 +8417,23 @@ class ResourceFlow(SharedResourceMixin, _PluginBase):
         shared_qb = downloader_type == "qbittorrent" and bool(selection.get("shared_request_id"))
         selection.pop("qb_file_list_unavailable", None)
         try:
+            files = get_downloader_files(downloader, torrent_hash, downloader_type)
+        except Exception as err:
+            if shared_qb:
+                selection["qb_file_list_unavailable"] = True
+            logger.warning(f"刷流任务 [{task_name}] 获取种子文件清单失败，暂缓选集：{err}")
+            return False
+        if not files:
+            if shared_qb:
+                selection["qb_file_list_unavailable"] = True
+            else:
+                logger.error(f"刷流任务 [{task_name}] 获取种子文件清单失败，任务保持暂停")
+            return False
+        try:
+            # Wait for qB to expose file metadata before pausing a task again.
+            # This preserves a user's manual resume while the list is unavailable.
             if not downloader.stop_torrents(torrent_hash):
                 logger.error(f"刷流任务 [{task_name}] 无法确认暂停，未执行选集")
-                return False
-            files = downloader.get_files(torrent_hash)
-            if not files:
-                if shared_qb:
-                    selection["qb_file_list_unavailable"] = True
-                else:
-                    logger.error(f"刷流任务 [{task_name}] 获取种子文件清单失败，任务保持暂停")
                 return False
             wanted, unwanted = [], []
             for index, item in enumerate(files):
