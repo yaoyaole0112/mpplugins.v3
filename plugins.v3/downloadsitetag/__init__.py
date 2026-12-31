@@ -1,4 +1,5 @@
 import datetime
+import json
 import threading
 from dataclasses import dataclass
 from typing import List, Tuple, Dict, Any, Optional
@@ -9,7 +10,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app.sdk.config import settings
-from app.sdk.media import Context, normalize_media_source
+from app.sdk.media import Context, MetaInfo, normalize_media_source
 from app.sdk.events import eventmanager, Event
 from app.db.oper.downloadhistory import DownloadHistoryOper
 from app.sdk.services import DownloaderHelper
@@ -49,13 +50,14 @@ class _DownloadHistoryView:
 
 class DownloadSiteTag(_PluginBase):
     # 插件名称
+    """按下载历史和可选媒体识别维护任务分类与标签。"""
     plugin_name = "下载任务分类与标签"
     # 插件描述
     plugin_desc = "自动给下载任务分类与打站点标签、媒体名称标签，支持电影、电视、动漫和音乐"
     # 插件图标
     plugin_icon = "Youtube-dl_B.png"
     # 插件版本
-    plugin_version = "3.3.0"
+    plugin_version = "3.4.0"
     # 插件作者
     plugin_author = "叮叮当 / helios"
     # 作者主页
@@ -80,6 +82,8 @@ class DownloadSiteTag(_PluginBase):
     _interval_time = 6
     _interval_unit = "小时"
     _enabled_media_tag = False
+    # 无历史种子识别剧名
+    _enabled_media_recognize = False
     _enabled_tag = True
     _enabled_category = False
     _enabled_del_tags = False
@@ -104,10 +108,13 @@ class DownloadSiteTag(_PluginBase):
     # 前缀配置
     _site_prefix = ""
     _media_prefix = ""
+    _site_tag_aliases = {}
 
     def init_plugin(self, config: dict = None):
         # 初始化删除标签任务rid映射
+        """停止旧任务并读取配置，按启用状态安排本实例任务。"""
         self._del_tags_task_rid = {}
+        self._site_tag_aliases = {}
         # 初始化默认的tracker映射
         self._tracker_mappings = self._parse_tracker_mappings(self._tracker_mappings_default)
         # 读取配置
@@ -119,6 +126,7 @@ class DownloadSiteTag(_PluginBase):
             self._interval_time = self.str_to_number(config.get("interval_time"), 6)
             self._interval_unit = config.get("interval_unit") or "小时"
             self._enabled_media_tag = config.get("enabled_media_tag")
+            self._enabled_media_recognize = config.get("enabled_media_recognize")
             self._enabled_tag = config.get("enabled_tag")
             self._enabled_category = config.get("enabled_category")
             self._enabled_del_tags = config.get("enabled_del_tags")
@@ -131,6 +139,7 @@ class DownloadSiteTag(_PluginBase):
             # 读取前缀配置
             self._site_prefix = config.get("site_prefix", "")
             self._media_prefix = config.get("media_prefix", "")
+            self._site_tag_aliases = self._parse_site_tag_aliases(config.get("site_tag_aliases"))
 
             # 此设置对于老用户来说缺乏具体说明，因此如果为空，表示用户首次更新，则使用默认配置起到提示作用
             if not ("tracker_mappings_str" in config):
@@ -195,13 +204,16 @@ class DownloadSiteTag(_PluginBase):
         return active_services
 
     def get_state(self) -> bool:
+        """返回插件启用状态，供宿主决定是否注册服务。"""
         return self._enabled
 
     @staticmethod
     def get_command() -> List[Dict[str, Any]]:
+        """声明插件远程命令；无命令时沿用宿主空入口。"""
         pass
 
     def get_api(self) -> List[Dict[str, Any]]:
+        """声明插件接口及认证方式；无接口时沿用宿主空入口。"""
         pass
 
     def get_service(self) -> List[Dict[str, Any]]:
@@ -266,6 +278,7 @@ class DownloadSiteTag(_PluginBase):
 
     @staticmethod
     def str_to_number(s: Optional[str], i: int) -> int:
+        """将配置转换为整数，非法或缺失值回退到默认值。"""
         try:
             return int(s)
         except (TypeError, ValueError):
@@ -292,7 +305,7 @@ class DownloadSiteTag(_PluginBase):
         # 记录处理的种子, 供辅种(无下载历史)使用
         dispose_history = {}
         # 所有站点索引
-        indexers = [self._generate_site_tag(i.get("name")) if self._site_prefix else i.get("name") for i in SitesHelper().get_indexers()]
+        indexers = [self._generate_site_tag(i.get("name")) for i in SitesHelper().get_indexers()]
         # JackettIndexers索引器支持多个站点, 如果不存在历史记录, 则通过tracker会再次附加其他站点名称
         indexers.append(self._generate_site_tag("JackettIndexers"))
         indexers = set(indexers)
@@ -366,8 +379,17 @@ class DownloadSiteTag(_PluginBase):
                         if (not history.torrent_site
                                 and not history.media_id
                                 and not history.type
-                                and not history.title):
+                                and not history.title
+                                and not (self._enabled_media_tag and self._enabled_media_recognize)):
                             continue
+                    # 无下载历史标题时, 通过种子资源名识别媒体标题(结果持久缓存, 同名资源只识别一次)
+                    if (not history.title
+                            and self._enabled_media_tag
+                            and self._enabled_media_recognize):
+                        torrent_name = torrent.get("name") if service.type == "qbittorrent" else torrent.name
+                        if torrent_name:
+                            history.title = self._recognize_media_title(torrent_name, torrent_tags)
+
                     # 按设置生成需要写入的标签与分类
                     _tags = []
                     _cat = None
@@ -387,12 +409,11 @@ class DownloadSiteTag(_PluginBase):
                         # 如果是电视剧 需要区分是否动漫
                         genre_ids = None
                         # 仅 TMDB 主身份可调用 TMDB 分类接口。
-                        history_type = MediaType(history.type) if history.type else None
                         if (history.media_source == MediaSource.TMDB
                                 and history.media_id
-                                and history_type == MediaType.TV):
+                                and self._is_media_type(history.type, MediaType.TV)):
                             tmdb_info = self.chain.tmdb_info(
-                                mtype=history_type,
+                                mtype=MediaType.TV,
                                 tmdbid=history.media_id,
                             )
                             if tmdb_info:
@@ -403,40 +424,23 @@ class DownloadSiteTag(_PluginBase):
                     tags_to_remove = []
                     if torrent_tags:
                         # 站点标签处理
-                        if history.torrent_site:
-                            # 如果配置了站点前缀
-                            if self._site_prefix:
-                                # 清理无前缀的站点标签
-                                if history.torrent_site in torrent_tags:
-                                    tags_to_remove.append(history.torrent_site)
-                                # 清理带旧前缀的站点标签（除了当前前缀）
-                                for tag in torrent_tags:
-                                    if tag.endswith(history.torrent_site) and tag != f"{self._site_prefix}{history.torrent_site}":
-                                        tags_to_remove.append(tag)
-                            # 如果没有配置站点前缀
-                            else:
-                                # 清理所有带前缀的站点标签
-                                for tag in torrent_tags:
-                                    if tag.endswith(history.torrent_site) and tag != history.torrent_site:
-                                        tags_to_remove.append(tag)
+                        if self._enabled_tag and history.torrent_site:
+                            current_site_tag = self._generate_site_tag(history.torrent_site)
+                            # 只清理明确的旧标签：裸站点名或当前前缀加原站点名。
+                            # 不使用后缀匹配，避免误删刷流等其他插件标签。
+                            original_tags = {history.torrent_site, f"{self._site_prefix or ''}{history.torrent_site}"}
+                            tags_to_remove.extend(sorted(
+                                (original_tags & set(torrent_tags)) - {current_site_tag}
+                            ))
 
                         # 剧名标签处理
                         if history.title:
-                            # 如果配置了剧名前缀
-                            if self._media_prefix:
-                                # 清理无前缀的剧名标签
-                                if history.title in torrent_tags:
-                                    tags_to_remove.append(history.title)
-                                # 清理带旧前缀的剧名标签（除了当前前缀）
-                                for tag in torrent_tags:
-                                    if tag.endswith(history.title) and tag != f"{self._media_prefix}{history.title}":
-                                        tags_to_remove.append(tag)
-                            # 如果没有配置剧名前缀
-                            else:
-                                # 清理所有带前缀的剧名标签
-                                for tag in torrent_tags:
-                                    if tag.endswith(history.title) and tag != history.title:
-                                        tags_to_remove.append(tag)
+                            # 当前生效的剧名标签形式（留空前缀时为裸剧名）
+                            current_media_tag = f"{self._media_prefix or ''}{history.title}"
+                            # 与站点标签同理：只清理「裸剧名」这一种明确的旧形式，
+                            # 避免用 endswith 把第三方插件写的、恰好以该剧名结尾的标签误删。
+                            if history.title in torrent_tags and history.title != current_media_tag:
+                                tags_to_remove.append(history.title)
 
                     # 去除种子已经存在的标签
                     if _tags and torrent_tags:
@@ -463,16 +467,27 @@ class DownloadSiteTag(_PluginBase):
 
         logger.info(f"{self.LOG_TAG}执行完成")
 
+    @staticmethod
+    def _parse_site_tag_aliases(config: Optional[str]) -> dict[str, str]:
+        """解析每行「原站点名 -> 标签别名」，忽略注释和无效规则。"""
+        aliases = {}
+        for line in (config or "").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, separator, alias = line.partition("->")
+            name, alias = name.strip(), alias.strip()
+            # 逗号是 qBittorrent 的标签分隔符，不允许别名产生额外标签。
+            if separator and name and alias and "," not in alias and "->" not in alias:
+                aliases[name] = alias
+        return aliases
+
     def _generate_site_tag(self, site_name):
-        """
-        生成带前缀的站点标签
-        """
+        """站点别名仅影响下载器标签，前缀在别名替换后拼接。"""
         if not site_name:
             return ""
-        if self._site_prefix:
-            return f"{self._site_prefix}{site_name}"
-        else:
-            return site_name
+        alias = self._site_tag_aliases.get(site_name, site_name)
+        return f"{self._site_prefix or ''}{alias}"
 
     def _generate_media_tag(self, media_title):
         """
@@ -494,6 +509,48 @@ class DownloadSiteTag(_PluginBase):
         if expected == MediaType.MUSIC:
             aliases.add("music")
         return mtype in aliases
+
+    def _recognize_media_title(self, torrent_name: str, torrent_tags: Optional[List[str]] = None) -> Optional[str]:
+        """
+        从种子资源名识别媒体标题, 先本地解析再走媒体识别链。
+        识别结果按解析出的标题名持久缓存(失败也缓存, 避免每轮定时任务重复调用识别接口)。
+        种子已有该媒体其它语言/别名标签时沿用既有标签, 避免同一媒体打上多语言重复标签。
+        """
+        if not torrent_name:
+            return None
+        try:
+            meta = MetaInfo(title=torrent_name)
+        except Exception as e:
+            logger.error(f"{self.LOG_TAG}解析种子名称失败: {torrent_name} {str(e)}")
+            return None
+        name = (meta.name or "").strip()
+        if not name:
+            return None
+        # 年份和类型参与缓存身份，防止同名翻拍作品互相污染；不复用旧版仅按名称的缓存。
+        cache_key = json.dumps([name, str(getattr(meta, "year", None) or ""),
+                                str(getattr(meta, "type", None) or "")], ensure_ascii=False)
+        cache = self.get_data("MediaTitleCacheV2") or {}
+        if not isinstance(cache, dict):
+            cache = {}
+        if cache_key not in cache:
+            try:
+                mediainfo = self.chain.recognize_media(meta=meta, mtype=meta.type, cache=True)
+            except Exception as err:
+                # 暂时性服务异常不永久记为未识别，后续扫描仍可重试。
+                logger.error(f"{self.LOG_TAG}识别媒体标题失败: {torrent_name} {err}")
+                return None
+            title = getattr(mediainfo, "title", None)
+            cache[cache_key] = {"title": title, "names": list(getattr(mediainfo, "names", None) or [])} if title else {}
+            self.save_data("MediaTitleCacheV2", cache)
+        entry = cache[cache_key]
+        if not isinstance(entry, dict) or not entry.get("title"):
+            return None
+        title = entry["title"]
+        # 缓存保留标准标题和别名；每颗种子各自沿用已有标签，不传播另一颗种子的标签选择。
+        for alias in [title, *entry.get("names", [])]:
+            if alias in (torrent_tags or []) or self._generate_media_tag(alias) in (torrent_tags or []):
+                return alias
+        return title
 
     def _genre_ids_get_cat(self, mtype, genre_ids=None):
         """
@@ -964,6 +1021,43 @@ class DownloadSiteTag(_PluginBase):
                                     }
                                 ]
                             },
+                            {
+                                'component': 'VCol',
+                                'props': {
+                                    'cols': 12,
+                                    'md': 3
+                                },
+                                'content': [
+                                    {
+                                        'component': 'VCheckboxBtn',
+                                        'props': {
+                                            'model': 'enabled_media_recognize',
+                                            'label': '无历史种子识别剧名',
+                                        }
+                                    }
+                                ]
+                            },
+                        ]
+                    },
+                    {
+                        'component': 'VRow',
+                        'content': [
+                            {
+                                'component': 'VCol',
+                                'props': {
+                                    'cols': 12
+                                },
+                                'content': [
+                                    {
+                                        'component': 'VAlert',
+                                        'props': {
+                                            'type': 'info',
+                                            'variant': 'tonal',
+                                            'text': '无历史种子识别剧名：对下载历史中查不到的种子(辅种/外部添加)，从种子资源名识别媒体标题并打剧名标签。首次会对未识别的资源名调用TMDB识别并持久缓存结果，之后不再重复识别。'
+                                        }
+                                    }
+                                ]
+                            }
                         ]
                     },
                     {
@@ -1218,6 +1312,27 @@ class DownloadSiteTag(_PluginBase):
                         'content': [
                             {
                                 'component': 'VCol',
+                                'props': {'cols': 12},
+                                'content': [
+                                    {
+                                        'component': 'VTextarea',
+                                        'props': {
+                                            'model': 'site_tag_aliases',
+                                            'label': '站点标签别名',
+                                            'rows': 3,
+                                            'placeholder': '馒头 -> MT',
+                                            'hint': '每行一条：原站点名 -> 标签别名；未匹配时保持原名，前缀在替换后添加。'
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        'component': 'VRow',
+                        'content': [
+                            {
+                                'component': 'VCol',
                                 'props': {
                                     'cols': 12
                                 },
@@ -1264,6 +1379,7 @@ class DownloadSiteTag(_PluginBase):
             "onlyonce": False,
             "enabled_tag": True,
             "enabled_media_tag": False,
+            "enabled_media_recognize": False,
             "enabled_category": False,
             "enabled_del_tags": False,
             "category_movie": "电影",
@@ -1276,10 +1392,12 @@ class DownloadSiteTag(_PluginBase):
             "interval_unit": "小时",
             "tracker_mappings_str": self._tracker_mappings_default,  # 添加默认的映射规则字符串
             "site_prefix": "",
+            "site_tag_aliases": "",
             "media_prefix": ""
         }
 
     def get_page(self) -> List[dict]:
+        """返回插件详情页面；没有独立页面时保留空入口。"""
         pass
 
     def stop_service(self):
