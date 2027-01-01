@@ -98,6 +98,26 @@ class Ed2kTests(unittest.TestCase):
         self.assertEqual(record["telegram_forward_delay_seconds"], 30)
         self.assertEqual(record["ordinary_upload_telegram_forward_delay_seconds"], 90)
 
+    def test_zero_link_delay_is_not_blocked_by_orphan_delay(self):
+        self.plugin._telegram_enabled = True
+        self.plugin._telegram_aggregate = False
+        self.plugin._telegram_forward_delay = 0
+        self.plugin._orphan_telegram_forward_delay = 1200
+        self.assertEqual(
+            self.plugin._batch_delivery_delay(("__single__", "item"), ordinary_delivery=True),
+            0,
+        )
+        self.plugin._telegram_forward_delay = 30
+        self.assertEqual(
+            self.plugin._batch_delivery_delay(("__single__", "item"), ordinary_delivery=True),
+            30,
+        )
+        self.plugin._telegram_enabled = False
+        self.assertEqual(
+            self.plugin._batch_delivery_delay(("__single__", "item"), ordinary_delivery=True),
+            1200,
+        )
+
     def test_instant_orphan_forward_uses_enable_time_watermark(self):
         self.plugin._instant_upload_telegram_enabled = True
         self.plugin._instant_upload_forward_since = 200

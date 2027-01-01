@@ -1173,6 +1173,44 @@ class LocalUploadTests(unittest.TestCase):
         self.plugin.scan(upload_only=True)
         self.assertNotIn(str(path), self.plugin._pending)
 
+    def test_normal_link_delivery_precedes_independent_orphan_delay(self):
+        self.configure(
+            mode="mp", telegram_enabled=True, telegram_chat_id="@normal",
+            ordinary_upload_telegram_enabled=True,
+            ordinary_upload_telegram_targets="@orphan",
+            telegram_forward_delay=0, orphan_telegram_forward_delay=1200,
+        )
+        path = self.sample("节目.S01E01.mkv")
+        self.plugin._enabled = True
+        self.plugin._on_local_upload_transfer(self.event(path))
+        with patch.object(
+            self.plugin, "_recover_mp_upload_kind",
+            side_effect=lambda unused_path, unused_record, receipt: receipt.update(upload_kind="ordinary"),
+        ):
+            self.plugin._process_file(path)
+        batch_id, batch = next(
+            (identifier, batch) for identifier, batch in self.plugin._batches.items()
+            if str(path) in batch["contexts"]
+        )
+        context = batch["contexts"][str(path)]
+        self.assertLessEqual(batch["group_flush_at"][batch["groups"][str(path)]], context["orphan_due_at"] - 1199)
+        with patch.object(self.plugin, "_send_telegram", return_value=True) as normal_send, \
+                patch.object(self.plugin, "_send_telegram_user", return_value=True) as orphan_send:
+            self.plugin._maybe_flush_batch(batch_id)
+            normal_send.assert_called_once()
+            orphan_send.assert_not_called()
+        self.assertTrue(self.records()[str(path)]["telegram_sent"])
+        self.assertFalse(self.records()[str(path)].get("ordinary_upload_telegram_sent", False))
+        self.assertIn(batch_id, self.plugin._batches)
+        with patch.object(self.module.time, "monotonic", return_value=context["orphan_due_at"] + 1), \
+                patch.object(self.module.time, "time", return_value=time.time() + 1201), \
+                patch.object(self.plugin, "_send_telegram", return_value=True), \
+                patch.object(self.plugin, "_send_telegram_user", return_value=True) as orphan_send:
+            self.plugin._flush_due_groups()
+        orphan_send.assert_called_once()
+        self.assertTrue(self.records()[str(path)]["ordinary_upload_telegram_sent"])
+        self.assertNotIn(batch_id, self.plugin._batches)
+
     def test_mp_same_size_changed_content_cannot_refresh_receipt(self):
         self.configure(mode="mp")
         path = self.sample()

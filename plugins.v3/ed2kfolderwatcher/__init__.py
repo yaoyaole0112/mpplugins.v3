@@ -226,7 +226,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
     plugin_name = "自动生成ED2K链接"
     plugin_desc = "监控本地目录或增量扫描115/CloudDrive存储，流式生成ED2K链接。"
     plugin_icon = "https://raw.githubusercontent.com/MoviePilot/MoviePilot-Plugins/main/icons/link.png"
-    plugin_version = "1.22.40"
+    plugin_version = "1.22.41"
     plugin_author = "helios"
     plugin_order = 99
     plugin_config_prefix = "ed2kfolderwatcher_"
@@ -1167,7 +1167,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             delays.append(max(float(self._telegram_forward_delay), float(aggregate_delay)))
         if ordinary_delivery:
             delays.append(float(self._orphan_telegram_forward_delay))
-        return min((delay for delay in delays if delay > 0), default=0)
+        return min(delays, default=0)
 
     def _needs_deferred_forward(self, record: dict) -> bool:
         normal_delivery = self._telegram_enabled
@@ -2069,7 +2069,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                 logger.info(f"自动生成ED2K链接：网盘文件生成完成：{item['storage']}：{item['name']}")
             self._write_results(output, cache_path, records)
             if self._needs_deferred_forward(record) and self._active_batch_id in self._batches:
-                delay = self._remember_forward_delay(record)
+                self._remember_forward_delay(record)
                 self._write_results(output, cache_path, records)
                 with self._condition:
                     batch = self._batches.get(self._active_batch_id)
@@ -2087,9 +2087,12 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         self._mark_batch_item_result(batch, key)
                         group_key = batch["groups"].get(key)
                         if group_key is not None:
+                            ordinary_delivery = self._orphan_delivery_enabled(record)
                             batch["group_flush_at"][group_key] = max(
                                 batch["group_flush_at"].get(group_key, 0),
-                                time.monotonic() + delay,
+                                time.monotonic() + self._batch_delivery_delay(
+                                    group_key, ordinary_delivery=ordinary_delivery,
+                                ),
                             )
                         self._condition.notify_all()
                 if self._needs_deferred_forward(record):
@@ -2641,7 +2644,7 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
             if self._local_active:
                 self._local_active["stage"] = "正在完成链接投递与后续处理"
             if self._needs_deferred_forward(record) and self._active_batch_id in self._batches:
-                delay = self._remember_forward_delay(record)
+                self._remember_forward_delay(record)
                 self._write_results(output, cache_path, records)
                 with self._condition:
                     batch = self._batches.get(self._active_batch_id)
@@ -2659,9 +2662,12 @@ class Ed2kFolderWatcher(LocalUploadMixin, _PluginBase):
                         self._mark_batch_item_result(batch, key)
                         group_key = batch["groups"].get(key)
                         if group_key is not None:
+                            ordinary_delivery = self._orphan_delivery_enabled(record)
                             batch["group_flush_at"][group_key] = max(
                                 batch["group_flush_at"].get(group_key, 0),
-                                time.monotonic() + delay,
+                                time.monotonic() + self._batch_delivery_delay(
+                                    group_key, ordinary_delivery=ordinary_delivery,
+                                ),
                             )
                         self._condition.notify_all()
                 if self._needs_deferred_forward(record):
