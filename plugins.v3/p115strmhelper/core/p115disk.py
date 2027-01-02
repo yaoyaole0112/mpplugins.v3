@@ -88,6 +88,43 @@ class P115DiskCore:
             return False
         return bool(resp.get("reuse"))
 
+    def _upload_part_with_retry(
+        self,
+        bucket: Any,
+        object_name: str,
+        upload_id: str,
+        part_number: int,
+        fileobj: Any,
+        offset: int,
+        part_size: int,
+    ) -> Any:
+        """Retry a multipart part after the OSS connection drops before replying."""
+        for attempt in range(3):
+            fileobj.seek(offset)
+            try:
+                return bucket.upload_part(
+                    object_name,
+                    upload_id,
+                    part_number,
+                    data=SizedFileAdapter(fileobj, part_size),
+                )
+            except Exception as error:
+                is_disconnect = (
+                    "remote end closed connection without response"
+                    in str(error).lower()
+                )
+                if not is_disconnect or attempt == 2:
+                    raise
+                delay = 2 ** attempt
+                logger.warning(
+                    "【P115Disk】分片 %s 上传连接中断，%s 秒后重试（%s/3）: %s",
+                    part_number,
+                    delay,
+                    attempt + 1,
+                    error,
+                )
+                sleep(delay)
+
     def upload(
         self,
         target_dir: FileItem,
@@ -537,11 +574,14 @@ class P115DiskCore:
                     max_retries = 2
                     for retry in range(max_retries):
                         try:
-                            result = bucket.upload_part(
+                            result = self._upload_part_with_retry(
+                                bucket,
                                 object_name,
                                 upload_id,
                                 part_number,
-                                data=SizedFileAdapter(fileobj, num_to_upload),
+                                fileobj,
+                                offset,
+                                num_to_upload,
                             )
                             parts.append(PartInfo(part_number, result.etag))
                             break  # 上传成功，跳出重试循环
@@ -579,6 +619,16 @@ class P115DiskCore:
                                 logger.error(f"【P115Disk】上传分片失败: {str(e)}")
                                 bucket.abort_multipart_upload(object_name, upload_id)
                                 raise
+                        except Exception as e:
+                            logger.error(f"【P115Disk】上传分片失败: {str(e)}")
+                            try:
+                                bucket.abort_multipart_upload(object_name, upload_id)
+                            except Exception as abort_error:
+                                logger.warning(
+                                    "【P115Disk】取消未完成分片失败，交由 OSS 过期清理: %s",
+                                    abort_error,
+                                )
+                            raise
 
                     # 更新偏移和分片号
                     offset += num_to_upload

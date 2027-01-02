@@ -604,7 +604,7 @@
     "name": "115网盘STRM助手",
     "description": "115网盘STRM生成一条龙服务",
     "labels": "云盘",
-    "version": "3.1.6",
+    "version": "3.1.7",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/refs/heads/v2/src/assets/images/misc/u115.png",
     "author": "DDSRem",
     "release": true,
@@ -612,6 +612,7 @@
     "v3t": false,
     "level": 1,
     "history": {
+      "v3.1.7": "115 OSS 分片上传遇到 Remote end closed connection without response 时，从原文件偏移有限重试；仅重试该连接断开错误，避免临时网络抖动直接导致上传失败。",
       "v3.1.6": "修复监控115网盘离线下载进度时 HTTP 502/503/504 导致周期任务反复失败：增加有限退避重试；持续不可用时安全跳过本轮并保留待整理及重试记录。",
       "v3.1.5": "修复离线下载监控因任务列表分页期间发生变化而反复报 Errno 16 的问题；自动重试稳定读取，持续变化时使用非严格读取并跳过本轮状态清理，避免误删待整理记录。",
       "v3.1.4": "修复监控生活事件删除 STRM 时通过通用存储链查询 115 文件，导致请求误路由到其他插件并报“不支持文件获取”；改为直接用 115 客户端核验，查询失败时保留本地 STRM 和数据库记录。",

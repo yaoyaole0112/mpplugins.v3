@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from cryptography.hazmat.primitives import hashes
+from oss2.utils import SizedFileAdapter
 
 from test_v3_worker_queue import _compile
 
@@ -47,6 +49,7 @@ class TestV3P115DiskUpload(TestCase):
         )
         self.stop = SimpleNamespace(is_transfer_stopped=MagicMock(return_value=False))
         self.logger = MagicMock()
+        self.sleep = MagicMock()
         namespace = {"TTLCache": _memory_cache, "uuid4": uuid4}
         id_cache = _compile(disk_root / "cache.py", namespace, "IdPathCache")
         item_cache = _compile(disk_root / "cache.py", namespace, "ItemIdCache")
@@ -78,6 +81,8 @@ class TestV3P115DiskUpload(TestCase):
             "logger": self.logger,
             "Path": Path,
             "perf_counter": lambda: 0,
+            "sleep": self.sleep,
+            "SizedFileAdapter": SizedFileAdapter,
             "transfer_process": MagicMock(return_value=MagicMock()),
             "check_response": lambda response: response,
             "datetime": datetime,
@@ -170,6 +175,59 @@ class TestV3P115DiskUpload(TestCase):
             self.client.upload_file_init.call_args.kwargs["filename"], "renamed.mkv"
         )
         self.api.get_item.assert_called_once_with(Path("/movies/renamed.mkv"))
+
+    def test_multipart_part_retries_remote_close_from_the_same_offset(self) -> None:
+        bucket = MagicMock()
+        sent = []
+
+        def upload_part(*args, data):
+            sent.append(data.read())
+            if len(sent) == 1:
+                raise RuntimeError("Remote end closed connection without response")
+            return SimpleNamespace(etag="part-etag")
+
+        bucket.upload_part.side_effect = upload_part
+        fileobj = io.BytesIO(b"abcdefghij")
+
+        result = self.core._upload_part_with_retry(
+            bucket, "object", "upload", 2, fileobj, 3, 4
+        )
+
+        self.assertEqual(result.etag, "part-etag")
+        self.assertEqual(sent, [b"defg", b"defg"])
+        self.assertEqual(bucket.upload_part.call_count, 2)
+        self.sleep.assert_called_once_with(1)
+
+    def test_multipart_part_does_not_retry_other_errors(self) -> None:
+        bucket = MagicMock()
+        bucket.upload_part.side_effect = RuntimeError("permission denied")
+
+        with self.assertRaisesRegex(RuntimeError, "permission denied"):
+            self.core._upload_part_with_retry(
+                bucket, "object", "upload", 2, io.BytesIO(b"abcdefghij"), 3, 4
+            )
+
+        bucket.upload_part.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_multipart_part_stops_after_two_retries(self) -> None:
+        bucket = MagicMock()
+        sent = []
+
+        def upload_part(*args, data):
+            sent.append(data.read())
+            raise RuntimeError("Remote end closed connection without response")
+
+        bucket.upload_part.side_effect = upload_part
+
+        with self.assertRaisesRegex(RuntimeError, "Remote end closed"):
+            self.core._upload_part_with_retry(
+                bucket, "object", "upload", 2, io.BytesIO(b"abcdefghij"), 3, 4
+            )
+
+        self.assertEqual(sent, [b"defg", b"defg", b"defg"])
+        self.assertEqual(bucket.upload_part.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 2)
 
     def test_stale_upload_folder_is_refreshed_and_retried(self) -> None:
         """
